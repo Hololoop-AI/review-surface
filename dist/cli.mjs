@@ -6742,6 +6742,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       postComposing(true);
     });
     let draggedTo = null;
+    const DRAGGED_EDGE = 4;
     wireCardDrag();
     return positionCard;
     function wireCardDrag() {
@@ -6772,9 +6773,14 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       });
       card.addEventListener("pointermove", (event) => {
         if (!drag || event.pointerId !== drag.id) return;
+        if (event.pointerType === "mouse" && event.buttons === 0) {
+          endDrag(event);
+          return;
+        }
         event.preventDefault();
-        draggedTo = { left: drag.left + event.clientX - drag.x, top: drag.top + event.clientY - drag.y };
+        draggedTo = { left: drag.left + event.clientX - drag.x, top: drag.top + event.clientY - drag.y, below: null };
         positionCard();
+        draggedTo.below = visibleFrameBottom() - (parseFloat(card.style.top) || 0) - card.offsetHeight;
       });
       const endDrag = (event) => {
         if (!drag || event.pointerId !== drag.id) return;
@@ -6789,24 +6795,26 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       };
       card.addEventListener("pointerup", endDrag);
       card.addEventListener("pointercancel", endDrag);
+      card.addEventListener("lostpointercapture", endDrag);
     }
     function positionCard() {
       const gap = 12;
       const viewBottom = visibleFrameBottom();
       const viewTop = visibleFrameTop();
       const viewWidth = window.innerWidth;
-      const bottomMargin = viewWidth < 640 ? 24 : 12;
+      const bottomMargin = viewWidth < 640 ? 30 : 12;
       card.style.maxHeight = Math.max(120, viewBottom - viewTop - 12 - bottomMargin) + "px";
       const width = card.offsetWidth;
       const height = card.offsetHeight;
       const clampLeft = (x) => Math.min(Math.max(12, x), viewWidth - width - 12);
-      const clampTop = (y) => Math.max(viewTop + 12, Math.min(y, viewBottom - height - bottomMargin));
+      const clampTop = (y, below = bottomMargin) => Math.max(viewTop + 12, Math.min(y, viewBottom - height - below));
       const at = point || { x: rect.left + rect.width / 2, y: rect.top + Math.min(rect.height, 40) / 2 };
       let left;
       let top;
       if (draggedTo) {
         left = clampLeft(draggedTo.left);
-        top = clampTop(draggedTo.top);
+        const below = draggedTo.below === null ? DRAGGED_EDGE : Math.min(bottomMargin, draggedTo.below);
+        top = clampTop(draggedTo.top, Math.max(DRAGGED_EDGE, below));
       } else if (viewWidth < 640) {
         left = clampLeft(rect.left);
         top = clampTop(rect.bottom + 8);

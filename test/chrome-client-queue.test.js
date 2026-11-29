@@ -7819,6 +7819,18 @@ test("leaving report mode forgets an unanswered report: the same words later are
   assert.notEqual(sendReportFromPage(chrome).id, silent.id);
 });
 
+test("the same words about another element are a new report, even after no answer", async () => {
+  const chrome = await reportingChrome();
+  chrome.element("hostReport").onclick();
+  const silent = sendReportFromPage(chrome);
+  chrome.runTimers(15000);
+  const other = sendReportFromPage(chrome, {
+    element: { selector: "main > h2", tag: "h2", text: "Totals", heading: "Totals" },
+  });
+  assert.equal(other.element.selector, "main > h2");
+  assert.notEqual(other.id, silent.id);
+});
+
 test("an ended page leaves report mode and its toggle stops working", async () => {
   const chrome = await reportingChrome();
   chrome.element("hostReport").onclick();

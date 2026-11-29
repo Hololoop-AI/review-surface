@@ -3935,11 +3935,15 @@ function sendHostReport(msg) {
   }
   const element = msg.element && typeof msg.element === "object" ? msg.element : {};
   const field = (value, max) => (typeof value === "string" ? value.slice(0, max) : "");
+  const selector = field(element.selector, 1000);
   clearTimeout(reportPending?.timer);
-  // the same words resent after no answer came keep their id, so a host that did get the first
-  // one can tell it is the same report
+  // the same words about the same element, resent after no answer came, keep their id, so a host
+  // that did get the first one can tell it is the same report
   const id =
-    lastUnanswered && lastUnanswered.text === text && lastUnanswered.choice === choice.id
+    lastUnanswered &&
+    lastUnanswered.text === text &&
+    lastUnanswered.choice === choice.id &&
+    lastUnanswered.selector === selector
       ? lastUnanswered.id
       : newReportId();
   lastUnanswered = null;
@@ -3948,7 +3952,7 @@ function sendHostReport(msg) {
     timer: setTimeout(() => {
       if (reportPending?.id !== id) return;
       reportPending = null;
-      lastUnanswered = { id, text, choice: choice.id };
+      lastUnanswered = { id, text, choice: choice.id, selector };
       postToFrame({ type: "review-surface:reportDone", ok: false, notice: REPORT_NO_ANSWER, href: "", linkLabel: "" });
     }, REPORT_ANSWER_MS),
   };
@@ -3960,7 +3964,7 @@ function sendHostReport(msg) {
       text,
       picture: hostReport.picture && msg.picture === true,
       element: {
-        selector: field(element.selector, 1000),
+        selector,
         tag: field(element.tag, 40),
         text: field(element.text, 200),
         heading: field(element.heading, 120),

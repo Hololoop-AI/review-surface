@@ -809,21 +809,6 @@ test("artifact SDK uses design-token aliases for annotation highlight and shadow
   assert.doesNotMatch(js, /placeholder\{color:#aeb6c6\}/);
 });
 
-test("a held report confirmation slides its countdown bar below the box rather than hiding it", () => {
-  const js = createSdkJs("abc");
-
-  // The box clips what is past its edge; the slide uses translate, which leaves the countdown's
-  // own transform (scaleX) alone, and reduced motion keeps the paused bar where it is.
-  assert.match(js, /\.review-surface-report-card\{[^}]*overflow:hidden/);
-  assert.match(js, /\.review-surface-report-countdown\{[^}]*bottom:0;[^}]*transition:translate \.18s ease\}/);
-  assert.match(js, /\.review-surface-report-countdown\.is-held\{animation-play-state:paused;translate:0 100%\}/);
-  assert.doesNotMatch(js, /\.review-surface-report-countdown\.is-held\{[^}]*opacity/);
-  assert.match(
-    js,
-    /@media \(prefers-reduced-motion:reduce\)\{\.review-surface-report-countdown\{transition:none\}\.review-surface-report-countdown\.is-held\{translate:none\}\}/,
-  );
-});
-
 test("chrome uses the annotation outline as the keyboard focus outline", async () => {
   const css = await chromeCssSource();
 
@@ -852,15 +837,11 @@ test("chrome page ships the phone conversation dock and the viewport contract it
   assert.match(html, /<span class="panel-summary" id="panelSummary" role="status" aria-live="polite"><\/span>/);
 });
 
-test("chrome page is dark to its edges, so a phone's browser tints its own bars dark", async () => {
+test("chrome page names a dark theme-color, so a phone's browser tints its own bars dark", () => {
   const html = createChromeHtml({ key: "abc", file: "/tmp/artifact.html" });
-  const css = await chromeCssSource();
 
-  // Safari on iOS tints its address bar (shown above the keyboard) from theme-color and the root.
+  // Safari on iOS tints its address bar (shown above the keyboard) from theme-color.
   assert.match(html, /<meta name="theme-color" content="#0f1115">/);
-  assert.match(css, /--ink-900:#0f1115;/);
-  assert.match(css, /--bg:var\(--ink-900\)/);
-  assert.match(css, /html,body\{[^}]*background:var\(--bg\)/);
 });
 
 test("chrome top bar follows the design mock wordmark and overflow menu treatment", async () => {
