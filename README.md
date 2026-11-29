@@ -164,7 +164,7 @@ is focused, and iOS may report the viewport before it has finished, the page
 measures again about 150, 400 and 800 ms after a note or report box opens or
 its text field takes focus. On a phone (narrower than 640px) a box stands
 under the element it is about, kept inside what shows; when that element is as
-tall as what shows and has no room under it, the box opens by the tap instead.
+tall as what shows, the box opens by the tap instead.
 
 The report box is drawn inside the page's `.review-surface-annotation-root`
 element, with the note boxes, so a host taking its own picture of the page can

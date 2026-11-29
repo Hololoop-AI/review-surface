@@ -2673,7 +2673,8 @@ export function createArtifactSdk(
   // card's size and the visible area vary between calls. On a wide screen, beside the element,
   // on the side nearer the click, with a small margin (else the far side, else below or above -
   // nearer the click first - and only overlapping when nothing fits). A phone keeps its own
-  // placement: below the element, kept inside what shows.
+  // placement: below the element, kept inside what shows. An element as tall as what shows is
+  // the exception on both: once no side fits (always, on a phone) the box goes by the click.
   function cardPositioner(card, rect, clickPoint) {
     const point = clickPoint && Number.isFinite(clickPoint.x) ? clickPoint : null;
     // The chrome hears when the box's text field gains or loses focus: a phone keyboard comes
@@ -2791,8 +2792,8 @@ export function createArtifactSdk(
       const clampTop = (/** @type {number} */ y, below = bottomMargin) =>
         Math.max(viewTop + 12, Math.min(y, viewBottom - height - below));
       const at = point || { x: rect.left + rect.width / 2, y: rect.top + Math.min(rect.height, 40) / 2 };
-      // an element as tall as what shows (the page's body, a long section) has no room above or
-      // under it on screen: the box goes by the click instead, under it or else above it
+      // an element as tall as what shows (the page's body, a long section) has its edges a screen
+      // away from the click: the box goes by the click instead, under it or else above it
       const byClick = () => {
         const under = at.y + gap;
         return under + height <= viewBottom - bottomMargin ? clampTop(under) : clampTop(at.y - gap - height);
