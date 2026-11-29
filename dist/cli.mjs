@@ -4592,6 +4592,7 @@ function normalizeMermaidNodeTarget(target) {
 var image_expand_exports = {};
 __export(image_expand_exports, {
   expandButtonPosition: () => expandButtonPosition,
+  imageLinkUrl: () => imageLinkUrl,
   isExpandableImage: () => isExpandableImage
 });
 function isExpandableImage(rect) {
@@ -4607,6 +4608,17 @@ function expandButtonPosition(rect, viewport) {
     left: Math.max(inset, Math.min(left, viewport.width - size - inset)),
     top: Math.max(inset, Math.min(top, viewport.height - size - inset))
   };
+}
+function imageLinkUrl(href, base) {
+  if (typeof href !== "string" || !href.trim()) return "";
+  let url;
+  try {
+    url = new URL(href, base);
+  } catch {
+    return "";
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+  return /\.(?:png|jpe?g|gif|webp|avif|svg)$/i.test(url.pathname) ? url.href : "";
 }
 
 // src/table-cell.js
@@ -5054,6 +5066,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     parent.postMessage({ type, ...payload, artifact_load_token: String(artifactLoadToken || "") }, "*");
   }
   let annotationMode = true;
+  let reportConfig = null;
   let hovered = null;
   let selected = null;
   let ignoreNextClick = false;
@@ -5250,6 +5263,70 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
   function uid(el) {
     if (!ids.has(el)) ids.set(el, String(++counter));
     return ids.get(el);
+  }
+  const ELEMENT_NOUNS = {
+    p: "paragraph",
+    h1: "heading",
+    h2: "heading",
+    h3: "heading",
+    h4: "heading",
+    h5: "heading",
+    h6: "heading",
+    li: "list item",
+    ul: "list",
+    ol: "list",
+    dl: "list",
+    dt: "term",
+    dd: "description",
+    a: "link",
+    button: "button",
+    img: "image",
+    picture: "image",
+    svg: "drawing",
+    figure: "figure",
+    figcaption: "caption",
+    video: "video",
+    audio: "audio",
+    canvas: "drawing",
+    pre: "code block",
+    code: "code",
+    kbd: "key",
+    blockquote: "quote",
+    q: "quote",
+    table: "table",
+    thead: "table header",
+    tbody: "table",
+    tr: "table row",
+    th: "table cell",
+    td: "table cell",
+    caption: "caption",
+    form: "form",
+    label: "label",
+    input: "field",
+    textarea: "field",
+    select: "menu",
+    option: "option",
+    details: "section",
+    summary: "summary",
+    section: "section",
+    article: "article",
+    aside: "aside",
+    nav: "navigation",
+    header: "header",
+    footer: "footer",
+    main: "page",
+    strong: "highlighted text",
+    b: "highlighted text",
+    em: "highlighted text",
+    i: "highlighted text",
+    mark: "highlighted text",
+    small: "small print",
+    time: "date",
+    abbr: "abbreviation",
+    hr: "divider"
+  };
+  function elementNoun(tag) {
+    return ELEMENT_NOUNS[String(tag || "").toLowerCase()] || "element";
   }
   function escapeAnnotationText(value) {
     return String(value).replace(
@@ -5553,7 +5630,8 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
   }
   function highlightElement(el) {
     if (!el) return;
-    el.style.outline = "var(--review-surface-annotate-outline,2px solid #f4c95d)";
+    if (reportConfig) el.style.outline = "2px solid " + reportConfig.color;
+    else el.style.outline = "var(--review-surface-annotate-outline,2px solid #f4c95d)";
     el.style.outlineOffset = "var(--review-surface-annotate-offset,2px)";
   }
   function clearHighlight(el) {
@@ -6451,8 +6529,10 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
   }
   window.addEventListener("error", reportLocalAssetFailure, true);
   let activeCardContext = null;
+  let hostVisibleTop = null;
   let hostVisibleBottom = null;
   let repositionActiveCard = null;
+  let activeCardBox = null;
   let reviewStateTimer = 0;
   let draftRestoreTimer = 0;
   const REVIEW_DRAFT_ANCHOR_SETTLE_MS = 1500;
@@ -6504,7 +6584,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     return {
       // A text-range card is anchored to a live Range, which a reload invalidates - restoring it
       // could point the annotation at different text, so only element cards come back.
-      card: activeCardContext && activeCardContext.tag !== "text" && text.trim() ? { selector: String(activeCardContext.selector || ""), text: text.slice(0, 4e3) } : null,
+      card: activeCardContext && !activeReport && activeCardContext.tag !== "text" && text.trim() ? { selector: String(activeCardContext.selector || ""), text: text.slice(0, 4e3) } : null,
       fields: reviewSurfaceQuestionControls().map((entry) => ({
         key: entry.key,
         index: entry.index,
@@ -6569,7 +6649,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     document.documentElement.appendChild(host);
     shadow = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
-    style.textContent = `:host{all:initial;position:fixed;z-index:2147483647;left:0;top:0;color-scheme:dark;--ink-900:#0f1115;--ink-800:#11141a;--ink-700:#171a21;--ink-600:#1c212b;--steel-700:#2a2f3a;--steel-600:#303745;--steel-500:#3c4557;--steel-400:#8c96aa;--steel-300:#aeb6c6;--steel-200:#b9c0cf;--steel-100:#d8deea;--cream-50:#fffbf3;--cream-100:#f7f3ea;--cream-200:#e8e1cf;--brass-500:#f4c95d;--brass-400:#ffd877;--brass-ink:#17130a;--bg:var(--ink-900);--bg-panel:var(--ink-800);--bg-elevated:var(--ink-600);--fg:var(--cream-100);--fg-faint:var(--steel-300);--border:var(--steel-600);--accent:#f4c95d;--accent-hover:#ffd877;--font-sans:Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--font-mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--radius-md:10px;--radius-xl:14px;--shadow-floating:0 20px 70px rgba(0,0,0,.35);font-family:var(--font-sans)}*{box-sizing:border-box}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.review-surface-text-highlight{position:fixed;pointer-events:none;background:color-mix(in srgb,var(--accent) 28%,transparent);border-radius:2px;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}.review-surface-annotation-card{position:fixed;width:min(320px,calc(100vw - 24px));padding:12px;border-radius:var(--radius-xl);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:14px/1.4 var(--font-sans)}.review-surface-heading{font-weight:700;margin-bottom:6px}.review-surface-annotation-card textarea{width:100%;min-height:86px;max-height:min(40vh,260px);resize:vertical;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--fg) 28%,transparent) transparent;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg);color:var(--fg);padding:9px;font:inherit;font-family:var(--font-sans)}.review-surface-annotation-card textarea::-webkit-scrollbar{width:6px}.review-surface-annotation-card textarea::-webkit-scrollbar-thumb{border-radius:3px;background:color-mix(in srgb,var(--fg) 28%,transparent)}.review-surface-annotation-card textarea::placeholder{color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint{margin-top:6px;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint-alert{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-row{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}.review-surface-annotation-card button{border:0;border-radius:var(--radius-md);padding:8px 10px;font-family:var(--font-sans);font-size:13px;font-weight:700;cursor:pointer}.review-surface-annotation-card button:active{opacity:.85}.review-surface-annotation-card .review-surface-send{background:var(--accent);color:var(--brass-ink)}.review-surface-annotation-card .review-surface-send:hover{background:var(--accent-hover)}.review-surface-annotation-card .review-surface-cancel{background:var(--steel-700);color:var(--fg)}.review-surface-annotation-card .review-surface-action{background:var(--steel-700);color:var(--accent)}.review-surface-annotation-card .review-surface-action:hover{background:var(--steel-600)}.review-surface-annotation-card.is-dropping{outline:2px dashed var(--accent);outline-offset:3px}.review-surface-attachments{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:176px;overflow-y:auto}.review-surface-attachment-chip{display:flex;align-items:center;gap:8px;padding:6px;border-radius:var(--radius-md);background:var(--bg);border:1px solid var(--border)}.review-surface-attachment-chip.is-error{border-color:var(--danger,#e0623d)}.review-surface-attachment-thumb{width:32px;height:32px;border-radius:6px;object-fit:cover;background:var(--ink-700);flex:0 0 auto}.review-surface-attachment-thumb-empty{display:inline-block}.review-surface-attachment-body{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}.review-surface-attachment-name{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-attachment-status{font-size:11px;color:var(--fg-faint)}.review-surface-attachment-status-error{color:var(--danger-fg,#ff9d7a)}.review-surface-attachment-retry{flex:0 0 auto;padding:4px 8px;font-size:11px;font-weight:700;border-radius:8px;background:var(--steel-700);color:var(--fg);cursor:pointer;border:0}.review-surface-attachment-remove{flex:0 0 auto;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0!important;border-radius:50%;background:transparent;color:color-mix(in srgb,var(--fg) 85%,transparent);cursor:pointer;border:0}.review-surface-attachment-remove:hover{background:color-mix(in srgb,var(--fg) 14%,transparent);color:var(--fg)}.review-surface-attach-row{margin-top:8px}.review-surface-attach{display:inline-flex;align-items:center;gap:6px;padding:6px 9px!important;background:var(--steel-700)!important;color:var(--fg)!important;font-size:12px!important}.review-surface-attach:hover{background:var(--steel-600)!important}.review-surface-reveal-marker{position:fixed;pointer-events:none;border:2px solid var(--accent);border-radius:4px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 22%,transparent);animation:review-surface-reveal-pulse 2.4s var(--ease,ease-out) forwards}@keyframes review-surface-reveal-pulse{0%{opacity:0}12%{opacity:1}70%{opacity:1}100%{opacity:0}}.review-surface-image-expand{position:fixed;width:32px;height:32px;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--bg-panel) 88%,transparent);color:var(--fg);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)}.review-surface-image-expand:hover{color:var(--accent);border-color:var(--accent)}.review-surface-image-expand[hidden],.review-surface-lightbox[hidden]{display:none}.review-surface-lightbox{position:fixed;left:0;top:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;padding:2vmin;background:rgba(0,0,0,.86);cursor:zoom-out;overscroll-behavior:contain;touch-action:pinch-zoom}.review-surface-lightbox img{width:100%;height:100%;object-fit:contain;border-radius:4px;box-shadow:var(--shadow-floating)}.review-surface-annotation-card.is-nudged{animation:review-surface-nudge .32s ease-out}@keyframes review-surface-nudge{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}.review-surface-note-marker{position:absolute;width:14px;height:14px;padding:0;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--accent);cursor:pointer;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));opacity:.9}.review-surface-note-marker:hover,.review-surface-note-marker[aria-expanded=true]{opacity:1;transform:scale(1.15)}.review-surface-note-preview{position:fixed;width:min(300px,calc(100vw - 24px));max-height:min(320px,calc(100vh - 24px));overflow:auto;padding:8px;border-radius:var(--radius-md);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:13px/1.4 var(--font-sans)}.review-surface-note-preview[hidden],.review-surface-note-marker[hidden]{display:none}.review-surface-note-row{display:block;padding:4px 2px}.review-surface-note-row+.review-surface-note-row{border-top:1px solid var(--border)}.review-surface-note-text{white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-note-row{position:relative;padding-right:22px;cursor:pointer;border-radius:6px}.review-surface-note-row:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-note-row .review-surface-note-edit{position:absolute;top:3px;right:0;width:20px;height:20px;display:grid;place-items:center;border:0;border-radius:5px;padding:0;background:transparent;color:var(--fg-faint);cursor:pointer}.review-surface-note-row .review-surface-note-edit:hover,.review-surface-note-row .review-surface-note-edit:focus-visible{color:var(--accent)}`;
+    style.textContent = `:host{all:initial;position:fixed;z-index:2147483647;left:0;top:0;color-scheme:dark;--ink-900:#0f1115;--ink-800:#11141a;--ink-700:#171a21;--ink-600:#1c212b;--steel-700:#2a2f3a;--steel-600:#303745;--steel-500:#3c4557;--steel-400:#8c96aa;--steel-300:#aeb6c6;--steel-200:#b9c0cf;--steel-100:#d8deea;--cream-50:#fffbf3;--cream-100:#f7f3ea;--cream-200:#e8e1cf;--brass-500:#f4c95d;--brass-400:#ffd877;--brass-ink:#17130a;--bg:var(--ink-900);--bg-panel:var(--ink-800);--bg-elevated:var(--ink-600);--fg:var(--cream-100);--fg-faint:var(--steel-300);--border:var(--steel-600);--accent:#f4c95d;--accent-hover:#ffd877;--font-sans:Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--font-mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--radius-md:10px;--radius-xl:14px;--shadow-floating:0 20px 70px rgba(0,0,0,.35);font-family:var(--font-sans)}*{box-sizing:border-box}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.review-surface-text-highlight{position:fixed;pointer-events:none;background:color-mix(in srgb,var(--accent) 28%,transparent);border-radius:2px;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}.review-surface-annotation-card{position:fixed;display:flex;flex-direction:column;width:min(320px,calc(100vw - 24px));padding:12px;border-radius:var(--radius-xl);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:14px/1.4 var(--font-sans)}.review-surface-annotation-card>*,.review-surface-card-fields>*{flex:0 0 auto}.review-surface-heading{font-weight:700;margin-bottom:6px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}.review-surface-annotation-card.is-dragging,.review-surface-annotation-card.is-dragging .review-surface-heading{cursor:grabbing}.review-surface-card-fields{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:-4px;padding:4px}.review-surface-report-body,.review-surface-report-done{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}.review-surface-report-notice{min-height:0;overflow-y:auto}.review-surface-annotation-card textarea{width:100%;height:86px;min-height:44px;max-height:min(40vh,260px);resize:vertical;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--fg) 28%,transparent) transparent;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg);color:var(--fg);padding:9px;font:inherit;font-family:var(--font-sans)}.review-surface-card-fields textarea{flex:0 1000 auto}.review-surface-annotation-card textarea::-webkit-scrollbar{width:6px}.review-surface-annotation-card textarea::-webkit-scrollbar-thumb{border-radius:3px;background:color-mix(in srgb,var(--fg) 28%,transparent)}.review-surface-annotation-card textarea::placeholder{color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint{margin-top:6px;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint-alert{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-row{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}.review-surface-annotation-card button{border:0;border-radius:var(--radius-md);padding:8px 10px;font-family:var(--font-sans);font-size:13px;font-weight:700;cursor:pointer}.review-surface-annotation-card button:active{opacity:.85}.review-surface-annotation-card .review-surface-send{background:var(--accent);color:var(--brass-ink)}.review-surface-annotation-card .review-surface-send:hover{background:var(--accent-hover)}.review-surface-annotation-card .review-surface-cancel{background:var(--steel-700);color:var(--fg)}.review-surface-annotation-card .review-surface-action{background:var(--steel-700);color:var(--accent)}.review-surface-annotation-card .review-surface-action:hover{background:var(--steel-600)}.review-surface-annotation-card.is-dropping{outline:2px dashed var(--accent);outline-offset:3px}.review-surface-attachments{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:176px;overflow-y:auto}.review-surface-card-fields .review-surface-attachments{flex:0 1 auto;min-height:46px}.review-surface-attachments[hidden]{display:none}.review-surface-attachment-chip{display:flex;align-items:center;gap:8px;padding:6px;border-radius:var(--radius-md);background:var(--bg);border:1px solid var(--border)}.review-surface-attachment-chip.is-error{border-color:var(--danger,#e0623d)}.review-surface-attachment-thumb{width:32px;height:32px;border-radius:6px;object-fit:cover;background:var(--ink-700);flex:0 0 auto}.review-surface-attachment-thumb-empty{display:inline-block}.review-surface-attachment-body{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}.review-surface-attachment-name{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-attachment-status{font-size:11px;color:var(--fg-faint)}.review-surface-attachment-status-error{color:var(--danger-fg,#ff9d7a)}.review-surface-attachment-retry{flex:0 0 auto;padding:4px 8px;font-size:11px;font-weight:700;border-radius:8px;background:var(--steel-700);color:var(--fg);cursor:pointer;border:0}.review-surface-attachment-remove{flex:0 0 auto;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0!important;border-radius:50%;background:transparent;color:color-mix(in srgb,var(--fg) 85%,transparent);cursor:pointer;border:0}.review-surface-attachment-remove:hover{background:color-mix(in srgb,var(--fg) 14%,transparent);color:var(--fg)}.review-surface-attach-row{margin-top:8px}.review-surface-attachments[hidden]+.review-surface-attach-row{margin-top:16px}.review-surface-attach{display:inline-flex;align-items:center;gap:6px;padding:6px 9px!important;background:var(--steel-700)!important;color:var(--fg)!important;font-size:12px!important}.review-surface-attach:hover{background:var(--steel-600)!important}.review-surface-reveal-marker{position:fixed;pointer-events:none;border:2px solid var(--accent);border-radius:4px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 22%,transparent);animation:review-surface-reveal-pulse 2.4s var(--ease,ease-out) forwards}@keyframes review-surface-reveal-pulse{0%{opacity:0}12%{opacity:1}70%{opacity:1}100%{opacity:0}}.review-surface-image-expand{position:fixed;width:32px;height:32px;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--bg-panel) 88%,transparent);color:var(--fg);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)}.review-surface-image-expand:hover{color:var(--accent);border-color:var(--accent)}.review-surface-image-expand[hidden],.review-surface-lightbox[hidden]{display:none}.review-surface-lightbox{position:fixed;left:0;top:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;padding:2vmin;background:rgba(0,0,0,.86);cursor:zoom-out;overscroll-behavior:contain;touch-action:pinch-zoom}.review-surface-lightbox img{width:100%;height:100%;object-fit:contain;border-radius:4px;box-shadow:var(--shadow-floating)}.review-surface-annotation-card.is-nudged{animation:review-surface-nudge .32s ease-out}@keyframes review-surface-nudge{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}.review-surface-note-marker{position:absolute;width:14px;height:14px;padding:0;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--accent);cursor:pointer;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));opacity:.9}.review-surface-note-marker:hover,.review-surface-note-marker[aria-expanded=true]{opacity:1;transform:scale(1.15)}.review-surface-note-preview{position:fixed;width:min(300px,calc(100vw - 24px));max-height:min(320px,calc(100vh - 24px));overflow:auto;padding:8px;border-radius:var(--radius-md);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:13px/1.4 var(--font-sans)}.review-surface-note-preview[hidden],.review-surface-note-marker[hidden]{display:none}.review-surface-note-row{display:block;padding:4px 2px}.review-surface-note-row+.review-surface-note-row{border-top:1px solid var(--border)}.review-surface-note-text{white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-note-row{position:relative;padding-right:22px;cursor:pointer;border-radius:6px}.review-surface-note-row:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-note-row .review-surface-note-edit{position:absolute;top:3px;right:0;width:20px;height:20px;display:grid;place-items:center;border:0;border-radius:5px;padding:0;background:transparent;color:var(--fg-faint);cursor:pointer}.review-surface-note-row .review-surface-note-edit:hover,.review-surface-note-row .review-surface-note-edit:focus-visible{color:var(--accent)}.review-surface-report-card{--accent:var(--report);--accent-hover:var(--report);border-color:var(--report);overflow:hidden}.review-surface-report-card :focus-visible{outline:2px solid var(--report);outline-offset:2px}.review-surface-report-card textarea:focus{outline:none;border-color:color-mix(in srgb,var(--report) 60%,var(--border))}.review-surface-report-heading{display:flex;align-items:center;gap:7px;min-width:0}.review-surface-report-icon{display:flex;flex:0 0 auto;color:var(--report)}.review-surface-report-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.review-surface-report-question{margin-top:10px;font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--fg-faint)}.review-surface-report-choices{display:inline-flex;align-self:flex-start;max-width:100%;margin-top:5px;border:1px solid var(--border);border-radius:8px;overflow:hidden}.review-surface-annotation-card .review-surface-report-choice{flex:0 1 auto;min-width:0;margin:0;padding:5px 12px;border:0;border-radius:0;background:transparent;color:var(--fg);font-size:12.5px;font-weight:400;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-annotation-card .review-surface-report-choice+.review-surface-report-choice{border-left:1px solid var(--border)}.review-surface-annotation-card .review-surface-report-choice:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-annotation-card .review-surface-report-choice[aria-checked=true]{background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report);font-weight:600}.review-surface-annotation-card .review-surface-report-choice:focus-visible{outline:2px solid var(--report);outline-offset:-2px}.review-surface-report-says{margin-top:4px;font-size:11px;color:var(--fg-faint)}.review-surface-report-says[hidden]{display:none}.review-surface-report-picture{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:12px;cursor:pointer}.review-surface-report-picture input{margin:0;accent-color:var(--report)}.review-surface-report-foot,.review-surface-report-row{display:flex;align-items:center;gap:8px;margin-top:10px}.review-surface-report-foot{flex-wrap:wrap;row-gap:6px}.review-surface-report-row{justify-content:flex-end}.review-surface-report-hint{flex:1 1 auto;min-width:0;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-report-foot .review-surface-report-plain{margin-left:auto}.review-surface-report-hint.is-error{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main,.review-surface-annotation-card .review-surface-report-plain{flex:0 0 auto;display:inline-block;margin:0;border-radius:8px;padding:6px 12px;font-family:var(--font-sans);font-size:13px;line-height:1.4;text-decoration:none;cursor:pointer}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main{padding:6px 14px;font-weight:600;border:1px solid var(--report);background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report)}.review-surface-annotation-card .review-surface-report-send:hover:not(:disabled),.review-surface-annotation-card .review-surface-report-main:hover{background:color-mix(in srgb,var(--report) 22%,transparent)}.review-surface-annotation-card .review-surface-report-send:disabled{opacity:.45;cursor:not-allowed}.review-surface-annotation-card .review-surface-report-plain{font-weight:400;border:1px solid var(--border);background:transparent;color:var(--fg)}.review-surface-annotation-card .review-surface-report-plain:hover{border-color:var(--fg-faint)}.review-surface-report-notice{margin-top:2px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-report-countdown{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--report);transform-origin:left center;animation:review-surface-report-countdown var(--report-countdown,8s) linear forwards;transition:translate .18s ease}.review-surface-report-countdown.is-held{animation-play-state:paused;translate:0 100%}@media (prefers-reduced-motion:reduce){.review-surface-report-countdown{transition:none}.review-surface-report-countdown.is-held{translate:none}}@keyframes review-surface-report-countdown{from{transform:scaleX(1)}to{transform:scaleX(0)}}`;
     style.textContent += String(options.hostThemeCss || "");
     shadow.appendChild(style);
     return shadow;
@@ -6581,13 +6661,20 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     if (typeof hostVisibleBottom === "number" && hostVisibleBottom > 0) bottom = Math.min(bottom, hostVisibleBottom);
     return bottom;
   }
+  function visibleFrameTop() {
+    let top = window.visualViewport ? Math.max(0, window.visualViewport.offsetTop || 0) : 0;
+    if (typeof hostVisibleTop === "number") top = Math.max(top, hostVisibleTop);
+    return top < visibleFrameBottom() ? top : 0;
+  }
   window.addEventListener("resize", () => repositionActiveCard?.());
   if (window.visualViewport && typeof window.visualViewport.addEventListener === "function") {
     window.visualViewport.addEventListener("resize", () => repositionActiveCard?.());
     window.visualViewport.addEventListener("scroll", () => repositionActiveCard?.());
   }
   let activeCardTextarea = null;
+  let activeReport = null;
   function activeCardIsEmpty() {
+    if (activeReport?.answered) return true;
     if (!activeCardTextarea) return false;
     return !activeCardTextarea.value.trim() && !(activeAttachments?.hasReady?.() || activeAttachments?.hasPending?.());
   }
@@ -6603,11 +6690,19 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     }
     activeCardTextarea?.focus?.();
   }
+  let cardFieldFocused = false;
+  function postComposing(open3) {
+    if (!open3) cardFieldFocused = false;
+    postArtifactMessage("review-surface:composing", { open: open3, typing: open3 && cardFieldFocused });
+  }
   function closeCard() {
-    if (activeCardTextarea) postArtifactMessage("review-surface:composing", { open: false });
+    if (activeCardTextarea || activeReport) postComposing(false);
+    clearTimeout(activeReport?.timer);
     activeCardTextarea = null;
+    activeReport = null;
     activeCardContext = null;
     repositionActiveCard = null;
+    activeCardBox = null;
     if (activeAttachments) {
       activeAttachments.destroy();
       activeAttachments = null;
@@ -6622,50 +6717,99 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     selected = null;
     scheduleReviewStateReport();
   }
-  function showAnnotationCard(target, options2 = {}) {
-    cancelPendingDraftRestore();
-    const root = ensureShadow();
-    closeCard();
-    const c = options2.context || context(target, { table: true });
-    activeCardContext = c;
-    let anchor = target;
-    if (options2.range) {
-      highlightTextRange(options2.range);
-    } else {
-      anchor = annotationTargetEl(target);
-      selected = anchor;
-      highlightElement(selected);
+  function cardPositioner(card, rect, clickPoint) {
+    const point = clickPoint && Number.isFinite(clickPoint.x) ? clickPoint : null;
+    let focusedHere = false;
+    const isOpenBox = () => Boolean(activeCardTextarea) && (typeof card.contains !== "function" || card.contains(activeCardTextarea));
+    card.addEventListener("focusin", (event) => {
+      if (
+        /** @type {any} */
+        event.target?.tagName !== "TEXTAREA"
+      ) return;
+      focusedHere = true;
+      if (cardFieldFocused || !isOpenBox()) return;
+      cardFieldFocused = true;
+      postComposing(true);
+    });
+    card.addEventListener("focusout", (event) => {
+      if (
+        /** @type {any} */
+        event.target?.tagName !== "TEXTAREA" || !focusedHere
+      ) return;
+      focusedHere = false;
+      if (!isOpenBox()) return;
+      cardFieldFocused = false;
+      postComposing(true);
+    });
+    let draggedTo = null;
+    wireCardDrag();
+    return positionCard;
+    function wireCardDrag() {
+      const heading = card.querySelector(".review-surface-heading");
+      if (!heading) return;
+      const onHeading = (el) => Boolean(el) && (el === heading || typeof heading.contains === "function" && heading.contains(el)) && !(typeof el.closest === "function" && el.closest("button,textarea,input,select,a"));
+      let drag = null;
+      card.addEventListener("mousedown", (event) => {
+        if (onHeading(event.target)) event.preventDefault();
+      });
+      card.addEventListener("pointerdown", (event) => {
+        if (drag || event.button !== void 0 && event.button !== 0 || !onHeading(event.target)) return;
+        event.preventDefault();
+        drag = {
+          id: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          left: parseFloat(card.style.left) || 0,
+          top: parseFloat(card.style.top) || 0
+        };
+        if (typeof card.setPointerCapture === "function") {
+          try {
+            card.setPointerCapture(event.pointerId);
+          } catch {
+          }
+        }
+        card.classList.add("is-dragging");
+      });
+      card.addEventListener("pointermove", (event) => {
+        if (!drag || event.pointerId !== drag.id) return;
+        event.preventDefault();
+        draggedTo = { left: drag.left + event.clientX - drag.x, top: drag.top + event.clientY - drag.y };
+        positionCard();
+      });
+      const endDrag = (event) => {
+        if (!drag || event.pointerId !== drag.id) return;
+        drag = null;
+        card.classList.remove("is-dragging");
+        if (typeof card.releasePointerCapture === "function") {
+          try {
+            card.releasePointerCapture(event.pointerId);
+          } catch {
+          }
+        }
+      };
+      card.addEventListener("pointerup", endDrag);
+      card.addEventListener("pointercancel", endDrag);
     }
-    const rect = options2.range ? options2.range.getBoundingClientRect() : anchor.getBoundingClientRect();
-    const card = document.createElement("div");
-    card.className = "review-surface-annotation-card";
-    const nodeLabel = c.tag === "mermaid-node" ? c.target?.label || c.text || "" : "";
-    const isTableCell = c.target?.type === "table-cell";
-    const isCellItself = isTableCell && (c.tag === "td" || c.tag === "th");
-    const tableLabel = isTableCell ? [c.target?.rowLabel, c.target?.columnLabel].filter(Boolean).join(" \u2192 ") : "";
-    const heading = c.tag === "text" ? "Annotate text" : tableLabel ? isCellItself ? "Annotate cell: " + escapeAnnotationText(tableLabel) : "Annotate &lt;" + c.tag + "&gt; in " + escapeAnnotationText(tableLabel) : c.tag === "mermaid-node" ? "Annotate node" + (nodeLabel ? ": " + escapeAnnotationText(nodeLabel) : "") : "Annotate &lt;" + c.tag + "&gt;";
-    const placeholder = c.tag === "text" ? "Tell the agent what to do about this text..." : isCellItself ? "Tell the agent what to do about this table cell..." : c.tag === "mermaid-node" ? "Tell the agent what to do about this diagram node..." : "Tell the agent what to do about this element...";
-    const sendNowHint = /Mac|iP(hone|ad|od)/.test(navigator.platform) ? "\u2318" : "Ctrl";
-    card.innerHTML = '<div class="review-surface-heading">' + heading + '</div><textarea placeholder="' + placeholder + '"></textarea><div class="review-surface-attachments" data-attachments hidden></div><div class="review-surface-attach-row"><button class="review-surface-attach" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg><span>Attach image</span></button><input class="review-surface-attach-input" type="file" accept="' + ATTACHMENT_IMAGE_TYPES.accept + '" multiple hidden></div><div class="review-surface-hint">Enter to queue &middot; ' + sendNowHint + '+Enter to send &middot; paste or drop an image</div><div class="review-surface-row"><button class="review-surface-cancel" type="button">Cancel</button>' + annotationActions.map(
-      (action, index) => '<button class="review-surface-action" type="button" data-action-index="' + index + '"' + (action.title ? ' title="' + escapeAnnotationText(action.title) + '"' : "") + ">" + escapeAnnotationText(action.label) + "</button>"
-    ).join("") + '<button class="review-surface-send" type="button">Queue</button></div>';
-    root.appendChild(card);
-    const point = options2.point && Number.isFinite(options2.point.x) ? options2.point : null;
     function positionCard() {
-      const width = card.offsetWidth;
-      const height = card.offsetHeight;
       const gap = 12;
       const viewBottom = visibleFrameBottom();
-      const viewTop = window.visualViewport ? window.visualViewport.offsetTop : 0;
+      const viewTop = visibleFrameTop();
       const viewWidth = window.innerWidth;
+      const bottomMargin = viewWidth < 640 ? 24 : 12;
+      card.style.maxHeight = Math.max(120, viewBottom - viewTop - 12 - bottomMargin) + "px";
+      const width = card.offsetWidth;
+      const height = card.offsetHeight;
       const clampLeft = (x) => Math.min(Math.max(12, x), viewWidth - width - 12);
-      const clampTop = (y) => Math.max(viewTop + 12, Math.min(y, viewBottom - height - 12));
+      const clampTop = (y) => Math.max(viewTop + 12, Math.min(y, viewBottom - height - bottomMargin));
       const at = point || { x: rect.left + rect.width / 2, y: rect.top + Math.min(rect.height, 40) / 2 };
       let left;
       let top;
-      if (viewWidth < 640) {
+      if (draggedTo) {
+        left = clampLeft(draggedTo.left);
+        top = clampTop(draggedTo.top);
+      } else if (viewWidth < 640) {
         left = clampLeft(rect.left);
-        top = Math.max(viewTop + 12, Math.min(rect.bottom + 8, viewBottom - height - 12));
+        top = clampTop(rect.bottom + 8);
       } else {
         const fitsRight = rect.right + gap + width <= viewWidth - 12;
         const fitsLeft = rect.left - gap - width >= 12;
@@ -6694,7 +6838,56 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       }
       card.style.left = left + "px";
       card.style.top = top + "px";
+      replaceOpenNotePreview();
     }
+  }
+  function annotationTargetName(c) {
+    if (c.tag === "text") return "text";
+    const isTableCell = c.target?.type === "table-cell";
+    const isCellItself = isTableCell && (c.tag === "td" || c.tag === "th");
+    const tableLabel = isTableCell ? [c.target?.rowLabel, c.target?.columnLabel].filter(Boolean).join(" \u2192 ") : "";
+    if (tableLabel) return isCellItself ? "cell: " + tableLabel : "<" + c.tag + "> in " + tableLabel;
+    if (c.tag === "mermaid-node") {
+      const nodeLabel = c.target?.label || c.text || "";
+      return "node" + (nodeLabel ? ": " + nodeLabel : "");
+    }
+    return "<" + c.tag + ">";
+  }
+  function isTouchScreen() {
+    return typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)")?.matches === true;
+  }
+  function fitCardTextarea(textarea) {
+    textarea.style.height = "0px";
+    textarea.style.height = Math.max(86, textarea.scrollHeight + 2) + "px";
+  }
+  function showAnnotationCard(target, options2 = {}) {
+    cancelPendingDraftRestore();
+    const root = ensureShadow();
+    closeCard();
+    const c = options2.context || context(target, { table: true });
+    activeCardContext = c;
+    let anchor = target;
+    if (options2.range) {
+      highlightTextRange(options2.range);
+    } else {
+      anchor = annotationTargetEl(target);
+      selected = anchor;
+      highlightElement(selected);
+    }
+    const rect = options2.range ? options2.range.getBoundingClientRect() : anchor.getBoundingClientRect();
+    const card = document.createElement("div");
+    card.className = "review-surface-annotation-card";
+    const isCellItself = c.target?.type === "table-cell" && (c.tag === "td" || c.tag === "th");
+    const heading = "Annotate " + escapeAnnotationText(annotationTargetName(c));
+    const placeholder = c.tag === "text" ? "Tell the agent what to do about this text..." : isCellItself ? "Tell the agent what to do about this table cell..." : c.tag === "mermaid-node" ? "Tell the agent what to do about this diagram node..." : "Tell the agent what to do about this " + elementNoun(c.tag) + "...";
+    const sendNowHint = /Mac|iP(hone|ad|od)/.test(navigator.platform) ? "\u2318" : "Ctrl";
+    const touch = isTouchScreen();
+    card.innerHTML = '<div class="review-surface-heading">' + heading + '</div><div class="review-surface-card-fields"><textarea placeholder="' + placeholder + '"></textarea><div class="review-surface-attachments" data-attachments hidden></div><div class="review-surface-attach-row"><button class="review-surface-attach" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg><span>Attach image</span></button><input class="review-surface-attach-input" type="file" accept="' + ATTACHMENT_IMAGE_TYPES.accept + '" multiple hidden></div></div><div class="review-surface-hint"></div><div class="review-surface-row"><button class="review-surface-cancel" type="button">Cancel</button>' + annotationActions.map(
+      (action, index) => '<button class="review-surface-action" type="button" data-action-index="' + index + '"' + (action.title ? ' title="' + escapeAnnotationText(action.title) + '"' : "") + ">" + escapeAnnotationText(action.label) + "</button>"
+    ).join("") + '<button class="review-surface-send" type="button">Queue</button></div>';
+    root.appendChild(card);
+    activeCardBox = card;
+    const positionCard = cardPositioner(card, rect, options2.point);
     positionCard();
     repositionActiveCard = positionCard;
     const textarea = (
@@ -6727,7 +6920,8 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     );
     if (!textarea || !cancelButton || !sendButton || !attachmentsList || !attachButton || !attachInput) return;
     activeCardTextarea = textarea;
-    const defaultHintHtml = attachNotice ? attachNotice.innerHTML : "";
+    const defaultHintHtml = touch ? "Queue to save &middot; send all annotations at once below" : "Enter to queue &middot; " + sendNowHint + "+Enter to send";
+    if (attachNotice) attachNotice.innerHTML = defaultHintHtml;
     const notify = (message) => {
       if (!attachNotice) return;
       if (message) {
@@ -6737,6 +6931,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
         attachNotice.innerHTML = defaultHintHtml;
         attachNotice.classList.remove("review-surface-hint-alert");
       }
+      positionCard();
     };
     const attachments = makeAttachmentsController(attachmentsList, { notify, onLayout: positionCard });
     activeAttachments = attachments;
@@ -6829,7 +7024,8 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
         closeCard();
         return;
       }
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      const sendKey = event.ctrlKey || event.metaKey;
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && (!touch || sendKey)) {
         event.preventDefault();
         const sendNow = (event.ctrlKey || event.metaKey) && (!!textarea.value.trim() || attachments.hasReady());
         const queued = tryQueue();
@@ -6838,8 +7034,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     });
     textarea.addEventListener("input", scheduleReviewStateReport);
     const fitTextarea = () => {
-      textarea.style.height = "auto";
-      textarea.style.height = textarea.scrollHeight + 2 + "px";
+      fitCardTextarea(textarea);
       repositionActiveCard?.();
     };
     textarea.addEventListener("input", fitTextarea);
@@ -6848,9 +7043,332 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       fitTextarea();
       scheduleReviewStateReport();
     }
-    postArtifactMessage("review-surface:composing", { open: true });
+    postComposing(true);
     textarea.focus({ preventScroll: true });
     if (shadow && shadow.activeElement !== textarea) setTimeout(() => textarea.focus({ preventScroll: true }), 0);
+  }
+  const REPORT_CLOSE_MS = 8e3;
+  const REPORT_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="15" rx="5.5"/><path d="M12 11v10.5M9 6.8l-1.5-3M15 6.8l1.5-3M6.5 12H3M6.5 16.5H3.5M17.5 12H21M17.5 16.5h3"/></svg>';
+  function reportNode(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text) el.textContent = text;
+    return el;
+  }
+  function squashedText(value, max) {
+    return String(value || "").replace(/\s+/g, " ").trim().slice(0, max);
+  }
+  function nearestHeadingText(el) {
+    const headings = "h1,h2,h3,h4,h5,h6";
+    let heading = el?.closest?.(headings) || null;
+    if (!heading && el && typeof el.compareDocumentPosition === "function") {
+      for (const candidate of document.querySelectorAll(headings)) {
+        if (el.contains?.(candidate)) {
+          heading = candidate;
+          break;
+        }
+        const position = el.compareDocumentPosition(candidate);
+        if (position & 2) heading = candidate;
+        else if (position & 4) break;
+      }
+    }
+    return heading ? squashedText(heading.textContent, 120) : "";
+  }
+  function showReportCard(target, options2 = {}) {
+    const config = reportConfig;
+    if (!config) return;
+    cancelPendingDraftRestore();
+    const root = ensureShadow();
+    closeCard();
+    const c = options2.context || context(target, { table: true });
+    activeCardContext = c;
+    let anchor = target;
+    if (options2.range) {
+      highlightTextRange(options2.range);
+    } else {
+      anchor = annotationTargetEl(target);
+      selected = anchor;
+      highlightElement(selected);
+    }
+    const rect = options2.range ? options2.range.getBoundingClientRect() : anchor.getBoundingClientRect();
+    const dom = buildReportBox(config, config.label + " \xB7 " + annotationTargetName(c));
+    root.appendChild(dom.card);
+    const state = {
+      config,
+      dom,
+      element: {
+        selector: String(c.selector || ""),
+        tag: String(c.tag || ""),
+        text: squashedText(c.text, 200),
+        heading: nearestHeadingText(options2.range ? c.element : anchor)
+      },
+      report: { sending: false, answered: false, answer: (msg) => answerReportBox(state, msg), timer: 0 },
+      chosen: "",
+      // whether the box was sent from the keyboard, so the answer keeps the keyboard in the box
+      focusAfterSend: false,
+      // Whether the pointer is over the box and whether focus is in it, kept from the start: the
+      // pointer that clicked Send is usually still over the box when the answer comes.
+      held: { pointer: false, focus: false },
+      onHold: null,
+      positionCard: () => {
+      }
+    };
+    activeReport = state.report;
+    activeCardTextarea = dom.textarea;
+    wireReportBox(state);
+    activeCardBox = dom.card;
+    state.positionCard = cardPositioner(dom.card, rect, options2.point);
+    renderReportBox(state);
+    repositionActiveCard = state.positionCard;
+    postComposing(true);
+    dom.textarea.focus({ preventScroll: true });
+    if (shadow && shadow.activeElement !== dom.textarea) {
+      setTimeout(() => dom.textarea.focus({ preventScroll: true }), 0);
+    }
+  }
+  function buildReportBox(config, title) {
+    const card = reportNode("div", "review-surface-annotation-card review-surface-report-card");
+    card.setAttribute("style", "--report:" + config.color);
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-label", config.label);
+    const heading = reportNode("div", "review-surface-heading review-surface-report-heading");
+    const icon = reportNode("span", "review-surface-report-icon");
+    icon.innerHTML = REPORT_ICON;
+    heading.appendChild(icon);
+    heading.appendChild(reportNode("span", "review-surface-report-title", title));
+    card.appendChild(heading);
+    const body = reportNode("div", "review-surface-report-body");
+    const fields = reportNode("div", "review-surface-card-fields");
+    body.appendChild(fields);
+    const textarea = (
+      /** @type {HTMLTextAreaElement} */
+      reportNode("textarea", "review-surface-report-text")
+    );
+    textarea.setAttribute("placeholder", "What's wrong here?");
+    textarea.setAttribute("aria-label", config.label);
+    fields.appendChild(textarea);
+    if (config.question) fields.appendChild(reportNode("div", "review-surface-report-question", config.question));
+    const group = reportNode("div", "review-surface-report-choices");
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", config.question || config.label);
+    fields.appendChild(group);
+    const pills = config.choices.map((choice) => {
+      const pill = (
+        /** @type {HTMLButtonElement} */
+        reportNode("button", "review-surface-report-choice", choice.label)
+      );
+      pill.setAttribute("type", "button");
+      pill.setAttribute("role", "radio");
+      group.appendChild(pill);
+      return pill;
+    });
+    const says = reportNode("div", "review-surface-report-says");
+    says.hidden = true;
+    fields.appendChild(says);
+    let pictureInput = null;
+    if (config.picture) {
+      const pictureRow = reportNode("label", "review-surface-report-picture");
+      pictureInput = /** @type {HTMLInputElement} */
+      reportNode("input", "");
+      pictureInput.setAttribute("type", "checkbox");
+      pictureInput.type = "checkbox";
+      pictureInput.checked = true;
+      pictureRow.appendChild(pictureInput);
+      pictureRow.appendChild(reportNode("span", "", "Include a picture of the page"));
+      fields.appendChild(pictureRow);
+    }
+    const foot = reportNode("div", "review-surface-report-foot");
+    const hint = reportNode("div", "review-surface-report-hint");
+    hint.setAttribute("aria-live", "polite");
+    const send = (
+      /** @type {HTMLButtonElement} */
+      reportNode("button", "review-surface-report-send", config.send)
+    );
+    send.setAttribute("type", "button");
+    const cancel = (
+      /** @type {HTMLButtonElement} */
+      reportNode("button", "review-surface-report-plain", "Cancel")
+    );
+    cancel.setAttribute("type", "button");
+    foot.appendChild(hint);
+    foot.appendChild(cancel);
+    foot.appendChild(send);
+    body.appendChild(foot);
+    card.appendChild(body);
+    return { card, body, textarea, group, pills, says, pictureInput, hint, send, cancel };
+  }
+  function wireReportBox(state) {
+    const { config, dom } = state;
+    const { card, group, pills, textarea, send, cancel } = dom;
+    config.choices.forEach((choice, index) => {
+      pills[index].onclick = () => chooseReportChoice(state, choice.id, false);
+    });
+    cancel.onclick = closeCard;
+    const hold = (kind, on) => {
+      const was = state.held.pointer || state.held.focus;
+      state.held[kind] = on;
+      if ((state.held.pointer || state.held.focus) !== was) state.onHold?.();
+    };
+    card.addEventListener("pointerenter", () => hold("pointer", true));
+    card.addEventListener("pointerleave", () => hold("pointer", false));
+    card.addEventListener("focusin", () => hold("focus", true));
+    card.addEventListener("focusout", (event) => {
+      if (!card.contains?.(event.relatedTarget)) hold("focus", false);
+    });
+    group.addEventListener("keydown", (event) => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const count = config.choices.length;
+      const at = config.choices.findIndex((choice) => choice.id === state.chosen);
+      const next = at < 0 ? step > 0 ? 0 : count - 1 : (at + step + count) % count;
+      chooseReportChoice(state, config.choices[next].id, true);
+    });
+    card.addEventListener("keydown", (event) => {
+      if (event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeCard();
+      } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        sendReportBox(state, true);
+      }
+    });
+    send.onclick = (event) => sendReportBox(state, event?.detail === 0);
+    textarea.addEventListener("input", () => {
+      fitCardTextarea(textarea);
+      renderReportBox(state);
+    });
+  }
+  function renderReportBox(state, problem = "") {
+    const { config, dom, report, chosen } = state;
+    const text = dom.textarea.value.trim();
+    config.choices.forEach((choice, index) => {
+      const on = choice.id === chosen;
+      dom.pills[index].setAttribute("aria-checked", String(on));
+      dom.pills[index].setAttribute("tabindex", on || !chosen && index === 0 ? "0" : "-1");
+    });
+    const picked = config.choices.find((choice) => choice.id === chosen);
+    dom.says.textContent = picked ? picked.says : "";
+    dom.says.hidden = !picked || !picked.says;
+    dom.hint.className = "review-surface-report-hint" + (problem ? " is-error" : "");
+    dom.hint.textContent = problem || (report.sending ? "Sending\u2026" : !text ? "Say what is wrong" : !chosen ? "Choose what should happen" : "");
+    dom.send.disabled = report.sending || !text || !chosen;
+    state.positionCard();
+  }
+  function chooseReportChoice(state, id, focus) {
+    if (state.report.sending) return;
+    state.chosen = id;
+    renderReportBox(state);
+    if (focus) state.dom.pills[state.config.choices.findIndex((choice) => choice.id === id)]?.focus();
+  }
+  function sendReportBox(state, byKeyboard = false) {
+    const { dom, report } = state;
+    if (report.sending || !dom.textarea.value.trim() || !state.chosen) return;
+    report.sending = true;
+    state.focusAfterSend = byKeyboard;
+    renderReportBox(state);
+    postArtifactMessage("review-surface:report", {
+      choice: state.chosen,
+      text: dom.textarea.value.trim(),
+      picture: dom.pictureInput ? dom.pictureInput.checked === true : false,
+      element: state.element
+    });
+  }
+  function answerReportBox(state, msg) {
+    const { dom, report } = state;
+    if (!report.sending) return;
+    report.sending = false;
+    const notice = squashedText(msg.notice, 300);
+    if (msg.ok !== true) {
+      renderReportBox(state, notice || "That did not send.");
+      return;
+    }
+    report.answered = true;
+    activeCardTextarea = null;
+    dom.body.remove();
+    const done = reportNode("div", "review-surface-report-done");
+    const noticeEl = reportNode("div", "review-surface-report-notice", notice);
+    noticeEl.setAttribute("role", "status");
+    done.appendChild(noticeEl);
+    const row = reportNode("div", "review-surface-report-row");
+    const close = (
+      /** @type {HTMLButtonElement} */
+      reportNode("button", "review-surface-report-plain", "Close")
+    );
+    close.setAttribute("type", "button");
+    close.onclick = closeCard;
+    row.appendChild(close);
+    const href = typeof msg.href === "string" ? msg.href : "";
+    if (/^https?:\/\//i.test(href)) {
+      const link = (
+        /** @type {HTMLAnchorElement} */
+        reportNode("a", "review-surface-report-main", squashedText(msg.linkLabel, 60) || "Open")
+      );
+      link.setAttribute("href", href);
+      link.setAttribute("target", "_top");
+      link.setAttribute("rel", "noopener");
+      link.onclick = (event) => {
+        if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        postArtifactMessage("review-surface:reportOpenLink");
+      };
+      row.appendChild(link);
+    }
+    done.appendChild(row);
+    dom.card.appendChild(done);
+    state.positionCard();
+    state.held.focus = false;
+    if (state.focusAfterSend) {
+      close.focus?.({ preventScroll: true });
+      state.held.focus = true;
+    }
+    startReportCountdown(state);
+  }
+  function startReportCountdown(state) {
+    const { dom, report, held } = state;
+    const countdown = reportNode("div", "review-surface-report-countdown");
+    countdown.setAttribute("aria-hidden", "true");
+    countdown.setAttribute("style", "--report-countdown:" + REPORT_CLOSE_MS + "ms");
+    dom.card.appendChild(countdown);
+    let left = REPORT_CLOSE_MS;
+    let since = Date.now();
+    const run2 = () => {
+      since = Date.now();
+      countdown.className = "review-surface-report-countdown";
+      report.timer = setTimeout(() => {
+        if (activeReport === report) closeCard();
+      }, left);
+    };
+    const pause = () => {
+      clearTimeout(report.timer);
+      left = Math.max(0, left - (Date.now() - since));
+      countdown.className = "review-surface-report-countdown is-held";
+    };
+    state.onHold = () => {
+      if (activeReport !== report) return;
+      if (held.pointer || held.focus) pause();
+      else run2();
+    };
+    run2();
+    if (held.pointer || held.focus) pause();
+  }
+  function setReportMode(msg) {
+    const color = typeof msg.color === "string" && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(msg.color) ? msg.color : "";
+    const choices = Array.isArray(msg.choices) ? msg.choices.filter((choice) => choice && typeof choice.id === "string" && choice.id).map((choice) => ({ id: choice.id, label: String(choice.label || ""), says: String(choice.says || "") })) : [];
+    const next = msg.enabled === true && color && choices.length ? {
+      label: String(msg.label || ""),
+      color,
+      question: String(msg.question || ""),
+      choices,
+      send: String(msg.send || ""),
+      picture: msg.picture === true
+    } : null;
+    if (activeReport || activeCardIsEmpty()) closeCard();
+    clearHighlight(hovered);
+    hovered = null;
+    reportConfig = next;
   }
   function dataTransferHasFiles(dataTransfer) {
     if (!dataTransfer) return false;
@@ -6876,8 +7394,10 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     const msg = event.data || {};
     if (msg.type === "review-surface:setAnnotationMode") {
       setAnnotationMode(msg.enabled);
-      if (activeCardTextarea) postArtifactMessage("review-surface:composing", { open: true });
+      if (activeCardTextarea) postComposing(true);
     }
+    if (msg.type === "review-surface:setReportMode") setReportMode(msg);
+    if (msg.type === "review-surface:reportDone") activeReport?.answer(msg);
     if (msg.type === "review-surface:attachmentResult") {
       if (!isTrustedAttachmentResult(event, { parentWindow: parent, nonce: ATTACHMENT_NONCE })) return;
       activeAttachments?.handleResult(msg.localId, msg.ok, msg.id, msg.error);
@@ -6897,6 +7417,8 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     if (msg.type === "review-surface:visibleArea") {
       const bottom = Number(msg.bottom);
       hostVisibleBottom = Number.isFinite(bottom) && bottom > 0 ? bottom : null;
+      const top = msg.top === void 0 || msg.top === null ? Number.NaN : Number(msg.top);
+      hostVisibleTop = hostVisibleBottom !== null && Number.isFinite(top) && top >= 0 ? top : null;
       repositionActiveCard?.();
     }
   });
@@ -7002,20 +7524,85 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     const width = notePreview.offsetWidth || 300;
     const height = notePreview.offsetHeight || 120;
     const viewW = document.documentElement.clientWidth || window.innerWidth;
+    const viewT = visibleFrameTop();
     const viewB = visibleFrameBottom();
     const gap = 8;
     const el = markerInfo.get(marker)?.target.getBoundingClientRect() || marker.getBoundingClientRect();
     const m = marker.getBoundingClientRect();
-    const clampTop = (top) => Math.max(12, Math.min(top, viewB - height - 12));
+    const box = window.innerWidth >= 640 ? openCardRect() : null;
+    const minTop = box ? viewT + 12 : 12;
+    const clampTop = (top) => Math.max(minTop, Math.min(top, viewB - height - 12));
     const clampLeft = (left) => Math.max(12, Math.min(left, viewW - width - 12));
-    let spot;
-    if (el.right + gap + width <= viewW - 12) spot = { left: el.right + gap, top: clampTop(el.top) };
-    else if (el.left - gap - width >= 12) spot = { left: el.left - gap - width, top: clampTop(el.top) };
-    else if (el.bottom + gap + height <= viewB - 12) spot = { left: clampLeft(m.right - width), top: el.bottom + gap };
-    else if (el.top - gap - height >= 12) spot = { left: clampLeft(m.right - width), top: el.top - gap - height };
-    else spot = { left: clampLeft(m.right - width), top: clampTop(m.bottom + 6) };
+    const fits = (left, top) => left >= 12 && left + width <= viewW - 12 && top >= minTop && top + height <= viewB - 12;
+    const sideSpots = [
+      { side: "right", left: el.right + gap, top: clampTop(el.top) },
+      { side: "left", left: el.left - gap - width, top: clampTop(el.top) },
+      { side: "below", left: clampLeft(m.right - width), top: el.bottom + gap },
+      { side: "above", left: clampLeft(m.right - width), top: el.top - gap - height }
+    ];
+    const opens = [
+      el.right + gap + width <= viewW - 12,
+      el.left - gap - width >= 12,
+      el.bottom + gap + height <= viewB - 12,
+      el.top - gap - height >= minTop
+    ];
+    const normal = sideSpots[opens.indexOf(true)] || {
+      side: "marker",
+      left: clampLeft(m.right - width),
+      top: clampTop(m.bottom + 6)
+    };
+    const overlap = (at) => box ? Math.max(0, Math.min(at.left + width, box.right) - Math.max(at.left, box.left)) * Math.max(0, Math.min(at.top + height, box.bottom) - Math.max(at.top, box.top)) : 0;
+    let spot = (
+      /** @type {{ left: number, top: number }} */
+      normal
+    );
+    if (box && overlap(normal) > 0) {
+      const slides = (s) => s.side === "right" || s.side === "left" ? [
+        s,
+        { left: s.left, top: box.top - gap - height },
+        { left: s.left, top: box.bottom + gap },
+        {
+          left: s.side === "right" ? Math.max(s.left, box.right + gap) : Math.min(s.left, box.left - gap - width),
+          top: s.top
+        }
+      ] : [
+        s,
+        { left: box.left - gap - width, top: s.top },
+        { left: box.right + gap, top: s.top },
+        {
+          left: s.left,
+          top: s.side === "above" ? Math.min(s.top, box.top - gap - height) : Math.max(s.top, box.bottom + gap)
+        }
+      ];
+      const moved = (at) => Math.hypot(at.left - normal.left, at.top - normal.top);
+      const nearest = (spots) => {
+        let best;
+        for (const at of spots) if (!best || moved(at) < moved(best)) best = at;
+        return best;
+      };
+      const clear = (spots) => nearest(spots.filter((at) => fits(at.left, at.top) && overlap(at) === 0));
+      const sameSide = slides(normal);
+      const otherSides = sideSpots.filter((s) => s.side !== normal.side).flatMap(slides);
+      spot = clear(sameSide) || clear(otherSides) || spot;
+      if (spot === normal) {
+        const kept = [...sameSide, ...otherSides].map((at) => ({ left: clampLeft(at.left), top: clampTop(at.top) }));
+        const least = Math.min(...kept.map(overlap));
+        spot = nearest(kept.filter((at) => overlap(at) === least)) || spot;
+      }
+    }
     notePreview.style.left = spot.left + "px";
     notePreview.style.top = spot.top + "px";
+  }
+  function openCardRect() {
+    const card = activeCardBox;
+    if (!card || typeof card.getBoundingClientRect !== "function") return null;
+    const r = card.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 ? r : null;
+  }
+  function replaceOpenNotePreview() {
+    if (!notePreview || notePreview.hidden || !previewFor) return;
+    const marker = markerEls.find((m) => markerInfo.get(m)?.selector === previewFor);
+    if (marker) placeNotePreview(marker);
   }
   function showNotePreview(marker, notes) {
     const root = ensureShadow();
@@ -7148,8 +7735,9 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       expandButton.onclick = (event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (expandImage && expandImage.isConnected !== false) openLightbox(expandImage);
-        else hideExpandButton();
+        if (expandImage && expandImage.isConnected !== false) {
+          openLightbox(expandImage.currentSrc || expandImage.src, expandImage.alt || "");
+        } else hideExpandButton();
       };
       expandButton.addEventListener("mousedown", (event) => event.preventDefault());
     }
@@ -7160,7 +7748,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     expandButton.style.top = position.top + "px";
     expandButton.hidden = false;
   }
-  function openLightbox(img) {
+  function openLightbox(src, alt) {
     if (!lightbox) {
       lightbox = document.createElement("div");
       lightbox.className = "review-surface-lightbox";
@@ -7185,8 +7773,8 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     }
     ensureShadow().appendChild(lightbox);
     const full = lightbox.querySelector("img");
-    full.src = img.currentSrc || img.src;
-    full.alt = img.alt || "";
+    full.src = src;
+    full.alt = alt;
     const active = document.activeElement;
     lightboxReturnFocus = active && active === shadow.host && shadow.activeElement ? shadow.activeElement : active;
     lightbox.hidden = false;
@@ -7256,8 +7844,11 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     if (previewPinned) {
       closeNotePreview();
       event.preventDefault();
-    } else if (activeCardTextarea) {
+    } else if (activeCardTextarea || activeReport) {
       closeCard();
+      event.preventDefault();
+    } else if (reportConfig) {
+      postArtifactMessage("review-surface:reportModeOff");
       event.preventDefault();
     }
   });
@@ -7319,7 +7910,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
         return;
       }
       ignoreNextClick = true;
-      showAnnotationCard(c.element, { context: c, range: c.range });
+      (reportConfig ? showReportCard : showAnnotationCard)(c.element, { context: c, range: c.range });
     },
     true
   );
@@ -7334,6 +7925,19 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     if (/^\/session\/[0-9a-f]{16}$/.test(url.pathname)) return url.pathname;
     const file = url.pathname === "/open" ? url.searchParams.get("file") : "";
     return file ? `/open?file=${encodeURIComponent(file)}` : "";
+  }
+  function openImageLink(event) {
+    if (event.defaultPrevented) return false;
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
+    const link = event.target?.closest?.("a");
+    if (!link || isReviewSurfaceUi(link)) return false;
+    if (link.hasAttribute?.("download") || (link.getAttribute("target") || "_self") !== "_self") return false;
+    const src = imageLinkUrl(typeof link.href === "string" ? link.href : link.getAttribute("href"), document.baseURI);
+    if (!src) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    openLightbox(src, squashedText(link.textContent, 200));
+    return true;
   }
   function followReviewPageLink(event) {
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
@@ -7418,7 +8022,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
   if (document.head && !document.getElementById("review-surface-anchor-style")) {
     const anchorStyle = document.createElement("style");
     anchorStyle.id = "review-surface-anchor-style";
-    anchorStyle.textContent = ":where([id]){scroll-margin-top:max(24px,14vh);scroll-margin-top:max(24px,14svh)}@media (max-width:639px){:where([id]){scroll-margin-top:max(12px,4vh);scroll-margin-top:max(12px,4svh)}}";
+    anchorStyle.textContent = ":where([id]){scroll-margin-top:max(24px,14vh);scroll-margin-top:max(24px,14svh)}:where(html){-webkit-text-size-adjust:100%;text-size-adjust:100%}@media (max-width:639px){:where([id]){scroll-margin-top:max(12px,4vh);scroll-margin-top:max(12px,4svh)}}";
     document.head.appendChild(anchorStyle);
   }
   document.addEventListener(
@@ -7442,7 +8046,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
         return;
       }
       if (annotating && isNavigationLink(event.target) && activeCardIsEmpty()) closeCard();
-      if (followReviewPageLink(event)) return;
+      if (followReviewPageLink(event) || openImageLink(event)) return;
       if (!annotating || isNavigationLink(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -7450,7 +8054,9 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
         closeCard();
         return;
       }
-      showAnnotationCard(event.target, { point: { x: event.clientX, y: event.clientY } });
+      (reportConfig ? showReportCard : showAnnotationCard)(event.target, {
+        point: { x: event.clientX, y: event.clientY }
+      });
     },
     true
   );
@@ -12060,11 +12666,14 @@ function computePresence(key, activePolls, deliveredFeedback, env = process.env,
 function chromeIcon(paths, size = 16, strokeWidth = 1.7) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 }
+var BUG_ICON_PATHS = '<rect x="6.5" y="6.5" width="11" height="15" rx="5.5"/><path d="M12 11v10.5M9 6.8l-1.5-3M15 6.8l1.5-3M6.5 12H3M6.5 16.5H3.5M17.5 12H21M17.5 16.5h3"/>';
 var chromeIcons = {
   bell: chromeIcon(
     '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
     16
   ),
+  bug: chromeIcon(BUG_ICON_PATHS, 18),
+  bugSmall: chromeIcon(BUG_ICON_PATHS, 14),
   chat: chromeIcon('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>', 13),
   annotate: chromeIcon('<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>', 16),
   fullscreen: chromeIcon(
@@ -12318,13 +12927,14 @@ function createChromeHtml(session, {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0f1115">
 <title>${escapeHtml(title)}</title>
 ${faviconTag}
 <link rel="stylesheet" href="${versioned("/chrome.css", assetVersions.css)}">${hostThemeTag}
 </head>
 <body class="${bodyClass}">
-<div class="bar"><div class="brand"><span class="brand-mark">Cadre</span></div><div class="spacer" aria-hidden="true"></div><div class="warnings-wrap" id="warningsWrap" hidden><button class="warnings-button" id="warningsButton" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="warningsDrawer">${chromeIcons.warning}<span class="warnings-count" id="warningsCount">0</span></button><div class="menu warnings-drawer" id="warningsDrawer" role="dialog" aria-labelledby="warningsTitle" aria-describedby="warningsSummary" hidden><div class="warnings-head"><h2 class="warnings-title" id="warningsTitle">Layout issues</h2><p class="warnings-summary" id="warningsSummary"></p></div><div class="warnings-toolbar"><label class="warnings-selectall"><input type="checkbox" id="warningsSelectAll"><span>Select all</span></label><span class="warnings-selected" id="warningsSelected" role="status" aria-live="polite"></span></div><div class="warnings-list" id="warningsList"></div><div class="warnings-foot"><p class="warnings-note">Queueing sends a repair request with your next feedback. An issue is marked resolved only after a newer artifact load and a complete check at the same viewport no longer finds it.</p><button class="button" id="warningsQueueButton" type="button" disabled>Queue selected fixes</button></div></div></div><button class="more-button host-bell" id="hostBell" type="button" hidden aria-haspopup="menu" aria-expanded="false" aria-label="Notifications" title="Notifications">${chromeIcons.bell}<span class="host-bell-count" id="hostBellCount" hidden></span></button><button class="annotate-toggle" id="annotation" type="button" aria-pressed="true" aria-label="Annotate" title="${escapeHtml(modeToggleHint)}">${chromeIcons.annotate}</button><div class="more-wrap" id="moreWrap"><button class="more-button" id="moreButton" type="button" title="More" aria-haspopup="menu" aria-expanded="false">${chromeIcons.more}</button><div class="menu more-menu" id="moreMenu" hidden><div class="menu-head"><div class="menu-label">Page file location</div><button class="menu-file" id="copyPath" type="button" title="Copy where this page is saved \xB7 ${escapeHtml(session.file)}">${chromeIcons.file}<span class="menu-file-text"><span class="path-head">${escapeHtml(pathHead)}</span><span class="path-tail">${escapeHtml(pathTail)}</span></span><span class="copy-hint" id="copyHint"><span class="icon-copy">${chromeIcons.copy}</span><span class="icon-check">${chromeIcons.check}</span><span id="copyHintText">Copy</span></span></button></div><div class="menu-rule"></div><button class="menu-item" id="reloadArtifact" type="button">${chromeIcons.refresh}<span>Reload artifact</span></button><button class="menu-item" id="exportArtifact" type="button">${chromeIcons.download}<span>Download page</span></button>${shown("publish-link", `<button class="menu-item" id="shareArtifact" type="button">${chromeIcons.globe}<span>Publish link</span></button>`)}<div class="menu-rule"></div>${shown("send-page-and-end", `<button class="menu-item danger" id="sendPageAndEnd" type="button" title="Send the page review with the This page chat&#39;s message and images, then end the session">${chromeIcons.exit}<span>Send page and end</span></button>`)}${shown("end-session", `<button class="menu-item danger" id="end" type="button">${chromeIcons.exit}<span>End session</span></button>`)}</div></div></div>
-<div class="layout"><div class="frame">${newerPageBar}${artifactFrame}<div class="chrome-notices" id="chromeNotices"><div class="presence-banner handoff-banner" id="handoffBanner" hidden><span>This review is open in another Review Surface tab.</span><button class="handoff-takeover" id="handoffTakeover" type="button">Take over here</button></div><div class="presence-banner handoff-banner" id="outdatedBanner" hidden><span id="outdatedText">The Review Surface server this page was connected to is no longer running. Reloading will work once it is running again.</span><span class="outdated-actions"><button class="handoff-takeover" id="outdatedReload" type="button">Check and reload</button><button class="handoff-takeover" id="outdatedDismiss" type="button">Dismiss</button></span></div></div></div><div class="panel-scrim" id="panelScrim"></div><aside class="panel" id="panel"><div class="panel-head" id="panelHead"><span class="panel-handle" aria-hidden="true"></span><div class="panel-head-row"><h2>Conversation</h2><span class="panel-summary" id="panelSummary" role="status" aria-live="polite"></span><button class="panel-toggle" id="panelToggle" type="button" aria-expanded="false" aria-controls="panel" aria-label="Show conversation">${chromeIcons.chevronUp}</button></div></div><div class="panel-scroll" id="panelScroll"><div class="chat" id="chatLog"></div><div class="annotation-pills" id="annotationPills"></div></div><div class="composer" id="chatComposer"><div class="presence-banner" id="presenceBanner" hidden>Your agent is not listening. If this persists, ask your agent to poll for updates from Review Surface.</div><textarea id="chatInput" placeholder="Write a message for the agent..."></textarea><div class="chat-attachments" id="chatAttachments"></div><div class="chat-attachment-toolbar"><button class="chat-attach" id="chatAttach" type="button">Attach images</button><input id="chatAttachInput" type="file" accept="${escapeHtml(acceptedMime.join(","))}" multiple hidden><span class="chat-attachment-notice" id="chatAttachmentNotice" role="status"></span></div><div class="send-hint" id="sendHint" hidden>Write a message or annotate an element first.</div><div class="actions" id="sendActions">${shown("send-page-and-end", `<button class="button button-danger" id="sendAndEnd" type="button">${chromeIcons.exit}<span>Send &amp; End</span></button>`)}<button class="button" id="send">Send to Agent</button></div></div></aside></div>
+<div class="bar"><div class="brand"><span class="brand-mark">Cadre</span></div><div class="spacer" aria-hidden="true"></div><div class="warnings-wrap" id="warningsWrap" hidden><button class="warnings-button" id="warningsButton" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="warningsDrawer">${chromeIcons.warning}<span class="warnings-count" id="warningsCount">0</span></button><div class="menu warnings-drawer" id="warningsDrawer" role="dialog" aria-labelledby="warningsTitle" aria-describedby="warningsSummary" hidden><div class="warnings-head"><h2 class="warnings-title" id="warningsTitle">Layout issues</h2><p class="warnings-summary" id="warningsSummary"></p></div><div class="warnings-toolbar"><label class="warnings-selectall"><input type="checkbox" id="warningsSelectAll"><span>Select all</span></label><span class="warnings-selected" id="warningsSelected" role="status" aria-live="polite"></span></div><div class="warnings-list" id="warningsList"></div><div class="warnings-foot"><p class="warnings-note">Queueing sends a repair request with your next feedback. An issue is marked resolved only after a newer artifact load and a complete check at the same viewport no longer finds it.</p><button class="button" id="warningsQueueButton" type="button" disabled>Queue selected fixes</button></div></div></div><button class="annotate-toggle report-toggle" id="hostReport" type="button" hidden aria-pressed="false" aria-label="Report">${chromeIcons.bug}</button><button class="more-button host-bell" id="hostBell" type="button" hidden aria-haspopup="menu" aria-expanded="false" aria-label="Notifications" title="Notifications">${chromeIcons.bell}<span class="host-bell-count" id="hostBellCount" hidden></span></button><button class="annotate-toggle" id="annotation" type="button" aria-pressed="true" aria-label="Annotate" title="${escapeHtml(modeToggleHint)}">${chromeIcons.annotate}</button><div class="more-wrap" id="moreWrap"><button class="more-button" id="moreButton" type="button" title="More" aria-haspopup="menu" aria-expanded="false">${chromeIcons.more}</button><div class="menu more-menu" id="moreMenu" hidden><div class="menu-head"><div class="menu-label">Page file location</div><button class="menu-file" id="copyPath" type="button" title="Copy where this page is saved \xB7 ${escapeHtml(session.file)}">${chromeIcons.file}<span class="menu-file-text"><span class="path-head">${escapeHtml(pathHead)}</span><span class="path-tail">${escapeHtml(pathTail)}</span></span><span class="copy-hint" id="copyHint"><span class="icon-copy">${chromeIcons.copy}</span><span class="icon-check">${chromeIcons.check}</span><span id="copyHintText">Copy</span></span></button></div><div class="menu-rule"></div><button class="menu-item" id="reloadArtifact" type="button">${chromeIcons.refresh}<span>Reload artifact</span></button><button class="menu-item" id="exportArtifact" type="button">${chromeIcons.download}<span>Download page</span></button>${shown("publish-link", `<button class="menu-item" id="shareArtifact" type="button">${chromeIcons.globe}<span>Publish link</span></button>`)}<div class="menu-rule"></div>${shown("send-page-and-end", `<button class="menu-item danger" id="sendPageAndEnd" type="button" title="Send the page review with the This page chat&#39;s message and images, then end the session">${chromeIcons.exit}<span>Send page and end</span></button>`)}${shown("end-session", `<button class="menu-item danger" id="end" type="button">${chromeIcons.exit}<span>End session</span></button>`)}</div></div></div>
+<div class="layout"><div class="frame"><div class="report-banner" id="reportBanner" role="status" hidden>${chromeIcons.bugSmall}<span class="report-banner-text" id="reportBannerText"></span></div>${newerPageBar}${artifactFrame}<div class="chrome-notices" id="chromeNotices"><div class="presence-banner handoff-banner" id="handoffBanner" hidden><span>This review is open in another Review Surface tab.</span><button class="handoff-takeover" id="handoffTakeover" type="button">Take over here</button></div><div class="presence-banner handoff-banner" id="outdatedBanner" hidden><span id="outdatedText">The Review Surface server this page was connected to is no longer running. Reloading will work once it is running again.</span><span class="outdated-actions"><button class="handoff-takeover" id="outdatedReload" type="button">Check and reload</button><button class="handoff-takeover" id="outdatedDismiss" type="button">Dismiss</button></span></div></div></div><div class="panel-scrim" id="panelScrim"></div><aside class="panel" id="panel"><div class="panel-head" id="panelHead"><span class="panel-handle" aria-hidden="true"></span><div class="panel-head-row"><h2>Conversation</h2><span class="panel-summary" id="panelSummary" role="status" aria-live="polite"></span><button class="panel-toggle" id="panelToggle" type="button" aria-expanded="false" aria-controls="panel" aria-label="Show conversation">${chromeIcons.chevronUp}</button></div></div><div class="panel-scroll" id="panelScroll"><div class="chat" id="chatLog"></div><div class="annotation-pills" id="annotationPills"></div></div><div class="composer" id="chatComposer"><div class="presence-banner" id="presenceBanner" hidden>Your agent is not listening. If this persists, ask your agent to poll for updates from Review Surface.</div><textarea id="chatInput" placeholder="Write a message for the agent..."></textarea><div class="chat-attachments" id="chatAttachments"></div><div class="chat-attachment-toolbar"><button class="chat-attach" id="chatAttach" type="button">Attach images</button><input id="chatAttachInput" type="file" accept="${escapeHtml(acceptedMime.join(","))}" multiple hidden><span class="chat-attachment-notice" id="chatAttachmentNotice" role="status"></span></div><div class="send-hint" id="sendHint" hidden>Write a message or annotate an element first.</div><div class="actions" id="sendActions">${shown("send-page-and-end", `<button class="button button-danger" id="sendAndEnd" type="button">${chromeIcons.exit}<span>Send &amp; End</span></button>`)}<button class="button" id="send">Send to Agent</button></div></div></aside></div>
 <footer class="threads-footer" id="threadsWrap" hidden><button class="threads-button" id="threadsButton" type="button" title="Threads" aria-haspopup="menu" aria-expanded="false" aria-controls="threadsMenu">${chromeIcons.chat}<span>Threads</span><span class="threads-count" id="threadsCount" hidden>0</span></button><div class="threads-tabs" id="threadsTabs"></div><button class="threads-more" id="threadsMore" type="button" title="Every thread" hidden>+0</button><span class="threads-summary" id="threadsSummary"></span><div class="footer-home" id="footerHome"><div class="threads-page-tab" id="threadsPageTab"></div><div class="queue-dock" id="queueDock" hidden><button class="queue-open" id="queueOpen" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="queueMenu" title="See what is queued for this page&#39;s agent">Queued <span class="queue-count" id="queueCount">0</span></button><button class="queue-send" id="queueSend" type="button" title="Send everything queued to this page&#39;s agent now">Send</button><div class="menu queue-menu" id="queueMenu" role="menu" aria-label="Queued for this page" hidden><div class="menu-label">Queued for this page&#39;s agent</div><div class="queue-list" id="queueList"></div><div class="queue-menu-actions"><button class="button" id="queueMenuSend" type="button" title="Send everything queued to this page&#39;s agent now">Send</button></div></div></div></div><div class="menu threads-menu" id="threadsMenu" role="menu" aria-label="Threads" hidden><div class="menu-label" id="threadsHereLabel">On this page</div><div class="threads-list" id="threadsList"></div><div class="menu-label" id="threadsOtherLabel" hidden>On other pages</div><div class="threads-list" id="threadsOtherList"></div><form class="threads-new" id="threadsNew" hidden><div class="menu-label">Start a thread on this page</div><textarea id="threadsNewText" rows="2" placeholder="Ask about this page. The page keeps its round."></textarea><div class="threads-new-agents" id="threadsNewAgents"></div></form><div class="menu-rule"></div><button class="menu-item" id="threadsNotify" type="button" hidden>${chromeIcons.bell}<span>Notify me when I am in another tab</span></button></div></footer>
 <div class="chat-pop" id="chatPop" role="dialog" aria-modal="false" aria-labelledby="chatPopTitle" hidden><div class="chat-pop-head"><span class="chat-pop-title" id="chatPopTitle"></span><span class="thread-presence" id="chatPopPresence" role="status" aria-live="polite"></span><button class="thread-action" id="chatPopFull" type="button" title="Full screen, like a terminal" aria-label="Full screen" aria-pressed="false">${chromeIcons.fullscreen}</button><button class="thread-action" id="chatPopExpand" type="button" title="Open the thread with its page" aria-label="Open the thread with its page">${chromeIcons.external}</button><button class="thread-action" id="chatPopClose" type="button" title="Minimize - its tab in the footer tells you when it answers" aria-label="Minimize">${chromeIcons.minimize}</button></div><div class="chat-pop-log" id="chatPopLog" role="log" aria-live="polite"></div><form class="chat-pop-compose" id="chatPopForm"><textarea id="chatPopInput" rows="2" placeholder="Reply\u2026"></textarea><div class="chat-attachments chat-pop-attachments" id="chatPopAttachments"></div><div class="chat-attachment-toolbar chat-pop-attach-bar" id="chatPopAttachBar"><button class="chat-attach" id="chatPopAttach" type="button" title="Attach images - they go with Send page">Attach images</button><input id="chatPopAttachInput" type="file" accept="${escapeHtml(acceptedMime.join(","))}" multiple hidden><span class="chat-attachment-notice" id="chatPopAttachmentNotice" role="status"></span><label class="chat-pop-speed" title="Ask for a fast answer: the agent may use a faster model or a shorter look"><input type="checkbox" id="chatPopQuick"><span>Quick answer</span></label></div><div class="chat-pop-actions"><span class="chat-pop-hint" id="chatPopHint" role="status"></span><button class="button chat-pop-send-page" id="chatPopSendPage" type="button" title="Send the whole page review - your queued notes and the page itself - to this page&#39;s agent" hidden>Send page</button><button class="button" type="submit" id="chatPopSend">Send</button></div></form></div>
 <div class="thread-modal" id="threadModal" role="dialog" aria-modal="false" aria-labelledby="threadModalTitle" hidden><div class="thread-scrim" id="threadScrim"></div><div class="thread-window"><div class="thread-head"><h2 class="thread-title" id="threadModalTitle"></h2><span class="thread-presence" id="threadModalPresence" role="status" aria-live="polite"></span><a class="thread-action" id="threadOpenTab" href="#" target="_blank" rel="noopener" title="Open in its own tab">${chromeIcons.external}</a><button class="thread-action" id="threadMinimize" type="button" title="Minimize - it keeps running, and its tab in the footer tells you when it answers" aria-label="Minimize thread">${chromeIcons.minimize}</button></div><div class="thread-frames" id="threadFrames"></div></div></div>

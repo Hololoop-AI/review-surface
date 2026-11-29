@@ -1,7 +1,7 @@
 /* global CSS, Element, MutationObserver, NodeFilter, ResizeObserver, document, getComputedStyle, parent, window */
 
 import * as mermaidHelpers from "./mermaid-node.js";
-import { expandButtonPosition, isExpandableImage } from "./image-expand.js";
+import { expandButtonPosition, imageLinkUrl, isExpandableImage } from "./image-expand.js";
 import { tableCellTarget } from "./table-cell.js";
 
 export const LAVISH_INTERNAL_QUEUE_KEY = "_reviewSurfaceQueueKey";
@@ -518,6 +518,10 @@ export function createArtifactSdk(
     parent.postMessage({ type, ...payload, artifact_load_token: String(artifactLoadToken || "") }, "*");
   }
   let annotationMode = true;
+  // A framing host's report mode (the chrome's setReportMode): its wording, colour and choices
+  // while it is on, null while it is off.
+  /** @type {{ label: string, color: string, question: string, choices: { id: string, label: string, says: string }[], send: string, picture: boolean } | null} */
+  let reportConfig = null;
   let hovered = null;
   let selected = null;
   let ignoreNextClick = false;
@@ -828,6 +832,73 @@ export function createArtifactSdk(
   function uid(el) {
     if (!ids.has(el)) ids.set(el, String(++counter));
     return ids.get(el);
+  }
+
+  // What a clicked element is, in a reader's words, for the note box's placeholder ("this
+  // paragraph", "this link"); an element with no plainer name is "this element".
+  const ELEMENT_NOUNS = {
+    p: "paragraph",
+    h1: "heading",
+    h2: "heading",
+    h3: "heading",
+    h4: "heading",
+    h5: "heading",
+    h6: "heading",
+    li: "list item",
+    ul: "list",
+    ol: "list",
+    dl: "list",
+    dt: "term",
+    dd: "description",
+    a: "link",
+    button: "button",
+    img: "image",
+    picture: "image",
+    svg: "drawing",
+    figure: "figure",
+    figcaption: "caption",
+    video: "video",
+    audio: "audio",
+    canvas: "drawing",
+    pre: "code block",
+    code: "code",
+    kbd: "key",
+    blockquote: "quote",
+    q: "quote",
+    table: "table",
+    thead: "table header",
+    tbody: "table",
+    tr: "table row",
+    th: "table cell",
+    td: "table cell",
+    caption: "caption",
+    form: "form",
+    label: "label",
+    input: "field",
+    textarea: "field",
+    select: "menu",
+    option: "option",
+    details: "section",
+    summary: "summary",
+    section: "section",
+    article: "article",
+    aside: "aside",
+    nav: "navigation",
+    header: "header",
+    footer: "footer",
+    main: "page",
+    strong: "highlighted text",
+    b: "highlighted text",
+    em: "highlighted text",
+    i: "highlighted text",
+    mark: "highlighted text",
+    small: "small print",
+    time: "date",
+    abbr: "abbreviation",
+    hr: "divider",
+  };
+  function elementNoun(tag) {
+    return ELEMENT_NOUNS[String(tag || "").toLowerCase()] || "element";
   }
 
   function escapeAnnotationText(value) {
@@ -1235,7 +1306,9 @@ export function createArtifactSdk(
 
   function highlightElement(el) {
     if (!el) return;
-    el.style.outline = "var(--review-surface-annotate-outline,2px solid #f4c95d)";
+    // report mode outlines in the host's colour, so the page says which box a click opens
+    if (reportConfig) el.style.outline = "2px solid " + reportConfig.color;
+    else el.style.outline = "var(--review-surface-annotate-outline,2px solid #f4c95d)";
     el.style.outlineOffset = "var(--review-surface-annotate-offset,2px)";
   }
 
@@ -2342,12 +2415,17 @@ export function createArtifactSdk(
   // ---------------------------------------------------------------------------
 
   let activeCardContext = null;
-  // Where the visible part of this frame ends, in frame coordinates, as the chrome last reported
-  // it. A phone keyboard covers the frame without resizing it on iOS, so nothing inside the frame
-  // can measure it; null until the chrome says otherwise.
+  // Where the visible part of this frame starts and ends, in frame coordinates, as the chrome last
+  // reported it. A phone keyboard covers the frame without resizing it on iOS, and focusing a text
+  // field pans the top window, so nothing inside the frame can measure either; null until the
+  // chrome says otherwise.
+  let hostVisibleTop = null;
   let hostVisibleBottom = null;
   // Re-places the open annotation card; null when no card is open.
   let repositionActiveCard = null;
+  // The open note or report box itself, or null.
+  /** @type {HTMLElement | null} */
+  let activeCardBox = null;
   let reviewStateTimer = 0;
   let draftRestoreTimer = 0;
   const REVIEW_DRAFT_ANCHOR_SETTLE_MS = 1500;
@@ -2407,7 +2485,7 @@ export function createArtifactSdk(
       // A text-range card is anchored to a live Range, which a reload invalidates - restoring it
       // could point the annotation at different text, so only element cards come back.
       card:
-        activeCardContext && activeCardContext.tag !== "text" && text.trim()
+        activeCardContext && !activeReport && activeCardContext.tag !== "text" && text.trim()
           ? { selector: String(activeCardContext.selector || ""), text: text.slice(0, 4000) }
           : null,
       fields: reviewSurfaceQuestionControls().map((entry) => ({
@@ -2493,7 +2571,7 @@ export function createArtifactSdk(
 
     shadow = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
-    style.textContent = `:host{all:initial;position:fixed;z-index:2147483647;left:0;top:0;color-scheme:dark;--ink-900:#0f1115;--ink-800:#11141a;--ink-700:#171a21;--ink-600:#1c212b;--steel-700:#2a2f3a;--steel-600:#303745;--steel-500:#3c4557;--steel-400:#8c96aa;--steel-300:#aeb6c6;--steel-200:#b9c0cf;--steel-100:#d8deea;--cream-50:#fffbf3;--cream-100:#f7f3ea;--cream-200:#e8e1cf;--brass-500:#f4c95d;--brass-400:#ffd877;--brass-ink:#17130a;--bg:var(--ink-900);--bg-panel:var(--ink-800);--bg-elevated:var(--ink-600);--fg:var(--cream-100);--fg-faint:var(--steel-300);--border:var(--steel-600);--accent:#f4c95d;--accent-hover:#ffd877;--font-sans:Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--font-mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--radius-md:10px;--radius-xl:14px;--shadow-floating:0 20px 70px rgba(0,0,0,.35);font-family:var(--font-sans)}*{box-sizing:border-box}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.review-surface-text-highlight{position:fixed;pointer-events:none;background:color-mix(in srgb,var(--accent) 28%,transparent);border-radius:2px;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}.review-surface-annotation-card{position:fixed;width:min(320px,calc(100vw - 24px));padding:12px;border-radius:var(--radius-xl);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:14px/1.4 var(--font-sans)}.review-surface-heading{font-weight:700;margin-bottom:6px}.review-surface-annotation-card textarea{width:100%;min-height:86px;max-height:min(40vh,260px);resize:vertical;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--fg) 28%,transparent) transparent;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg);color:var(--fg);padding:9px;font:inherit;font-family:var(--font-sans)}.review-surface-annotation-card textarea::-webkit-scrollbar{width:6px}.review-surface-annotation-card textarea::-webkit-scrollbar-thumb{border-radius:3px;background:color-mix(in srgb,var(--fg) 28%,transparent)}.review-surface-annotation-card textarea::placeholder{color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint{margin-top:6px;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint-alert{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-row{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}.review-surface-annotation-card button{border:0;border-radius:var(--radius-md);padding:8px 10px;font-family:var(--font-sans);font-size:13px;font-weight:700;cursor:pointer}.review-surface-annotation-card button:active{opacity:.85}.review-surface-annotation-card .review-surface-send{background:var(--accent);color:var(--brass-ink)}.review-surface-annotation-card .review-surface-send:hover{background:var(--accent-hover)}.review-surface-annotation-card .review-surface-cancel{background:var(--steel-700);color:var(--fg)}.review-surface-annotation-card .review-surface-action{background:var(--steel-700);color:var(--accent)}.review-surface-annotation-card .review-surface-action:hover{background:var(--steel-600)}.review-surface-annotation-card.is-dropping{outline:2px dashed var(--accent);outline-offset:3px}.review-surface-attachments{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:176px;overflow-y:auto}.review-surface-attachment-chip{display:flex;align-items:center;gap:8px;padding:6px;border-radius:var(--radius-md);background:var(--bg);border:1px solid var(--border)}.review-surface-attachment-chip.is-error{border-color:var(--danger,#e0623d)}.review-surface-attachment-thumb{width:32px;height:32px;border-radius:6px;object-fit:cover;background:var(--ink-700);flex:0 0 auto}.review-surface-attachment-thumb-empty{display:inline-block}.review-surface-attachment-body{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}.review-surface-attachment-name{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-attachment-status{font-size:11px;color:var(--fg-faint)}.review-surface-attachment-status-error{color:var(--danger-fg,#ff9d7a)}.review-surface-attachment-retry{flex:0 0 auto;padding:4px 8px;font-size:11px;font-weight:700;border-radius:8px;background:var(--steel-700);color:var(--fg);cursor:pointer;border:0}.review-surface-attachment-remove{flex:0 0 auto;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0!important;border-radius:50%;background:transparent;color:color-mix(in srgb,var(--fg) 85%,transparent);cursor:pointer;border:0}.review-surface-attachment-remove:hover{background:color-mix(in srgb,var(--fg) 14%,transparent);color:var(--fg)}.review-surface-attach-row{margin-top:8px}.review-surface-attach{display:inline-flex;align-items:center;gap:6px;padding:6px 9px!important;background:var(--steel-700)!important;color:var(--fg)!important;font-size:12px!important}.review-surface-attach:hover{background:var(--steel-600)!important}.review-surface-reveal-marker{position:fixed;pointer-events:none;border:2px solid var(--accent);border-radius:4px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 22%,transparent);animation:review-surface-reveal-pulse 2.4s var(--ease,ease-out) forwards}@keyframes review-surface-reveal-pulse{0%{opacity:0}12%{opacity:1}70%{opacity:1}100%{opacity:0}}.review-surface-image-expand{position:fixed;width:32px;height:32px;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--bg-panel) 88%,transparent);color:var(--fg);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)}.review-surface-image-expand:hover{color:var(--accent);border-color:var(--accent)}.review-surface-image-expand[hidden],.review-surface-lightbox[hidden]{display:none}.review-surface-lightbox{position:fixed;left:0;top:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;padding:2vmin;background:rgba(0,0,0,.86);cursor:zoom-out;overscroll-behavior:contain;touch-action:pinch-zoom}.review-surface-lightbox img{width:100%;height:100%;object-fit:contain;border-radius:4px;box-shadow:var(--shadow-floating)}.review-surface-annotation-card.is-nudged{animation:review-surface-nudge .32s ease-out}@keyframes review-surface-nudge{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}.review-surface-note-marker{position:absolute;width:14px;height:14px;padding:0;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--accent);cursor:pointer;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));opacity:.9}.review-surface-note-marker:hover,.review-surface-note-marker[aria-expanded=true]{opacity:1;transform:scale(1.15)}.review-surface-note-preview{position:fixed;width:min(300px,calc(100vw - 24px));max-height:min(320px,calc(100vh - 24px));overflow:auto;padding:8px;border-radius:var(--radius-md);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:13px/1.4 var(--font-sans)}.review-surface-note-preview[hidden],.review-surface-note-marker[hidden]{display:none}.review-surface-note-row{display:block;padding:4px 2px}.review-surface-note-row+.review-surface-note-row{border-top:1px solid var(--border)}.review-surface-note-text{white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-note-row{position:relative;padding-right:22px;cursor:pointer;border-radius:6px}.review-surface-note-row:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-note-row .review-surface-note-edit{position:absolute;top:3px;right:0;width:20px;height:20px;display:grid;place-items:center;border:0;border-radius:5px;padding:0;background:transparent;color:var(--fg-faint);cursor:pointer}.review-surface-note-row .review-surface-note-edit:hover,.review-surface-note-row .review-surface-note-edit:focus-visible{color:var(--accent)}`;
+    style.textContent = `:host{all:initial;position:fixed;z-index:2147483647;left:0;top:0;color-scheme:dark;--ink-900:#0f1115;--ink-800:#11141a;--ink-700:#171a21;--ink-600:#1c212b;--steel-700:#2a2f3a;--steel-600:#303745;--steel-500:#3c4557;--steel-400:#8c96aa;--steel-300:#aeb6c6;--steel-200:#b9c0cf;--steel-100:#d8deea;--cream-50:#fffbf3;--cream-100:#f7f3ea;--cream-200:#e8e1cf;--brass-500:#f4c95d;--brass-400:#ffd877;--brass-ink:#17130a;--bg:var(--ink-900);--bg-panel:var(--ink-800);--bg-elevated:var(--ink-600);--fg:var(--cream-100);--fg-faint:var(--steel-300);--border:var(--steel-600);--accent:#f4c95d;--accent-hover:#ffd877;--font-sans:Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--font-mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--radius-md:10px;--radius-xl:14px;--shadow-floating:0 20px 70px rgba(0,0,0,.35);font-family:var(--font-sans)}*{box-sizing:border-box}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.review-surface-text-highlight{position:fixed;pointer-events:none;background:color-mix(in srgb,var(--accent) 28%,transparent);border-radius:2px;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}.review-surface-annotation-card{position:fixed;display:flex;flex-direction:column;width:min(320px,calc(100vw - 24px));padding:12px;border-radius:var(--radius-xl);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:14px/1.4 var(--font-sans)}.review-surface-annotation-card>*,.review-surface-card-fields>*{flex:0 0 auto}.review-surface-heading{font-weight:700;margin-bottom:6px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}.review-surface-annotation-card.is-dragging,.review-surface-annotation-card.is-dragging .review-surface-heading{cursor:grabbing}.review-surface-card-fields{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:-4px;padding:4px}.review-surface-report-body,.review-surface-report-done{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}.review-surface-report-notice{min-height:0;overflow-y:auto}.review-surface-annotation-card textarea{width:100%;height:86px;min-height:44px;max-height:min(40vh,260px);resize:vertical;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--fg) 28%,transparent) transparent;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg);color:var(--fg);padding:9px;font:inherit;font-family:var(--font-sans)}.review-surface-card-fields textarea{flex:0 1000 auto}.review-surface-annotation-card textarea::-webkit-scrollbar{width:6px}.review-surface-annotation-card textarea::-webkit-scrollbar-thumb{border-radius:3px;background:color-mix(in srgb,var(--fg) 28%,transparent)}.review-surface-annotation-card textarea::placeholder{color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint{margin-top:6px;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint-alert{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-row{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}.review-surface-annotation-card button{border:0;border-radius:var(--radius-md);padding:8px 10px;font-family:var(--font-sans);font-size:13px;font-weight:700;cursor:pointer}.review-surface-annotation-card button:active{opacity:.85}.review-surface-annotation-card .review-surface-send{background:var(--accent);color:var(--brass-ink)}.review-surface-annotation-card .review-surface-send:hover{background:var(--accent-hover)}.review-surface-annotation-card .review-surface-cancel{background:var(--steel-700);color:var(--fg)}.review-surface-annotation-card .review-surface-action{background:var(--steel-700);color:var(--accent)}.review-surface-annotation-card .review-surface-action:hover{background:var(--steel-600)}.review-surface-annotation-card.is-dropping{outline:2px dashed var(--accent);outline-offset:3px}.review-surface-attachments{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:176px;overflow-y:auto}.review-surface-card-fields .review-surface-attachments{flex:0 1 auto;min-height:46px}.review-surface-attachments[hidden]{display:none}.review-surface-attachment-chip{display:flex;align-items:center;gap:8px;padding:6px;border-radius:var(--radius-md);background:var(--bg);border:1px solid var(--border)}.review-surface-attachment-chip.is-error{border-color:var(--danger,#e0623d)}.review-surface-attachment-thumb{width:32px;height:32px;border-radius:6px;object-fit:cover;background:var(--ink-700);flex:0 0 auto}.review-surface-attachment-thumb-empty{display:inline-block}.review-surface-attachment-body{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}.review-surface-attachment-name{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-attachment-status{font-size:11px;color:var(--fg-faint)}.review-surface-attachment-status-error{color:var(--danger-fg,#ff9d7a)}.review-surface-attachment-retry{flex:0 0 auto;padding:4px 8px;font-size:11px;font-weight:700;border-radius:8px;background:var(--steel-700);color:var(--fg);cursor:pointer;border:0}.review-surface-attachment-remove{flex:0 0 auto;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0!important;border-radius:50%;background:transparent;color:color-mix(in srgb,var(--fg) 85%,transparent);cursor:pointer;border:0}.review-surface-attachment-remove:hover{background:color-mix(in srgb,var(--fg) 14%,transparent);color:var(--fg)}.review-surface-attach-row{margin-top:8px}.review-surface-attachments[hidden]+.review-surface-attach-row{margin-top:16px}.review-surface-attach{display:inline-flex;align-items:center;gap:6px;padding:6px 9px!important;background:var(--steel-700)!important;color:var(--fg)!important;font-size:12px!important}.review-surface-attach:hover{background:var(--steel-600)!important}.review-surface-reveal-marker{position:fixed;pointer-events:none;border:2px solid var(--accent);border-radius:4px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 22%,transparent);animation:review-surface-reveal-pulse 2.4s var(--ease,ease-out) forwards}@keyframes review-surface-reveal-pulse{0%{opacity:0}12%{opacity:1}70%{opacity:1}100%{opacity:0}}.review-surface-image-expand{position:fixed;width:32px;height:32px;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--bg-panel) 88%,transparent);color:var(--fg);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)}.review-surface-image-expand:hover{color:var(--accent);border-color:var(--accent)}.review-surface-image-expand[hidden],.review-surface-lightbox[hidden]{display:none}.review-surface-lightbox{position:fixed;left:0;top:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;padding:2vmin;background:rgba(0,0,0,.86);cursor:zoom-out;overscroll-behavior:contain;touch-action:pinch-zoom}.review-surface-lightbox img{width:100%;height:100%;object-fit:contain;border-radius:4px;box-shadow:var(--shadow-floating)}.review-surface-annotation-card.is-nudged{animation:review-surface-nudge .32s ease-out}@keyframes review-surface-nudge{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}.review-surface-note-marker{position:absolute;width:14px;height:14px;padding:0;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--accent);cursor:pointer;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));opacity:.9}.review-surface-note-marker:hover,.review-surface-note-marker[aria-expanded=true]{opacity:1;transform:scale(1.15)}.review-surface-note-preview{position:fixed;width:min(300px,calc(100vw - 24px));max-height:min(320px,calc(100vh - 24px));overflow:auto;padding:8px;border-radius:var(--radius-md);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:13px/1.4 var(--font-sans)}.review-surface-note-preview[hidden],.review-surface-note-marker[hidden]{display:none}.review-surface-note-row{display:block;padding:4px 2px}.review-surface-note-row+.review-surface-note-row{border-top:1px solid var(--border)}.review-surface-note-text{white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-note-row{position:relative;padding-right:22px;cursor:pointer;border-radius:6px}.review-surface-note-row:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-note-row .review-surface-note-edit{position:absolute;top:3px;right:0;width:20px;height:20px;display:grid;place-items:center;border:0;border-radius:5px;padding:0;background:transparent;color:var(--fg-faint);cursor:pointer}.review-surface-note-row .review-surface-note-edit:hover,.review-surface-note-row .review-surface-note-edit:focus-visible{color:var(--accent)}.review-surface-report-card{--accent:var(--report);--accent-hover:var(--report);border-color:var(--report);overflow:hidden}.review-surface-report-card :focus-visible{outline:2px solid var(--report);outline-offset:2px}.review-surface-report-card textarea:focus{outline:none;border-color:color-mix(in srgb,var(--report) 60%,var(--border))}.review-surface-report-heading{display:flex;align-items:center;gap:7px;min-width:0}.review-surface-report-icon{display:flex;flex:0 0 auto;color:var(--report)}.review-surface-report-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.review-surface-report-question{margin-top:10px;font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--fg-faint)}.review-surface-report-choices{display:inline-flex;align-self:flex-start;max-width:100%;margin-top:5px;border:1px solid var(--border);border-radius:8px;overflow:hidden}.review-surface-annotation-card .review-surface-report-choice{flex:0 1 auto;min-width:0;margin:0;padding:5px 12px;border:0;border-radius:0;background:transparent;color:var(--fg);font-size:12.5px;font-weight:400;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-annotation-card .review-surface-report-choice+.review-surface-report-choice{border-left:1px solid var(--border)}.review-surface-annotation-card .review-surface-report-choice:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-annotation-card .review-surface-report-choice[aria-checked=true]{background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report);font-weight:600}.review-surface-annotation-card .review-surface-report-choice:focus-visible{outline:2px solid var(--report);outline-offset:-2px}.review-surface-report-says{margin-top:4px;font-size:11px;color:var(--fg-faint)}.review-surface-report-says[hidden]{display:none}.review-surface-report-picture{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:12px;cursor:pointer}.review-surface-report-picture input{margin:0;accent-color:var(--report)}.review-surface-report-foot,.review-surface-report-row{display:flex;align-items:center;gap:8px;margin-top:10px}.review-surface-report-foot{flex-wrap:wrap;row-gap:6px}.review-surface-report-row{justify-content:flex-end}.review-surface-report-hint{flex:1 1 auto;min-width:0;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-report-foot .review-surface-report-plain{margin-left:auto}.review-surface-report-hint.is-error{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main,.review-surface-annotation-card .review-surface-report-plain{flex:0 0 auto;display:inline-block;margin:0;border-radius:8px;padding:6px 12px;font-family:var(--font-sans);font-size:13px;line-height:1.4;text-decoration:none;cursor:pointer}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main{padding:6px 14px;font-weight:600;border:1px solid var(--report);background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report)}.review-surface-annotation-card .review-surface-report-send:hover:not(:disabled),.review-surface-annotation-card .review-surface-report-main:hover{background:color-mix(in srgb,var(--report) 22%,transparent)}.review-surface-annotation-card .review-surface-report-send:disabled{opacity:.45;cursor:not-allowed}.review-surface-annotation-card .review-surface-report-plain{font-weight:400;border:1px solid var(--border);background:transparent;color:var(--fg)}.review-surface-annotation-card .review-surface-report-plain:hover{border-color:var(--fg-faint)}.review-surface-report-notice{margin-top:2px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-report-countdown{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--report);transform-origin:left center;animation:review-surface-report-countdown var(--report-countdown,8s) linear forwards;transition:translate .18s ease}.review-surface-report-countdown.is-held{animation-play-state:paused;translate:0 100%}@media (prefers-reduced-motion:reduce){.review-surface-report-countdown{transition:none}.review-surface-report-countdown.is-held{translate:none}}@keyframes review-surface-report-countdown{from{transform:scaleX(1)}to{transform:scaleX(0)}}`;
     // The host's theme (createSdkJs's hostThemeCss) comes last so its custom properties win.
     style.textContent += String(options.hostThemeCss || "");
     shadow.appendChild(style);
@@ -2512,6 +2590,16 @@ export function createArtifactSdk(
     return bottom;
   }
 
+  // The highest y, in frame coordinates, that the driver can see: the frame's visual viewport
+  // top (always 0 inside an iframe), lowered by what the chrome reports (iOS, where focusing a
+  // field pans the top window and the frame's top scrolls out of sight).
+  function visibleFrameTop() {
+    let top = window.visualViewport ? Math.max(0, window.visualViewport.offsetTop || 0) : 0;
+    if (typeof hostVisibleTop === "number") top = Math.max(top, hostVisibleTop);
+    // a top at or under the bottom would leave nothing to show a box in: the frame's own stands
+    return top < visibleFrameBottom() ? top : 0;
+  }
+
   window.addEventListener("resize", () => repositionActiveCard?.());
   if (window.visualViewport && typeof window.visualViewport.addEventListener === "function") {
     window.visualViewport.addEventListener("resize", () => repositionActiveCard?.());
@@ -2520,9 +2608,14 @@ export function createArtifactSdk(
 
   // The open card's text box, so a click outside it can tell whether anything was typed.
   let activeCardTextarea = null;
+  // The open report box (report mode's card), or null: what it does with the host's answer.
+  /** @type {{ sending: boolean, answered: boolean, answer: (msg: any) => void, timer: any } | null} */
+  let activeReport = null;
 
   /** The open card holds nothing yet: no text and no image. */
   function activeCardIsEmpty() {
+    // a report box showing the host's answer has nothing left to lose: a click away closes it
+    if (activeReport?.answered) return true;
     if (!activeCardTextarea) return false;
     return !activeCardTextarea.value.trim() && !(activeAttachments?.hasReady?.() || activeAttachments?.hasPending?.());
   }
@@ -2543,11 +2636,24 @@ export function createArtifactSdk(
     activeCardTextarea?.focus?.();
   }
 
+  // Whether the open box's text field has focus. The chrome counts a framing host's lowered
+  // viewport (a phone keyboard) only while a field is typed in, so it hears every change.
+  let cardFieldFocused = false;
+
+  /** Tells the chrome whether a box is open, and whether its text field has focus. */
+  function postComposing(open) {
+    if (!open) cardFieldFocused = false;
+    postArtifactMessage("review-surface:composing", { open, typing: open && cardFieldFocused });
+  }
+
   function closeCard() {
-    if (activeCardTextarea) postArtifactMessage("review-surface:composing", { open: false });
+    if (activeCardTextarea || activeReport) postComposing(false);
+    clearTimeout(activeReport?.timer);
     activeCardTextarea = null;
+    activeReport = null;
     activeCardContext = null;
     repositionActiveCard = null;
+    activeCardBox = null;
     if (activeAttachments) {
       activeAttachments.destroy();
       activeAttachments = null;
@@ -2563,110 +2669,141 @@ export function createArtifactSdk(
     scheduleReviewStateReport();
   }
 
-  function showAnnotationCard(target, options = {}) {
-    cancelPendingDraftRestore();
-    const root = ensureShadow();
-    closeCard();
+  // Where a card (a note box or a report box) goes. The anchor `rect` is captured once; only the
+  // card's size and the visible area vary between calls. On a wide screen, beside the element,
+  // on the side nearer the click, with a small margin (else the far side, else below or above -
+  // nearer the click first - and only overlapping when nothing fits). A phone keeps its own
+  // placement: below the element, kept inside what shows.
+  function cardPositioner(card, rect, clickPoint) {
+    const point = clickPoint && Number.isFinite(clickPoint.x) ? clickPoint : null;
+    // The chrome hears when the box's text field gains or loses focus: a phone keyboard comes
+    // with the focus and goes with it, and the chrome re-measures what shows while it animates.
+    let focusedHere = false;
+    // a box already closed (or replaced) has said so: a blur as it is removed adds nothing
+    const isOpenBox = () =>
+      Boolean(activeCardTextarea) && (typeof card.contains !== "function" || card.contains(activeCardTextarea));
+    card.addEventListener("focusin", (/** @type {FocusEvent} */ event) => {
+      if (/** @type {any} */ (event.target)?.tagName !== "TEXTAREA") return;
+      focusedHere = true;
+      if (cardFieldFocused || !isOpenBox()) return;
+      cardFieldFocused = true;
+      postComposing(true);
+    });
+    card.addEventListener("focusout", (/** @type {FocusEvent} */ event) => {
+      if (/** @type {any} */ (event.target)?.tagName !== "TEXTAREA" || !focusedHere) return;
+      focusedHere = false;
+      if (!isOpenBox()) return;
+      cardFieldFocused = false;
+      postComposing(true);
+    });
+    // Where the reader dragged the box to, or null while it has not been dragged: a dragged box
+    // stays there, only kept inside what shows (a keyboard opening pushes it up, and closing lets
+    // it back down), and never goes back under its element.
+    // `below`: the room the person left under it, which a later push by the keyboard keeps when
+    // it is less than the usual margin (null while it is being dragged)
+    /** @type {{ left: number, top: number, below: number | null } | null} */
+    let draggedTo = null;
+    // how close to the bottom of what shows (a phone's keyboard) a box dragged by hand may go
+    const DRAGGED_EDGE = 4;
+    wireCardDrag();
+    return positionCard;
 
-    const c = options.context || context(target, { table: true });
-    activeCardContext = c;
-    let anchor = target;
-    if (options.range) {
-      highlightTextRange(options.range);
-    } else {
-      anchor = annotationTargetEl(target);
-      selected = anchor;
-      highlightElement(selected);
+    // The box is dragged by its heading, with a mouse or a finger. Its fields and buttons are
+    // left alone, so typing, selecting and tapping work as before; a file dragged onto the box
+    // is an HTML drag, not a pointer one, and still attaches.
+    function wireCardDrag() {
+      const heading = card.querySelector(".review-surface-heading");
+      if (!heading) return;
+      const onHeading = (/** @type {any} */ el) =>
+        Boolean(el) &&
+        (el === heading || (typeof heading.contains === "function" && heading.contains(el))) &&
+        !(typeof el.closest === "function" && el.closest("button,textarea,input,select,a"));
+      /** @type {{ id: number, x: number, y: number, left: number, top: number } | null} */
+      let drag = null;
+      // pressing the heading must not take focus from the text field (a phone's keyboard stays)
+      card.addEventListener("mousedown", (/** @type {MouseEvent} */ event) => {
+        if (onHeading(event.target)) event.preventDefault();
+      });
+      card.addEventListener("pointerdown", (/** @type {PointerEvent} */ event) => {
+        if (drag || (event.button !== undefined && event.button !== 0) || !onHeading(event.target)) return;
+        event.preventDefault();
+        drag = {
+          id: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          left: parseFloat(card.style.left) || 0,
+          top: parseFloat(card.style.top) || 0,
+        };
+        if (typeof card.setPointerCapture === "function") {
+          try {
+            card.setPointerCapture(event.pointerId);
+          } catch {
+            // a pointer already gone cannot be captured: the move and up still reach the box
+          }
+        }
+        card.classList.add("is-dragging");
+      });
+      card.addEventListener("pointermove", (/** @type {PointerEvent} */ event) => {
+        if (!drag || event.pointerId !== drag.id) return;
+        // a mouse let go outside the box (where its release never reached it) ends the drag
+        if (event.pointerType === "mouse" && event.buttons === 0) {
+          endDrag(event);
+          return;
+        }
+        event.preventDefault();
+        draggedTo = { left: drag.left + event.clientX - drag.x, top: drag.top + event.clientY - drag.y, below: null };
+        positionCard();
+        draggedTo.below = visibleFrameBottom() - (parseFloat(card.style.top) || 0) - card.offsetHeight;
+      });
+      const endDrag = (/** @type {PointerEvent} */ event) => {
+        if (!drag || event.pointerId !== drag.id) return;
+        drag = null;
+        card.classList.remove("is-dragging");
+        if (typeof card.releasePointerCapture === "function") {
+          try {
+            card.releasePointerCapture(event.pointerId);
+          } catch {
+            // already released
+          }
+        }
+      };
+      card.addEventListener("pointerup", endDrag);
+      card.addEventListener("pointercancel", endDrag);
+      card.addEventListener("lostpointercapture", endDrag);
     }
 
-    const rect = options.range ? options.range.getBoundingClientRect() : anchor.getBoundingClientRect();
-    const card = document.createElement("div");
-    card.className = "review-surface-annotation-card";
-    const nodeLabel = c.tag === "mermaid-node" ? c.target?.label || c.text || "" : "";
-    const isTableCell = c.target?.type === "table-cell";
-    // The annotation targets the element that was clicked, which inside a table cell is often a
-    // nested badge or code span. Say "cell" only when the cell itself was clicked; otherwise name
-    // the clicked element and place it at the cell's coordinates. An unlabelled table names
-    // nothing, so it falls back to the plain element heading rather than a dangling "cell: ".
-    const isCellItself = isTableCell && (c.tag === "td" || c.tag === "th");
-    const tableLabel = isTableCell ? [c.target?.rowLabel, c.target?.columnLabel].filter(Boolean).join(" → ") : "";
-    const heading =
-      c.tag === "text"
-        ? "Annotate text"
-        : tableLabel
-          ? isCellItself
-            ? "Annotate cell: " + escapeAnnotationText(tableLabel)
-            : "Annotate &lt;" + c.tag + "&gt; in " + escapeAnnotationText(tableLabel)
-          : c.tag === "mermaid-node"
-            ? "Annotate node" + (nodeLabel ? ": " + escapeAnnotationText(nodeLabel) : "")
-            : "Annotate &lt;" + c.tag + "&gt;";
-    const placeholder =
-      c.tag === "text"
-        ? "Tell the agent what to do about this text..."
-        : isCellItself
-          ? "Tell the agent what to do about this table cell..."
-          : c.tag === "mermaid-node"
-            ? "Tell the agent what to do about this diagram node..."
-            : "Tell the agent what to do about this element...";
-    const sendNowHint = /Mac|iP(hone|ad|od)/.test(navigator.platform) ? "⌘" : "Ctrl";
-    card.innerHTML =
-      '<div class="review-surface-heading">' +
-      heading +
-      '</div><textarea placeholder="' +
-      placeholder +
-      '"></textarea><div class="review-surface-attachments" data-attachments hidden></div>' +
-      '<div class="review-surface-attach-row"><button class="review-surface-attach" type="button">' +
-      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>' +
-      "<span>Attach image</span></button>" +
-      '<input class="review-surface-attach-input" type="file" accept="' +
-      ATTACHMENT_IMAGE_TYPES.accept +
-      '" multiple hidden></div>' +
-      '<div class="review-surface-hint">Enter to queue &middot; ' +
-      sendNowHint +
-      "+Enter to send &middot; paste or drop an image" +
-      '</div><div class="review-surface-row"><button class="review-surface-cancel" type="button">Cancel</button>' +
-      annotationActions
-        .map(
-          (action, index) =>
-            '<button class="review-surface-action" type="button" data-action-index="' +
-            index +
-            '"' +
-            (action.title ? ' title="' + escapeAnnotationText(action.title) + '"' : "") +
-            ">" +
-            escapeAnnotationText(action.label) +
-            "</button>",
-        )
-        .join("") +
-      '<button class="review-surface-send" type="button">Queue</button></div>';
-    root.appendChild(card);
-
-    // Clamp the card fully inside the visible part of the frame. Called again whenever its
-    // height changes (attachment chip rows are added/removed) so a grown card never pushes
-    // its Queue/Cancel buttons off the bottom of the frame (W3), and whenever the visible
-    // area changes - a phone keyboard opening is the case that matters: without it the
-    // textarea sat under the keyboard while the driver typed. The anchor `rect` is
-    // captured once; only the card's size and the visible area vary between calls.
-    // Where the card goes. On a wide screen, beside the element, on the side nearer the click,
-    // with a small margin (else the far side, else below or above - nearer the click first - and
-    // only overlapping when nothing fits). A phone keeps its own placement (below).
-    const point = options.point && Number.isFinite(options.point.x) ? options.point : null;
     function positionCard() {
-      const width = card.offsetWidth;
-      const height = card.offsetHeight;
       const gap = 12;
       const viewBottom = visibleFrameBottom();
-      const viewTop = window.visualViewport ? window.visualViewport.offsetTop : 0;
+      const viewTop = visibleFrameTop();
+      // the box never stands taller than what shows: with a phone's keyboard open only a strip
+      // of the page is left, and a taller box would put its bottom (and Send) under the keyboard.
+      // The box is a column: its text field gives up height first, and its button row never
+      // scrolls away (only the fields above it scroll, when even a minimal box cannot fit).
+      // On a phone the box keeps a wider margin above the bottom of what shows (the keyboard).
       const viewWidth = window.innerWidth;
+      const bottomMargin = viewWidth < 640 ? 30 : 12;
+      card.style.maxHeight = Math.max(120, viewBottom - viewTop - 12 - bottomMargin) + "px";
+      const width = card.offsetWidth;
+      const height = card.offsetHeight;
       const clampLeft = (/** @type {number} */ x) => Math.min(Math.max(12, x), viewWidth - width - 12);
-      const clampTop = (/** @type {number} */ y) => Math.max(viewTop + 12, Math.min(y, viewBottom - height - 12));
+      // the margin is where a box starts; one dragged by hand may go down to the edge of what shows
+      const clampTop = (/** @type {number} */ y, below = bottomMargin) =>
+        Math.max(viewTop + 12, Math.min(y, viewBottom - height - below));
       const at = point || { x: rect.left + rect.width / 2, y: rect.top + Math.min(rect.height, 40) / 2 };
       let left;
       let top;
-      if (viewWidth < 640) {
+      if (draggedTo) {
+        left = clampLeft(draggedTo.left);
+        // by hand it may go down to the edge; pushed by the keyboard it keeps the usual margin,
+        // or the smaller room the person chose
+        const below = draggedTo.below === null ? DRAGGED_EDGE : Math.min(bottomMargin, draggedTo.below);
+        top = clampTop(draggedTo.top, Math.max(DRAGGED_EDGE, below));
+      } else if (viewWidth < 640) {
         // a phone keeps the placement it had: under the element, kept inside what shows (so
         // above the keyboard once it opens), never scrolling the page
         left = clampLeft(rect.left);
-        top = Math.max(viewTop + 12, Math.min(rect.bottom + 8, viewBottom - height - 12));
+        top = clampTop(rect.bottom + 8);
       } else {
         const fitsRight = rect.right + gap + width <= viewWidth - 12;
         const fitsLeft = rect.left - gap - width >= 12;
@@ -2698,7 +2835,108 @@ export function createArtifactSdk(
       }
       card.style.left = left + "px";
       card.style.top = top + "px";
+      replaceOpenNotePreview();
     }
+  }
+
+  // What a card calls the thing it is about: "<p>", "text", "cell: Row → Column", "node: Label".
+  // The annotation targets the element that was clicked, which inside a table cell is often a
+  // nested badge or code span. Say "cell" only when the cell itself was clicked; otherwise name
+  // the clicked element and place it at the cell's coordinates. An unlabelled table names
+  // nothing, so it falls back to the plain element name rather than a dangling "cell: ".
+  function annotationTargetName(c) {
+    if (c.tag === "text") return "text";
+    const isTableCell = c.target?.type === "table-cell";
+    const isCellItself = isTableCell && (c.tag === "td" || c.tag === "th");
+    const tableLabel = isTableCell ? [c.target?.rowLabel, c.target?.columnLabel].filter(Boolean).join(" → ") : "";
+    if (tableLabel) return isCellItself ? "cell: " + tableLabel : "<" + c.tag + "> in " + tableLabel;
+    if (c.tag === "mermaid-node") {
+      const nodeLabel = c.target?.label || c.text || "";
+      return "node" + (nodeLabel ? ": " + nodeLabel : "");
+    }
+    return "<" + c.tag + ">";
+  }
+
+  // A touch screen (a phone, a tablet): Enter in a note box is a new line there, and the buttons
+  // queue and send.
+  function isTouchScreen() {
+    return typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)")?.matches === true;
+  }
+
+  // A card's text field at the height of what is typed: never under its resting 86 px (the CSS
+  // caps it above). Measured from 0 rather than "auto", so a field the card had squeezed (it gives
+  // up height first, down to 44 px) does not stay squeezed once there is room again.
+  function fitCardTextarea(textarea) {
+    textarea.style.height = "0px";
+    textarea.style.height = Math.max(86, textarea.scrollHeight + 2) + "px";
+  }
+
+  function showAnnotationCard(target, options = {}) {
+    cancelPendingDraftRestore();
+    const root = ensureShadow();
+    closeCard();
+
+    const c = options.context || context(target, { table: true });
+    activeCardContext = c;
+    let anchor = target;
+    if (options.range) {
+      highlightTextRange(options.range);
+    } else {
+      anchor = annotationTargetEl(target);
+      selected = anchor;
+      highlightElement(selected);
+    }
+
+    const rect = options.range ? options.range.getBoundingClientRect() : anchor.getBoundingClientRect();
+    const card = document.createElement("div");
+    card.className = "review-surface-annotation-card";
+    const isCellItself = c.target?.type === "table-cell" && (c.tag === "td" || c.tag === "th");
+    const heading = "Annotate " + escapeAnnotationText(annotationTargetName(c));
+    const placeholder =
+      c.tag === "text"
+        ? "Tell the agent what to do about this text..."
+        : isCellItself
+          ? "Tell the agent what to do about this table cell..."
+          : c.tag === "mermaid-node"
+            ? "Tell the agent what to do about this diagram node..."
+            : "Tell the agent what to do about this " + elementNoun(c.tag) + "...";
+    const sendNowHint = /Mac|iP(hone|ad|od)/.test(navigator.platform) ? "⌘" : "Ctrl";
+    const touch = isTouchScreen();
+    card.innerHTML =
+      '<div class="review-surface-heading">' +
+      heading +
+      '</div><div class="review-surface-card-fields"><textarea placeholder="' +
+      placeholder +
+      '"></textarea><div class="review-surface-attachments" data-attachments hidden></div>' +
+      '<div class="review-surface-attach-row"><button class="review-surface-attach" type="button">' +
+      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>' +
+      "<span>Attach image</span></button>" +
+      '<input class="review-surface-attach-input" type="file" accept="' +
+      ATTACHMENT_IMAGE_TYPES.accept +
+      '" multiple hidden></div></div>' +
+      '<div class="review-surface-hint"></div><div class="review-surface-row"><button class="review-surface-cancel" type="button">Cancel</button>' +
+      annotationActions
+        .map(
+          (action, index) =>
+            '<button class="review-surface-action" type="button" data-action-index="' +
+            index +
+            '"' +
+            (action.title ? ' title="' + escapeAnnotationText(action.title) + '"' : "") +
+            ">" +
+            escapeAnnotationText(action.label) +
+            "</button>",
+        )
+        .join("") +
+      '<button class="review-surface-send" type="button">Queue</button></div>';
+    root.appendChild(card);
+
+    // Clamp the card fully inside the visible part of the frame. Called again whenever its
+    // height changes (attachment chip rows are added/removed) so a grown card never pushes
+    // its Queue/Cancel buttons off the bottom of the frame (W3), and whenever the visible
+    // area changes - a phone keyboard opening is the case that matters: without it the
+    // textarea sat under the keyboard while the driver typed.
+    activeCardBox = card;
+    const positionCard = cardPositioner(card, rect, options.point);
     positionCard();
     repositionActiveCard = positionCard;
 
@@ -2717,7 +2955,12 @@ export function createArtifactSdk(
     // drop is an error, so it must not inherit the hint's passive gray - it renders in
     // the error color until cleared, and clearing restores the hint rather than
     // leaving stale red text behind.
-    const defaultHintHtml = attachNotice ? attachNotice.innerHTML : "";
+    // A touch screen's Enter is a new line: its hint says what the buttons do instead (Send is
+    // the footer's, under the page). Pasting or dropping an image works without being named.
+    const defaultHintHtml = touch
+      ? "Queue to save &middot; send all annotations at once below"
+      : "Enter to queue &middot; " + sendNowHint + "+Enter to send";
+    if (attachNotice) attachNotice.innerHTML = defaultHintHtml;
     const notify = (message) => {
       if (!attachNotice) return;
       if (message) {
@@ -2727,6 +2970,7 @@ export function createArtifactSdk(
         attachNotice.innerHTML = defaultHintHtml;
         attachNotice.classList.remove("review-surface-hint-alert");
       }
+      positionCard();
     };
     const attachments = makeAttachmentsController(attachmentsList, { notify, onLayout: positionCard });
     activeAttachments = attachments;
@@ -2843,7 +3087,9 @@ export function createArtifactSdk(
         closeCard();
         return;
       }
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      // On a touch screen Enter is a new line, and the buttons queue; Ctrl/⌘+Enter still sends.
+      const sendKey = event.ctrlKey || event.metaKey;
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && (!touch || sendKey)) {
         event.preventDefault();
         const sendNow = (event.ctrlKey || event.metaKey) && (!!textarea.value.trim() || attachments.hasReady());
         const queued = tryQueue();
@@ -2856,8 +3102,7 @@ export function createArtifactSdk(
     textarea.addEventListener("input", scheduleReviewStateReport);
     // grows with what is typed (up to its max-height) instead of scrolling a line at a time
     const fitTextarea = () => {
-      textarea.style.height = "auto";
-      textarea.style.height = textarea.scrollHeight + 2 + "px";
+      fitCardTextarea(textarea);
       repositionActiveCard?.();
     };
     textarea.addEventListener("input", fitTextarea);
@@ -2870,9 +3115,407 @@ export function createArtifactSdk(
     }
     // Focused inside the tap or click itself: a phone only opens its keyboard for a focus the
     // user's own gesture asked for, and a later timer no longer counts as one
-    postArtifactMessage("review-surface:composing", { open: true });
+    postComposing(true);
     textarea.focus({ preventScroll: true });
     if (shadow && shadow.activeElement !== textarea) setTimeout(() => textarea.focus({ preventScroll: true }), 0);
+  }
+
+  // The bug drawing of a host's report mode, as on the chrome's toggle.
+  // How long a sent report's confirmation stays, and how long once the pointer or focus leaves it.
+  const REPORT_CLOSE_MS = 8000;
+  const REPORT_ICON =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="15" rx="5.5"/><path d="M12 11v10.5M9 6.8l-1.5-3M15 6.8l1.5-3M6.5 12H3M6.5 16.5H3.5M17.5 12H21M17.5 16.5h3"/></svg>';
+
+  function reportNode(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text) el.textContent = text;
+    return el;
+  }
+
+  function squashedText(value, max) {
+    return String(value || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, max);
+  }
+
+  // The heading a report's element sits under: the heading it is in, else the first one inside
+  // it, else the last one before it in the page.
+  function nearestHeadingText(el) {
+    const headings = "h1,h2,h3,h4,h5,h6";
+    let heading = el?.closest?.(headings) || null;
+    if (!heading && el && typeof el.compareDocumentPosition === "function") {
+      for (const candidate of document.querySelectorAll(headings)) {
+        if (el.contains?.(candidate)) {
+          heading = candidate;
+          break;
+        }
+        const position = el.compareDocumentPosition(candidate);
+        if (position & 2) heading = candidate;
+        else if (position & 4) break;
+      }
+    }
+    return heading ? squashedText(heading.textContent, 120) : "";
+  }
+
+  // Report mode's box: placed like a note box, in the host's colour, and sent to the host (through
+  // the chrome) rather than queued for the agent. It lives in the same shadow root as the note
+  // box, inside `.review-surface-annotation-root`, so a host taking its own picture of the page
+  // can leave it out.
+  //
+  // One open box is one `ReportBoxState`, passed between the parts below: buildReportBox draws
+  // it, wireReportBox gives its controls and keys their work, renderReportBox keeps it in step
+  // with what is typed and chosen, sendReportBox sends it, answerReportBox shows the host's
+  // answer and startReportCountdown closes the confirmation later.
+  /**
+   * @typedef {ReturnType<typeof buildReportBox>} ReportBoxDom
+   * @typedef {{ sending: boolean, answered: boolean, answer: (msg: any) => void, timer: any }} ActiveReport
+   * @typedef {{
+   *   config: any,
+   *   dom: ReportBoxDom,
+   *   element: { selector: string, tag: string, text: string, heading: string },
+   *   report: ActiveReport,
+   *   chosen: string,
+   *   focusAfterSend: boolean,
+   *   held: { pointer: boolean, focus: boolean },
+   *   onHold: (() => void) | null,
+   *   positionCard: () => void,
+   * }} ReportBoxState
+   */
+  function showReportCard(target, options = {}) {
+    const config = reportConfig;
+    if (!config) return;
+    cancelPendingDraftRestore();
+    const root = ensureShadow();
+    closeCard();
+
+    const c = options.context || context(target, { table: true });
+    activeCardContext = c;
+    let anchor = target;
+    if (options.range) {
+      highlightTextRange(options.range);
+    } else {
+      anchor = annotationTargetEl(target);
+      selected = anchor;
+      highlightElement(selected);
+    }
+    const rect = options.range ? options.range.getBoundingClientRect() : anchor.getBoundingClientRect();
+
+    const dom = buildReportBox(config, config.label + " · " + annotationTargetName(c));
+    root.appendChild(dom.card);
+    /** @type {ReportBoxState} */
+    const state = {
+      config,
+      dom,
+      element: {
+        selector: String(c.selector || ""),
+        tag: String(c.tag || ""),
+        text: squashedText(c.text, 200),
+        heading: nearestHeadingText(options.range ? c.element : anchor),
+      },
+      report: { sending: false, answered: false, answer: (msg) => answerReportBox(state, msg), timer: 0 },
+      chosen: "",
+      // whether the box was sent from the keyboard, so the answer keeps the keyboard in the box
+      focusAfterSend: false,
+      // Whether the pointer is over the box and whether focus is in it, kept from the start: the
+      // pointer that clicked Send is usually still over the box when the answer comes.
+      held: { pointer: false, focus: false },
+      onHold: null,
+      positionCard: () => {},
+    };
+    activeReport = state.report;
+    activeCardTextarea = dom.textarea;
+    wireReportBox(state);
+
+    activeCardBox = dom.card;
+    state.positionCard = cardPositioner(dom.card, rect, options.point);
+    renderReportBox(state);
+    repositionActiveCard = state.positionCard;
+    postComposing(true);
+    dom.textarea.focus({ preventScroll: true });
+    if (shadow && shadow.activeElement !== dom.textarea) {
+      setTimeout(() => dom.textarea.focus({ preventScroll: true }), 0);
+    }
+  }
+
+  // The box's elements, before anything is wired to them: a heading, then a body that is a
+  // column of the fields (which give up height first) above the button row.
+  function buildReportBox(config, title) {
+    const card = reportNode("div", "review-surface-annotation-card review-surface-report-card");
+    card.setAttribute("style", "--report:" + config.color);
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-label", config.label);
+    const heading = reportNode("div", "review-surface-heading review-surface-report-heading");
+    const icon = reportNode("span", "review-surface-report-icon");
+    icon.innerHTML = REPORT_ICON;
+    heading.appendChild(icon);
+    heading.appendChild(reportNode("span", "review-surface-report-title", title));
+    card.appendChild(heading);
+
+    const body = reportNode("div", "review-surface-report-body");
+    const fields = reportNode("div", "review-surface-card-fields");
+    body.appendChild(fields);
+    const textarea = /** @type {HTMLTextAreaElement} */ (reportNode("textarea", "review-surface-report-text"));
+    textarea.setAttribute("placeholder", "What's wrong here?");
+    textarea.setAttribute("aria-label", config.label);
+    fields.appendChild(textarea);
+    if (config.question) fields.appendChild(reportNode("div", "review-surface-report-question", config.question));
+    const group = reportNode("div", "review-surface-report-choices");
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", config.question || config.label);
+    fields.appendChild(group);
+    const pills = config.choices.map((choice) => {
+      const pill = /** @type {HTMLButtonElement} */ (
+        reportNode("button", "review-surface-report-choice", choice.label)
+      );
+      pill.setAttribute("type", "button");
+      pill.setAttribute("role", "radio");
+      group.appendChild(pill);
+      return pill;
+    });
+    const says = reportNode("div", "review-surface-report-says");
+    says.hidden = true;
+    fields.appendChild(says);
+    /** @type {HTMLInputElement | null} */
+    let pictureInput = null;
+    if (config.picture) {
+      const pictureRow = reportNode("label", "review-surface-report-picture");
+      pictureInput = /** @type {HTMLInputElement} */ (reportNode("input", ""));
+      pictureInput.setAttribute("type", "checkbox");
+      pictureInput.type = "checkbox";
+      pictureInput.checked = true;
+      pictureRow.appendChild(pictureInput);
+      pictureRow.appendChild(reportNode("span", "", "Include a picture of the page"));
+      fields.appendChild(pictureRow);
+    }
+    const foot = reportNode("div", "review-surface-report-foot");
+    const hint = reportNode("div", "review-surface-report-hint");
+    hint.setAttribute("aria-live", "polite");
+    const send = /** @type {HTMLButtonElement} */ (reportNode("button", "review-surface-report-send", config.send));
+    send.setAttribute("type", "button");
+    const cancel = /** @type {HTMLButtonElement} */ (reportNode("button", "review-surface-report-plain", "Cancel"));
+    cancel.setAttribute("type", "button");
+    foot.appendChild(hint);
+    foot.appendChild(cancel);
+    foot.appendChild(send);
+    body.appendChild(foot);
+    card.appendChild(body);
+    return { card, body, textarea, group, pills, says, pictureInput, hint, send, cancel };
+  }
+
+  // What the box's controls and keys do, and the pointer and focus that hold its confirmation.
+  /** @param {ReportBoxState} state */
+  function wireReportBox(state) {
+    const { config, dom } = state;
+    const { card, group, pills, textarea, send, cancel } = dom;
+    config.choices.forEach((choice, index) => {
+      pills[index].onclick = () => chooseReportChoice(state, choice.id, false);
+    });
+    // Cancel drops the words and the choice: the box closes and nothing is sent
+    cancel.onclick = closeCard;
+
+    const hold = (kind, on) => {
+      const was = state.held.pointer || state.held.focus;
+      state.held[kind] = on;
+      if ((state.held.pointer || state.held.focus) !== was) state.onHold?.();
+    };
+    card.addEventListener("pointerenter", () => hold("pointer", true));
+    card.addEventListener("pointerleave", () => hold("pointer", false));
+    card.addEventListener("focusin", () => hold("focus", true));
+    card.addEventListener("focusout", (event) => {
+      if (!card.contains?.(event.relatedTarget)) hold("focus", false);
+    });
+
+    group.addEventListener("keydown", (event) => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const count = config.choices.length;
+      const at = config.choices.findIndex((choice) => choice.id === state.chosen);
+      const next = at < 0 ? (step > 0 ? 0 : count - 1) : (at + step + count) % count;
+      chooseReportChoice(state, config.choices[next].id, true);
+    });
+    card.addEventListener("keydown", (event) => {
+      if (event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeCard();
+      } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        sendReportBox(state, true);
+      }
+    });
+    // a click from the keyboard (Enter or Space on the button) has no pointer: detail 0
+    send.onclick = (event) => sendReportBox(state, event?.detail === 0);
+    // grows with what is typed (up to its max-height), as the note box does
+    textarea.addEventListener("input", () => {
+      fitCardTextarea(textarea);
+      renderReportBox(state);
+    });
+  }
+
+  // Brings the box in step with its words and choice: the checked pill, what the choice says,
+  // the hint (or a problem to show) and whether Send can be pressed.
+  /** @param {ReportBoxState} state */
+  function renderReportBox(state, problem = "") {
+    const { config, dom, report, chosen } = state;
+    const text = dom.textarea.value.trim();
+    config.choices.forEach((choice, index) => {
+      const on = choice.id === chosen;
+      dom.pills[index].setAttribute("aria-checked", String(on));
+      // one stop on the row: the chosen pill, else the first
+      dom.pills[index].setAttribute("tabindex", on || (!chosen && index === 0) ? "0" : "-1");
+    });
+    const picked = config.choices.find((choice) => choice.id === chosen);
+    dom.says.textContent = picked ? picked.says : "";
+    dom.says.hidden = !picked || !picked.says;
+    dom.hint.className = "review-surface-report-hint" + (problem ? " is-error" : "");
+    dom.hint.textContent =
+      problem ||
+      (report.sending ? "Sending…" : !text ? "Say what is wrong" : !chosen ? "Choose what should happen" : "");
+    dom.send.disabled = report.sending || !text || !chosen;
+    state.positionCard();
+  }
+
+  /** @param {ReportBoxState} state */
+  function chooseReportChoice(state, id, focus) {
+    if (state.report.sending) return;
+    state.chosen = id;
+    renderReportBox(state);
+    if (focus) state.dom.pills[state.config.choices.findIndex((choice) => choice.id === id)]?.focus();
+  }
+
+  /** @param {ReportBoxState} state */
+  function sendReportBox(state, byKeyboard = false) {
+    const { dom, report } = state;
+    if (report.sending || !dom.textarea.value.trim() || !state.chosen) return;
+    report.sending = true;
+    state.focusAfterSend = byKeyboard;
+    renderReportBox(state);
+    postArtifactMessage("review-surface:report", {
+      choice: state.chosen,
+      text: dom.textarea.value.trim(),
+      picture: dom.pictureInput ? dom.pictureInput.checked === true : false,
+      element: state.element,
+    });
+  }
+
+  // The host's answer: a failure keeps the words to send again; a success shows the host's
+  // notice and its link, and the box is done.
+  /** @param {ReportBoxState} state */
+  function answerReportBox(state, msg) {
+    const { dom, report } = state;
+    if (!report.sending) return;
+    report.sending = false;
+    const notice = squashedText(msg.notice, 300);
+    if (msg.ok !== true) {
+      renderReportBox(state, notice || "That did not send.");
+      return;
+    }
+    report.answered = true;
+    activeCardTextarea = null;
+    dom.body.remove();
+    const done = reportNode("div", "review-surface-report-done");
+    const noticeEl = reportNode("div", "review-surface-report-notice", notice);
+    noticeEl.setAttribute("role", "status");
+    done.appendChild(noticeEl);
+    const row = reportNode("div", "review-surface-report-row");
+    const close = /** @type {HTMLButtonElement} */ (reportNode("button", "review-surface-report-plain", "Close"));
+    close.setAttribute("type", "button");
+    close.onclick = closeCard;
+    row.appendChild(close);
+    const href = typeof msg.href === "string" ? msg.href : "";
+    if (/^https?:\/\//i.test(href)) {
+      // the host's link is the main button, last in the row as Send was
+      const link = /** @type {HTMLAnchorElement} */ (
+        reportNode("a", "review-surface-report-main", squashedText(msg.linkLabel, 60) || "Open")
+      );
+      link.setAttribute("href", href);
+      link.setAttribute("target", "_top");
+      link.setAttribute("rel", "noopener");
+      // The sandboxed frame may not navigate the top window, so a plain click asks the chrome
+      // to, and it opens the link it was given. A modified click opens a tab as usual.
+      link.onclick = (event) => {
+        if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        postArtifactMessage("review-surface:reportOpenLink");
+      };
+      row.appendChild(link);
+    }
+    done.appendChild(row);
+    dom.card.appendChild(done);
+    state.positionCard();
+    // The answer replaced the text box focus was in. A keyboard send keeps the keyboard in the
+    // box, on Close; after a pointer send focus is not in the box until the reader puts it there.
+    state.held.focus = false;
+    if (state.focusAfterSend) {
+      close.focus?.({ preventScroll: true });
+      state.held.focus = true;
+    }
+    startReportCountdown(state);
+  }
+
+  // The confirmation closes itself after 8 s, while report mode stays on. The pointer over the
+  // box or focus inside it pauses that clock; once both have left, it carries on from where it
+  // was. A thin bar along the box's foot shrinks over the time left, and slides out of sight
+  // below the box while it is held.
+  /** @param {ReportBoxState} state */
+  function startReportCountdown(state) {
+    const { dom, report, held } = state;
+    // One clock for the whole 8 s: holding the box pauses it where it is (the bar stops
+    // shrinking), leaving resumes it from there; it never starts over.
+    const countdown = reportNode("div", "review-surface-report-countdown");
+    countdown.setAttribute("aria-hidden", "true");
+    countdown.setAttribute("style", "--report-countdown:" + REPORT_CLOSE_MS + "ms");
+    dom.card.appendChild(countdown);
+    let left = REPORT_CLOSE_MS;
+    let since = Date.now();
+    const run = () => {
+      since = Date.now();
+      countdown.className = "review-surface-report-countdown";
+      report.timer = setTimeout(() => {
+        if (activeReport === report) closeCard();
+      }, left);
+    };
+    const pause = () => {
+      clearTimeout(report.timer);
+      left = Math.max(0, left - (Date.now() - since));
+      countdown.className = "review-surface-report-countdown is-held";
+    };
+    state.onHold = () => {
+      if (activeReport !== report) return;
+      if (held.pointer || held.focus) pause();
+      else run();
+    };
+    run();
+    if (held.pointer || held.focus) pause();
+  }
+
+  function setReportMode(msg) {
+    const color = typeof msg.color === "string" && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(msg.color) ? msg.color : "";
+    const choices = Array.isArray(msg.choices)
+      ? msg.choices
+          .filter((choice) => choice && typeof choice.id === "string" && choice.id)
+          .map((choice) => ({ id: choice.id, label: String(choice.label || ""), says: String(choice.says || "") }))
+      : [];
+    const next =
+      msg.enabled === true && color && choices.length
+        ? {
+            label: String(msg.label || ""),
+            color,
+            question: String(msg.question || ""),
+            choices,
+            send: String(msg.send || ""),
+            picture: msg.picture === true,
+          }
+        : null;
+    // a box drawn for the other mode, or in the old wording, goes; a note with words in it stays
+    if (activeReport || activeCardIsEmpty()) closeCard();
+    clearHighlight(hovered);
+    hovered = null;
+    reportConfig = next;
   }
 
   function dataTransferHasFiles(dataTransfer) {
@@ -2906,8 +3549,10 @@ export function createArtifactSdk(
     const msg = event.data || {};
     if (msg.type === "review-surface:setAnnotationMode") {
       setAnnotationMode(msg.enabled);
-      if (activeCardTextarea) postArtifactMessage("review-surface:composing", { open: true });
+      if (activeCardTextarea) postComposing(true);
     }
+    if (msg.type === "review-surface:setReportMode") setReportMode(msg);
+    if (msg.type === "review-surface:reportDone") activeReport?.answer(msg);
     if (msg.type === "review-surface:attachmentResult") {
       if (!isTrustedAttachmentResult(event, { parentWindow: parent, nonce: ATTACHMENT_NONCE })) return;
       activeAttachments?.handleResult(msg.localId, msg.ok, msg.id, msg.error);
@@ -2927,6 +3572,8 @@ export function createArtifactSdk(
     if (msg.type === "review-surface:visibleArea") {
       const bottom = Number(msg.bottom);
       hostVisibleBottom = Number.isFinite(bottom) && bottom > 0 ? bottom : null;
+      const top = msg.top === undefined || msg.top === null ? Number.NaN : Number(msg.top);
+      hostVisibleTop = hostVisibleBottom !== null && Number.isFinite(top) && top >= 0 ? top : null;
       repositionActiveCard?.();
     }
   });
@@ -3053,24 +3700,109 @@ export function createArtifactSdk(
 
   // The preview goes beside the annotated element, not over its text: to its right or left when
   // there is room, else below it, else above it; only when none fits does it sit by the marker.
+  // On a wide screen an open note or report box is kept clear too, staying on that side whenever
+  // it can: where the preview would open covers the box, it moves the least distance along that
+  // side (or further out from it) to clear the box; only when no spot on that side is clear does
+  // it take the nearest clear spot on another side, and failing all, the one covering least.
   function placeNotePreview(marker) {
     const width = notePreview.offsetWidth || 300;
     const height = notePreview.offsetHeight || 120;
     const viewW = document.documentElement.clientWidth || window.innerWidth;
+    const viewT = visibleFrameTop();
     const viewB = visibleFrameBottom();
     const gap = 8;
     const el = markerInfo.get(marker)?.target.getBoundingClientRect() || marker.getBoundingClientRect();
     const m = marker.getBoundingClientRect();
-    const clampTop = (top) => Math.max(12, Math.min(top, viewB - height - 12));
+    const box = window.innerWidth >= 640 ? openCardRect() : null;
+    // with a box open, the top of what shows counts too, as it does for the box
+    const minTop = box ? viewT + 12 : 12;
+    const clampTop = (top) => Math.max(minTop, Math.min(top, viewB - height - 12));
     const clampLeft = (left) => Math.max(12, Math.min(left, viewW - width - 12));
-    let spot;
-    if (el.right + gap + width <= viewW - 12) spot = { left: el.right + gap, top: clampTop(el.top) };
-    else if (el.left - gap - width >= 12) spot = { left: el.left - gap - width, top: clampTop(el.top) };
-    else if (el.bottom + gap + height <= viewB - 12) spot = { left: clampLeft(m.right - width), top: el.bottom + gap };
-    else if (el.top - gap - height >= 12) spot = { left: clampLeft(m.right - width), top: el.top - gap - height };
-    else spot = { left: clampLeft(m.right - width), top: clampTop(m.bottom + 6) };
+    const fits = (left, top) => left >= 12 && left + width <= viewW - 12 && top >= minTop && top + height <= viewB - 12;
+    /** @typedef {{ side: string, left: number, top: number }} PreviewSpot */
+    /** @type {PreviewSpot[]} */
+    const sideSpots = [
+      { side: "right", left: el.right + gap, top: clampTop(el.top) },
+      { side: "left", left: el.left - gap - width, top: clampTop(el.top) },
+      { side: "below", left: clampLeft(m.right - width), top: el.bottom + gap },
+      { side: "above", left: clampLeft(m.right - width), top: el.top - gap - height },
+    ];
+    const opens = [
+      el.right + gap + width <= viewW - 12,
+      el.left - gap - width >= 12,
+      el.bottom + gap + height <= viewB - 12,
+      el.top - gap - height >= minTop,
+    ];
+    const normal = sideSpots[opens.indexOf(true)] || {
+      side: "marker",
+      left: clampLeft(m.right - width),
+      top: clampTop(m.bottom + 6),
+    };
+    const overlap = (/** @type {{ left: number, top: number }} */ at) =>
+      box
+        ? Math.max(0, Math.min(at.left + width, box.right) - Math.max(at.left, box.left)) *
+          Math.max(0, Math.min(at.top + height, box.bottom) - Math.max(at.top, box.top))
+        : 0;
+    let spot = /** @type {{ left: number, top: number }} */ (normal);
+    if (box && overlap(normal) > 0) {
+      // a spot on a side, moved just past the box: along that side, or further out from it
+      const slides = (/** @type {PreviewSpot} */ s) =>
+        s.side === "right" || s.side === "left"
+          ? [
+              s,
+              { left: s.left, top: box.top - gap - height },
+              { left: s.left, top: box.bottom + gap },
+              {
+                left: s.side === "right" ? Math.max(s.left, box.right + gap) : Math.min(s.left, box.left - gap - width),
+                top: s.top,
+              },
+            ]
+          : [
+              s,
+              { left: box.left - gap - width, top: s.top },
+              { left: box.right + gap, top: s.top },
+              {
+                left: s.left,
+                top: s.side === "above" ? Math.min(s.top, box.top - gap - height) : Math.max(s.top, box.bottom + gap),
+              },
+            ];
+      const moved = (/** @type {{ left: number, top: number }} */ at) =>
+        Math.hypot(at.left - normal.left, at.top - normal.top);
+      /** @type {(spots: { left: number, top: number }[]) => { left: number, top: number } | undefined} */
+      const nearest = (spots) => {
+        let best;
+        for (const at of spots) if (!best || moved(at) < moved(best)) best = at;
+        return best;
+      };
+      const clear = (/** @type {Array<{ left: number, top: number }>} */ spots) =>
+        nearest(spots.filter((at) => fits(at.left, at.top) && overlap(at) === 0));
+      const sameSide = slides(normal);
+      const otherSides = sideSpots.filter((s) => s.side !== normal.side).flatMap(slides);
+      spot = clear(sameSide) || clear(otherSides) || spot;
+      if (spot === normal) {
+        // nothing clear fits: kept inside what shows, the spot that covers least of the box
+        const kept = [...sameSide, ...otherSides].map((at) => ({ left: clampLeft(at.left), top: clampTop(at.top) }));
+        const least = Math.min(...kept.map(overlap));
+        spot = nearest(kept.filter((at) => overlap(at) === least)) || spot;
+      }
+    }
     notePreview.style.left = spot.left + "px";
     notePreview.style.top = spot.top + "px";
+  }
+
+  // Where the open note or report box stands, or null when none is open.
+  function openCardRect() {
+    const card = activeCardBox;
+    if (!card || typeof card.getBoundingClientRect !== "function") return null;
+    const r = card.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 ? r : null;
+  }
+
+  // An open preview keeps clear of a box that has just opened or moved.
+  function replaceOpenNotePreview() {
+    if (!notePreview || notePreview.hidden || !previewFor) return;
+    const marker = markerEls.find((m) => markerInfo.get(m)?.selector === previewFor);
+    if (marker) placeNotePreview(marker);
   }
 
   function showNotePreview(marker, notes) {
@@ -3233,8 +3965,9 @@ export function createArtifactSdk(
         event.preventDefault();
         event.stopPropagation();
         // The image may have been removed or replaced by a live re-render since it was pointed at.
-        if (expandImage && expandImage.isConnected !== false) openLightbox(expandImage);
-        else hideExpandButton();
+        if (expandImage && expandImage.isConnected !== false) {
+          openLightbox(expandImage.currentSrc || expandImage.src, expandImage.alt || "");
+        } else hideExpandButton();
       };
       expandButton.addEventListener("mousedown", (event) => event.preventDefault());
     }
@@ -3248,7 +3981,7 @@ export function createArtifactSdk(
     expandButton.hidden = false;
   }
 
-  function openLightbox(img) {
+  function openLightbox(src, alt) {
     if (!lightbox) {
       lightbox = document.createElement("div");
       lightbox.className = "review-surface-lightbox";
@@ -3276,8 +4009,8 @@ export function createArtifactSdk(
     // Last child, so a card or highlight made since the first open never draws over it.
     ensureShadow().appendChild(lightbox);
     const full = lightbox.querySelector("img");
-    full.src = img.currentSrc || img.src;
-    full.alt = img.alt || "";
+    full.src = src;
+    full.alt = alt;
     // Focus inside the SDK's own UI (an open card's textarea) reads as the shadow host from
     // the document; ask the shadow root for the real element so Esc returns there.
     const active = document.activeElement;
@@ -3363,8 +4096,12 @@ export function createArtifactSdk(
     if (previewPinned) {
       closeNotePreview();
       event.preventDefault();
-    } else if (activeCardTextarea) {
+    } else if (activeCardTextarea || activeReport) {
       closeCard();
+      event.preventDefault();
+    } else if (reportConfig) {
+      // nothing open in report mode: Escape leaves it, as pressing the toggle again does
+      postArtifactMessage("review-surface:reportModeOff");
       event.preventDefault();
     }
   });
@@ -3451,7 +4188,7 @@ export function createArtifactSdk(
       }
 
       ignoreNextClick = true;
-      showAnnotationCard(c.element, { context: c, range: c.range });
+      (reportConfig ? showReportCard : showAnnotationCard)(c.element, { context: c, range: c.range });
     },
     true,
   );
@@ -3472,6 +4209,24 @@ export function createArtifactSdk(
     if (/^\/session\/[0-9a-f]{16}$/.test(url.pathname)) return url.pathname;
     const file = url.pathname === "/open" ? url.searchParams.get("file") : "";
     return file ? `/open?file=${encodeURIComponent(file)}` : "";
+  }
+
+  // A plain click on a link to an image file (`page-media/shot.png`) opens the image in the
+  // full-size view, as the expand button does, instead of replacing the page with the bare image
+  // (getting back from which took several Back presses). A modified, targeted or download click
+  // keeps the browser's own behaviour.
+  function openImageLink(event) {
+    if (event.defaultPrevented) return false;
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
+    const link = event.target?.closest?.("a");
+    if (!link || isReviewSurfaceUi(link)) return false;
+    if (link.hasAttribute?.("download") || (link.getAttribute("target") || "_self") !== "_self") return false;
+    const src = imageLinkUrl(typeof link.href === "string" ? link.href : link.getAttribute("href"), document.baseURI);
+    if (!src) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    openLightbox(src, squashedText(link.textContent, 200));
+    return true;
   }
 
   function followReviewPageLink(event) {
@@ -3589,6 +4344,8 @@ export function createArtifactSdk(
     // a phone gets less room above the heading
     anchorStyle.textContent =
       ":where([id]){scroll-margin-top:max(24px,14vh);scroll-margin-top:max(24px,14svh)}" +
+      // a phone keeps the page's own font size: no text autosizing after a rotation
+      ":where(html){-webkit-text-size-adjust:100%;text-size-adjust:100%}" +
       "@media (max-width:639px){:where([id]){scroll-margin-top:max(12px,4vh);scroll-margin-top:max(12px,4svh)}}";
     document.head.appendChild(anchorStyle);
   }
@@ -3620,7 +4377,7 @@ export function createArtifactSdk(
         return;
       }
       if (annotating && isNavigationLink(event.target) && activeCardIsEmpty()) closeCard();
-      if (followReviewPageLink(event)) return;
+      if (followReviewPageLink(event) || openImageLink(event)) return;
       if (!annotating || isNavigationLink(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -3629,7 +4386,9 @@ export function createArtifactSdk(
         closeCard();
         return;
       }
-      showAnnotationCard(event.target, { point: { x: event.clientX, y: event.clientY } });
+      (reportConfig ? showReportCard : showAnnotationCard)(event.target, {
+        point: { x: event.clientX, y: event.clientY },
+      });
     },
     true,
   );

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { expandButtonPosition, isExpandableImage } from "../src/image-expand.js";
+import { expandButtonPosition, imageLinkUrl, isExpandableImage } from "../src/image-expand.js";
 
 test("isExpandableImage offers expand only for images drawn larger than about 200px", () => {
   assert.equal(isExpandableImage({ width: 240, height: 160 }), true);
@@ -22,4 +22,19 @@ test("expandButtonPosition sits in the image's top-right corner and stays on scr
     left: 960,
     top: 8,
   });
+});
+
+test("imageLinkUrl names the image a link points at, by its path's extension, and nothing else", () => {
+  const base = "http://127.0.0.1/artifact/abc/index.html";
+  assert.equal(imageLinkUrl("page-media/shot.png", base), "http://127.0.0.1/artifact/abc/page-media/shot.png");
+  assert.equal(imageLinkUrl("Shot.JPEG?v=2#x", base), "http://127.0.0.1/artifact/abc/Shot.JPEG?v=2#x");
+  for (const ext of ["jpg", "gif", "webp", "avif", "svg"]) assert.ok(imageLinkUrl("a." + ext, base), ext);
+  assert.equal(imageLinkUrl("https://example.com/a.png", base), "https://example.com/a.png");
+  assert.equal(imageLinkUrl("notes.html", base), "");
+  assert.equal(imageLinkUrl("view?file=shot.png", base), "");
+  assert.equal(imageLinkUrl("shot.png.html", base), "");
+  assert.equal(imageLinkUrl("data:image/png;base64,AAAA", base), "");
+  assert.equal(imageLinkUrl("javascript:alert(1)//.png", base), "");
+  assert.equal(imageLinkUrl("", base), "");
+  assert.equal(imageLinkUrl(null, base), "");
 });

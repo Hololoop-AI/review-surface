@@ -25,6 +25,9 @@ const defaultSessionData = {
   attachmentAcceptedMime: ["image/png", "image/jpeg", "image/webp"],
 };
 
+// The framing host's origin in the harness: its messages arrive from here.
+const HOST_ORIGIN = "https://host.example";
+
 async function createChromeHarness({
   fetchImpl = /** @type {(url?: any, init?: any) => Promise<any>} */ (
     async () => ({ ok: true, json: async () => ({}) })
@@ -56,6 +59,13 @@ async function createChromeHarness({
   framed = false,
   // Opt-in menu items the served page marks aria-disabled, as REVIEW_SURFACE_MENU_DISABLE does.
   disabledMenuItems = [],
+  // Opt-in touch screen: `window.matchMedia` answers "(pointer: coarse)" alone, as a phone's does.
+  touch = false,
+  // Opt-in layout: the window's height and the page frame's box, so what the chrome works out
+  // about the visible area can be read back from its root's style and its messages to the frame.
+  layout = undefined,
+  // Opt-in browser identity: what `navigator` says, as a phone's browser would.
+  browser = undefined,
 } = {}) {
   const source = await readFile(sourceUrl, "utf8");
   // Seed sessionStorage before the client boots, to model a tab whose queue was
@@ -278,6 +288,7 @@ async function createChromeHarness({
   element("threadModal").hidden = true;
   element("hostBell").hidden = true;
   element("hostBellCount").hidden = true;
+  element("hostReport").hidden = true;
   const whiteboardFrame = element("whiteboardFrame");
   whiteboardFrame.contentWindow = {
     postMessage(message) {
@@ -327,14 +338,15 @@ async function createChromeHarness({
         assigned.push(url);
       },
     },
-    navigator: userActivation ? { userActivation } : {},
+    navigator: { ...(userActivation ? { userActivation } : {}), ...(browser || {}) },
     setTimeout: fakeSetTimeout,
     URLSearchParams,
-    URL: {
-      createObjectURL() {
+    URL: class TestURL extends URL {
+      static createObjectURL() {
         return "blob:review-surface-test";
-      },
-      revokeObjectURL() {},
+      }
+
+      static revokeObjectURL() {}
     },
     EventSource: class FakeEventSource {
       constructor(url) {
@@ -409,10 +421,31 @@ async function createChromeHarness({
     },
   };
   if (viewportWidth) context.window.innerWidth = viewportWidth;
+  // The served page's viewport meta, as the chrome finds it at startup.
+  const viewportMeta = element("viewport-meta");
+  viewportMeta.setAttribute("content", "width=device-width, initial-scale=1, viewport-fit=cover");
+  /** @type {any} */ (context.document).querySelector = (selector) =>
+    selector === 'meta[name="viewport"]' ? viewportMeta : null;
+  /** @type {Record<string, string>} */
+  const rootStyle = {};
+  if (layout) {
+    context.window.innerHeight = layout.innerHeight;
+    frame.getBoundingClientRect = () => ({ ...layout.frameRect });
+    /** @type {any} */ (context.document).documentElement = {
+      style: {
+        setProperty(name, value) {
+          rootStyle[name] = String(value);
+        },
+      },
+    };
+  }
   const hostPosted = [];
+  // the origin each message to the host was addressed to, beside it
+  const hostTargets = [];
   const hostWindow = {
-    postMessage(message) {
+    postMessage(message, targetOrigin) {
       hostPosted.push(message);
+      hostTargets.push(targetOrigin);
     },
   };
   if (framed) /** @type {any} */ (context.window).parent = hostWindow;
@@ -434,6 +467,13 @@ async function createChromeHarness({
     /** @type {any} */ (context).Notification = context.window.Notification;
   }
   const mediaQueries = [];
+  if (touch) {
+    context.window.matchMedia = (query) => ({
+      media: query,
+      matches: query === "(pointer: coarse)",
+      addEventListener() {},
+    });
+  }
   if (mobile) {
     context.window.matchMedia = (query) => {
       const list = {
@@ -522,10 +562,18 @@ async function createChromeHarness({
       // the token (that is exactly how the token-less attachment upload shipped).
       for (const handler of handlers) handler({ source: frame.contentWindow, data });
     },
+    viewportMeta,
+    rootStyle,
+    resizeWindow() {
+      for (const handler of windowListeners.get("resize") || []) handler({});
+    },
     hostPosted,
     // A message from the window that frames the chrome (or, with `source`, from another window).
-    sendHostMessage(data, source = hostWindow) {
-      for (const handler of windowListeners.get("message") || []) handler({ source, data });
+    hostTargets,
+    // what the chrome's window is, for a test that reads where it sent its top window
+    chromeWindow: context.window,
+    sendHostMessage(data, source = hostWindow, origin = HOST_ORIGIN) {
+      for (const handler of windowListeners.get("message") || []) handler({ source, data, origin });
     },
     sendWhiteboardMessage(data) {
       const handlers = windowListeners.get("message") || [];
@@ -6959,9 +7007,10 @@ test("This page: Send page with nothing queued says so instead of claiming a sen
 // Round 4 of retiring the sidebar (2026-11-11): the Conversation sidebar held the only freeform
 // message that rode with the round, the only image attach, and the only Send & End. The This page
 // chat takes all three over; the sidebar stays behind the ⋮ menu as a fallback.
-/** @param {{ posts: any[], attachmentId?: string, storedQueue?: any[] }} options */
-function pageChatHarness({ posts, attachmentId = "c".repeat(64) + ".png", storedQueue }) {
+/** @param {{ posts: any[], attachmentId?: string, storedQueue?: any[], touch?: boolean }} options */
+function pageChatHarness({ posts, attachmentId = "c".repeat(64) + ".png", storedQueue, touch = false }) {
   return createChromeHarness({
+    touch,
     storedQueue: storedQueue ?? [{ uid: "", prompt: "Fix the header", selector: "h1", tag: "element", text: "Header" }],
     sessionData: { ...defaultSessionData, attachmentMaxBytes: 1024, attachmentMaxCount: 4 },
     fetchImpl: async (url, init) => {
@@ -7514,4 +7563,784 @@ test("a disabled End session or Send page and end does nothing when chosen", asy
     posts.filter((url) => url.endsWith("/end")),
     [],
   );
+});
+
+// A host's report mode: README, "Framing hosts", owns these messages.
+const HOST_REPORT = {
+  type: "review-surface-host:carryReport",
+  label: "Report a bug",
+  color: "#e0623d",
+  question: "What should happen?",
+  choices: [
+    { id: "fix", label: "Fix it", says: "Someone fixes it next" },
+    { id: "note", label: "Note it", says: "Kept for later" },
+  ],
+  send: "Send report",
+  picture: true,
+};
+
+async function reportingChrome(options = {}) {
+  const chrome = await createChromeHarness({ framed: true, userActivation: { isActive: true }, ...options });
+  chrome.sendHostMessage(HOST_REPORT);
+  return chrome;
+}
+
+function sendReportFromPage(chrome, fields = {}) {
+  chrome.sendFrameMessage({
+    type: "review-surface:report",
+    choice: "fix",
+    text: "The total is wrong",
+    picture: true,
+    element: { selector: "main > p", tag: "p", text: "Total: 12", heading: "Totals" },
+    artifact_load_token: chrome.artifactLoadToken(),
+    ...fields,
+  });
+  return chrome.hostPosted.filter((message) => message.type === "review-surface:report").at(-1);
+}
+
+// what crossed the vm boundary, as plain data to compare
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const lastToFrame = (chrome, type) => chrome.postedToFrame.filter((message) => message.type === type).at(-1);
+
+test("a host that carries a report gets its toggle in the bar, named by the host, with no tooltip", async () => {
+  const chrome = await createChromeHarness({ framed: true });
+  const toggle = chrome.element("hostReport");
+  assert.equal(toggle.hidden, true, "nothing shows until the host asks");
+  chrome.sendHostMessage(HOST_REPORT);
+  assert.equal(toggle.hidden, false);
+  assert.equal(toggle["aria-label"], "Report a bug");
+  assert.equal(toggle["aria-pressed"], "false");
+  assert.equal(toggle.title, undefined);
+});
+
+test("a malformed report offer is ignored", async () => {
+  const offers = [
+    { color: "red" },
+    { color: "#12345" },
+    { choices: [{ id: "fix", label: "Fix it", says: "" }] },
+    { choices: [1, 2, 3, 4, 5].map((n) => ({ id: "c" + n, label: "C" + n, says: "" })) },
+    { choices: [HOST_REPORT.choices[0], { id: "x".repeat(33), label: "Long", says: "" }] },
+    { choices: [HOST_REPORT.choices[0], { ...HOST_REPORT.choices[0] }] },
+    { choices: [HOST_REPORT.choices[0], { id: "y", label: "", says: "" }] },
+    { label: "" },
+    { question: 7 },
+    { send: "" },
+  ];
+  for (const fields of offers) {
+    const chrome = await createChromeHarness({ framed: true });
+    chrome.sendHostMessage({ ...HOST_REPORT, ...fields });
+    assert.equal(chrome.element("hostReport").hidden, true, JSON.stringify(fields));
+  }
+  const bounded = await createChromeHarness({ framed: true });
+  bounded.sendHostMessage({ ...HOST_REPORT, label: "Report " + "a".repeat(200) });
+  assert.equal(bounded.element("hostReport")["aria-label"].length, 60, "a long label is cut, not refused");
+});
+
+test("a report offer is heard only from the framing window's origin, and never in a thread window", async () => {
+  const chrome = await createChromeHarness({ framed: true });
+  chrome.sendHostMessage(HOST_REPORT, chrome.createForeignWindow().source);
+  chrome.sendHostMessage(HOST_REPORT, chrome.frame.contentWindow);
+  assert.equal(chrome.element("hostReport").hidden, true);
+
+  // the bell's answer fixed the host's origin; another origin in the same window is not the host
+  const bellFirst = await createChromeHarness({ framed: true });
+  bellFirst.sendHostMessage({ type: "review-surface-host:carryBell" });
+  bellFirst.sendHostMessage(HOST_REPORT, undefined, "https://other.example");
+  assert.equal(bellFirst.element("hostReport").hidden, true);
+  bellFirst.sendHostMessage(HOST_REPORT);
+  assert.equal(bellFirst.element("hostReport").hidden, false);
+
+  const thread = await createChromeHarness({ framed: true, sessionData: { ...defaultSessionData, embedded: true } });
+  thread.sendHostMessage(HOST_REPORT);
+  assert.equal(thread.element("hostReport").hidden, true);
+});
+
+test("pressing the report toggle turns on report mode and annotating, and pressing it again puts annotating back", async () => {
+  const chrome = await reportingChrome();
+  chrome.element("annotation").onclick();
+  assert.equal(lastToFrame(chrome, "review-surface:setAnnotationMode").enabled, false, "annotating was off");
+
+  chrome.element("hostReport").onclick();
+  const { type, ...shown } = plain(lastToFrame(chrome, "review-surface:setReportMode"));
+  assert.equal(type, "review-surface:setReportMode");
+  assert.deepEqual(shown, {
+    enabled: true,
+    label: "Report a bug",
+    color: "#e0623d",
+    question: "What should happen?",
+    choices: HOST_REPORT.choices,
+    send: "Send report",
+    picture: true,
+  });
+  assert.equal(lastToFrame(chrome, "review-surface:setAnnotationMode").enabled, true);
+  assert.equal(chrome.element("hostReport")["aria-pressed"], "true");
+  assert.equal(chrome.element("annotation")["aria-pressed"], "false", "the pen is not what is pressed");
+
+  chrome.element("hostReport").onclick();
+  assert.deepEqual(plain(lastToFrame(chrome, "review-surface:setReportMode")), {
+    type: "review-surface:setReportMode",
+    enabled: false,
+  });
+  assert.equal(lastToFrame(chrome, "review-surface:setAnnotationMode").enabled, false, "annotating is off again");
+  assert.equal(chrome.element("hostReport")["aria-pressed"], "false");
+});
+
+test("the pen ends report mode and annotates", async () => {
+  const chrome = await reportingChrome();
+  chrome.element("annotation").onclick();
+  chrome.element("hostReport").onclick();
+  chrome.element("annotation").onclick();
+  assert.equal(lastToFrame(chrome, "review-surface:setReportMode").enabled, false);
+  assert.equal(lastToFrame(chrome, "review-surface:setAnnotationMode").enabled, true);
+  assert.equal(chrome.element("annotation")["aria-pressed"], "true");
+  assert.equal(chrome.element("hostReport")["aria-pressed"], "false");
+});
+
+test("a reloaded page is put back in report mode", async () => {
+  const chrome = await reportingChrome();
+  chrome.element("hostReport").onclick();
+  chrome.postedToFrame.length = 0;
+  chrome.frame.dispatch("load");
+  assert.equal(lastToFrame(chrome, "review-surface:setReportMode").enabled, true);
+  assert.equal(lastToFrame(chrome, "review-surface:setAnnotationMode").enabled, true);
+});
+
+test("a report from the page goes to the host, at its origin, with the page it came from and nothing queued", async () => {
+  const chrome = await reportingChrome();
+  chrome.element("hostReport").onclick();
+  const report = sendReportFromPage(chrome);
+  assert.ok(report, "the host is told");
+  assert.equal(chrome.hostTargets[chrome.hostPosted.indexOf(report)], HOST_ORIGIN);
+  const { id, ...rest } = plain(report);
+  assert.equal(typeof id, "string");
+  assert.ok(id.length >= 8);
+  assert.deepEqual(rest, {
+    type: "review-surface:report",
+    choice: "fix",
+    text: "The total is wrong",
+    picture: true,
+    element: { selector: "main > p", tag: "p", text: "Total: 12", heading: "Totals" },
+    page: { key: "abc", file: "/tmp/artifact.html", title: "" },
+  });
+  assert.equal(chrome.queued().length, 0, "a report is never queued for the agent");
+});
+
+test("a report the host did not offer, or sent outside report mode or without a click, is not passed on", async () => {
+  const chrome = await reportingChrome();
+  assert.equal(sendReportFromPage(chrome), undefined, "report mode is off");
+  chrome.element("hostReport").onclick();
+  assert.equal(sendReportFromPage(chrome, { choice: "other" }), undefined);
+  assert.equal(sendReportFromPage(chrome, { text: "   " }), undefined);
+  assert.equal(sendReportFromPage(chrome, { artifact_load_token: "stale" }), undefined);
+
+  const unclicked = await reportingChrome({ userActivation: { isActive: false } });
+  unclicked.element("hostReport").onclick();
+  assert.equal(sendReportFromPage(unclicked), undefined);
+
+  const noPicture = await createChromeHarness({ framed: true, userActivation: { isActive: true } });
+  noPicture.sendHostMessage({ ...HOST_REPORT, picture: false });
+  noPicture.element("hostReport").onclick();
+  assert.equal(sendReportFromPage(noPicture).picture, false, "no picture is asked for when the host takes none");
+});
+
+test("the host's answer reaches the page, with its link made absolute and safe", async () => {
+  const chrome = await reportingChrome();
+  chrome.element("hostReport").onclick();
+  const { id } = sendReportFromPage(chrome);
+  chrome.sendHostMessage({ type: "review-surface-host:reportDone", id: "not-it", ok: true, notice: "Wrong one" });
+  chrome.sendHostMessage({ type: "review-surface-host:reportDone", id, ok: true }, undefined, "https://other.example");
+  assert.equal(lastToFrame(chrome, "review-surface:reportDone"), undefined, "only the answer to this report counts");
+
+  chrome.sendHostMessage({
+    type: "review-surface-host:reportDone",
+    id,
+    ok: true,
+    notice: "Filed as #12.",
+    href: "/issues/12",
+    linkLabel: "Open the issue",
+  });
+  assert.deepEqual(plain(lastToFrame(chrome, "review-surface:reportDone")), {
+    type: "review-surface:reportDone",
+    ok: true,
+    notice: "Filed as #12.",
+    href: "https://host.example/issues/12",
+    linkLabel: "Open the issue",
+  });
+
+  // the page's click on the link opens it in the top window
+  chrome.chromeWindow.top = { location: { href: "https://host.example/" } };
+  chrome.sendFrameMessage({ type: "review-surface:reportOpenLink", artifact_load_token: chrome.artifactLoadToken() });
+  assert.equal(chrome.chromeWindow.top.location.href, "https://host.example/issues/12");
+
+  const second = sendReportFromPage(chrome);
+  chrome.sendHostMessage({
+    type: "review-surface-host:reportDone",
+    id: second.id,
+    ok: true,
+    notice: "Done",
+    href: "javascript:alert(1)",
+    linkLabel: "Run",
+  });
+  assert.equal(lastToFrame(chrome, "review-surface:reportDone").href, "", "a script link is dropped");
+  assert.equal(lastToFrame(chrome, "review-surface:reportDone").linkLabel, "");
+});
+
+test("a failed answer reaches the page as a failure, and no answer in 15 seconds says so", async () => {
+  const chrome = await reportingChrome();
+  chrome.element("hostReport").onclick();
+  const { id } = sendReportFromPage(chrome);
+  chrome.sendHostMessage({ type: "review-surface-host:reportDone", id, ok: false, notice: "The tracker is down." });
+  assert.equal(lastToFrame(chrome, "review-surface:reportDone").ok, false);
+  assert.equal(lastToFrame(chrome, "review-surface:reportDone").notice, "The tracker is down.");
+
+  const silent = sendReportFromPage(chrome);
+  chrome.runTimers(15000);
+  assert.deepEqual(plain(lastToFrame(chrome, "review-surface:reportDone")), {
+    type: "review-surface:reportDone",
+    ok: false,
+    notice: "No answer came back; it may not have been sent. Your words are kept.",
+    href: "",
+    linkLabel: "",
+  });
+  const relayed = chrome.postedToFrame.length;
+  chrome.sendHostMessage({ type: "review-surface-host:reportDone", id: silent.id, ok: true, notice: "Late" });
+  assert.equal(chrome.postedToFrame.length, relayed, "a late answer is not shown over the words kept");
+});
+
+test("leaving report mode forgets an unanswered report: the same words later are a new report", async () => {
+  const chrome = await reportingChrome();
+  chrome.element("hostReport").onclick();
+  const silent = sendReportFromPage(chrome);
+  chrome.runTimers(15000);
+  assert.equal(sendReportFromPage(chrome).id, silent.id, "sent again at once, it is the same report");
+  chrome.runTimers(15000);
+  chrome.element("hostReport").onclick();
+  chrome.element("hostReport").onclick();
+  assert.notEqual(sendReportFromPage(chrome).id, silent.id);
+});
+
+test("an ended page leaves report mode and its toggle stops working", async () => {
+  const chrome = await reportingChrome();
+  chrome.element("hostReport").onclick();
+  chrome.eventSource().listeners.get("ended")({});
+  assert.equal(lastToFrame(chrome, "review-surface:setReportMode").enabled, false);
+  assert.equal(chrome.element("hostReport").disabled, true);
+  assert.equal(sendReportFromPage(chrome), undefined);
+});
+
+test("report mode shows a strip under the bar with the host's hint, or a default, and it goes when the mode ends", async () => {
+  const chrome = await reportingChrome();
+  const banner = chrome.element("reportBanner");
+  assert.equal(banner.hidden, true, "no strip before report mode");
+  chrome.element("hostReport").onclick();
+  assert.equal(banner.hidden, false);
+  assert.equal(
+    chrome.element("reportBannerText").textContent,
+    "Report mode: select an element on the page to describe the problem. Press Esc or the bug button to exit.",
+  );
+  chrome.element("hostReport").onclick();
+  assert.equal(banner.hidden, true, "pressing the bug again takes it away");
+
+  const hinted = await createChromeHarness({ framed: true });
+  hinted.sendHostMessage({ ...HOST_REPORT, hint: "  Point at   it. " + "x".repeat(200) });
+  hinted.element("hostReport").onclick();
+  const text = hinted.element("reportBannerText").textContent;
+  assert.ok(text.startsWith("Point at it. x"), text);
+  assert.equal(text.length, 140, "a long hint is cut short");
+  assert.equal(
+    "hint" in lastToFrame(hinted, "review-surface:setReportMode"),
+    false,
+    "the page is not told the strip's words",
+  );
+});
+
+test("Escape in the chrome, or in the page with no box open, leaves report mode", async () => {
+  const chrome = await reportingChrome();
+  chrome.element("hostReport").onclick();
+  chrome.dispatchDocumentKeydown({ key: "Escape" });
+  assert.equal(lastToFrame(chrome, "review-surface:setReportMode").enabled, false);
+  assert.equal(chrome.element("hostReport")["aria-pressed"], "false");
+  assert.equal(chrome.element("reportBanner").hidden, true);
+
+  chrome.element("hostReport").onclick();
+  chrome.sendFrameMessage({ type: "review-surface:reportModeOff", artifact_load_token: chrome.artifactLoadToken() });
+  assert.equal(lastToFrame(chrome, "review-surface:setReportMode").enabled, false);
+  assert.equal(chrome.element("reportBanner").hidden, true);
+});
+
+test("Escape with the host's panel open closes the panel first and keeps report mode", async () => {
+  const chrome = await reportingChrome();
+  chrome.sendHostMessage({ type: "review-surface-host:carryBell" });
+  chrome.sendHostMessage({ type: "review-surface-host:bellState", count: 0, open: true });
+  chrome.element("hostReport").onclick();
+  chrome.dispatchDocumentKeydown({ key: "Escape" });
+  assert.ok(chrome.hostPosted.some((message) => message.type === "review-surface:bellClose"));
+  assert.equal(chrome.element("hostReport")["aria-pressed"], "true");
+  assert.equal(chrome.element("reportBanner").hidden, false);
+});
+
+// Touch screens (a phone's soft keyboard has Enter where a desktop's Shift+Enter would be): Enter in
+// a note or chat box is a new line there, and the boxes' buttons queue and send.
+test("on a touch screen Enter in This page's chat is a new line, and Send sends", async () => {
+  const posts = [];
+  const chrome = await pageChatHarness({ posts, storedQueue: [], touch: true });
+  await openPageChat(chrome);
+  const input = chrome.element("chatPopInput");
+  assert.equal(input.placeholder, "Message this page's agent. Send chats; Send page sends the review.");
+  input.value = "First line";
+  let prevented = false;
+  input.dispatch("keydown", {
+    key: "Enter",
+    shiftKey: false,
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  await flushPromises();
+  assert.equal(prevented, false, "the keyboard's new line goes in");
+  assert.equal(posts.length, 0, "nothing sent");
+  chrome.element("chatPopForm").onsubmit({ preventDefault() {} });
+  await flushPromises();
+  assert.deepEqual(
+    posts.map((body) => body.prompts.map((prompt) => prompt.prompt)),
+    [["First line"]],
+  );
+});
+
+test("on a desktop Enter in This page's chat still sends, and its placeholder says so", async () => {
+  const posts = [];
+  const chrome = await pageChatHarness({ posts, storedQueue: [] });
+  await openPageChat(chrome);
+  assert.equal(
+    chrome.element("chatPopInput").placeholder,
+    "Message this page's agent. Enter chats; Send page sends the review.",
+  );
+});
+
+test("on a touch screen Enter in a queued note's editors is a new line, and its keyboard hint is gone", async () => {
+  const chrome = await createChromeHarness({ touch: true });
+  chrome.sendFrameMessage({
+    type: "review-surface:queuePrompt",
+    prompt: { prompt: "Shorter", selector: "h1#title", tag: "h1", text: "Title" },
+  });
+  chrome.sendFrameMessage({ type: "review-surface:editQueued", index: 0, was: "Shorter", rect: { left: 40, top: 60 } });
+  const [box, hint] = noteEditorOf(chrome).children;
+  assert.equal(hint.hidden, true, "no Enter-to-save hint on a touch screen");
+  box.value = "Shorter\nand bolder";
+  let prevented = false;
+  box.dispatch("keydown", {
+    key: "Enter",
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, false);
+  assert.equal(noteEditorShown(chrome), true, "the editor stays open");
+  assert.equal(chrome.queued()[0].prompt, "Shorter");
+
+  // the Queued list's in-place box too: it saves when focus leaves it
+  closeNoteEditorFromOutside(chrome);
+  chrome.element("queueOpen").click();
+  const row = chrome.element("queueList").children[0];
+  row.querySelectorAll(".queue-item-edit")[0].click({ stopPropagation() {} });
+  const rowBox = row.querySelectorAll(".queue-item-input")[0];
+  rowBox.value = "Two\nlines";
+  rowBox.dispatch("keydown", { key: "Enter", preventDefault() {} });
+  assert.equal(row.querySelectorAll(".queue-item-input")[0], rowBox, "still editing after Enter");
+  rowBox.dispatch("blur", { relatedTarget: null });
+  assert.equal(chrome.queued()[0].prompt, "Two\nlines");
+});
+
+function closeNoteEditorFromOutside(chrome) {
+  chrome.dispatchDocumentMousedown({});
+}
+
+test("on a desktop the note editor's hint shows and Enter saves", async () => {
+  const chrome = await createChromeHarness();
+  chrome.sendFrameMessage({
+    type: "review-surface:queuePrompt",
+    prompt: { prompt: "Shorter", selector: "h1#title", tag: "h1", text: "Title" },
+  });
+  chrome.sendFrameMessage({ type: "review-surface:editQueued", index: 0, was: "Shorter", rect: { left: 40, top: 60 } });
+  const [box, hint] = noteEditorOf(chrome).children;
+  assert.equal(hint.hidden, false);
+  box.value = "Bolder";
+  box.dispatch("keydown", { key: "Enter", preventDefault() {} });
+  assert.equal(chrome.queued()[0].prompt, "Bolder");
+});
+
+// README, "Framing hosts": viewport. Inside a host's iframe on iOS the keyboard shrinks only the
+// host's visual viewport; the host says how much of the chrome shows.
+const PHONE_LAYOUT = { innerHeight: 800, frameRect: { top: 56, bottom: 770, left: 0, right: 390 } };
+const lastVisibleArea = (chrome) =>
+  chrome.postedToFrame.filter((message) => message.type === "review-surface:visibleArea").at(-1);
+// A text field in the chrome itself takes focus (This page's chat), or loses it.
+const focusChromeField = (chrome, id = "chatInput") => {
+  const field = chrome.element(id);
+  field.tagName = "TEXTAREA";
+  chrome.dispatchDocumentEvent("focusin", { target: field });
+  return field;
+};
+const blurChromeField = (chrome, field, relatedTarget = null) =>
+  chrome.dispatchDocumentEvent("focusout", { target: field, relatedTarget });
+// The page's note box says whether it is open and whether its text field has focus.
+const pageBoxSays = (chrome, open, typing) =>
+  chrome.sendFrameMessage({
+    type: "review-surface:composing",
+    open,
+    typing,
+    artifact_load_token: chrome.artifactLoadToken(),
+  });
+
+test("a host's viewport bottom narrows the chrome's visible area, for its own windows and for the page", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT });
+  // the host's word counts while a text field is typed in
+  focusChromeField(chrome);
+  assert.equal(chrome.rootStyle["--vv-height"], "800px", "the whole window shows before the host says otherwise");
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px");
+  assert.equal(lastVisibleArea(chrome).bottom, 714, "the frame's own height: the footer's row is under it");
+
+  chrome.sendHostMessage({ type: "review-surface-host:carryBell" });
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 420 });
+  assert.equal(chrome.rootStyle["--vv-height"], "420px");
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "380px", "the footer, its menus and the chat ride above it");
+  assert.equal(lastVisibleArea(chrome).bottom, 420 - 30 - 56, "above the footer, in the frame's coordinates");
+
+  // the keyboard closes: the host says the whole window shows again
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 800 });
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px");
+  assert.equal(lastVisibleArea(chrome).bottom, 714);
+});
+
+test("a host's viewport bottom that is not a number, negative, or from elsewhere, changes nothing", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT });
+  // the host's word counts while a text field is typed in
+  focusChromeField(chrome);
+  chrome.sendHostMessage({ type: "review-surface-host:carryBell" });
+  const before = chrome.postedToFrame.length;
+  for (const bottom of [-5, Number.NaN, Infinity, "300", null, undefined]) {
+    chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom });
+  }
+  // "300" as a string is a number the host meant: only non-finite and non-positive are refused
+  const areas = chrome.postedToFrame.slice(before).filter((message) => message.type === "review-surface:visibleArea");
+  assert.deepEqual(
+    areas.map((area) => area.bottom),
+    [300 - 30 - 56],
+  );
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 800 });
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 200 }, undefined, "https://elsewhere.example");
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px", "another origin is not heard");
+  const stranger = chrome.createForeignWindow();
+  chrome.sendHostMessage(
+    { type: "review-surface-host:viewport", bottom: 200 },
+    stranger.source,
+    "https://host.example",
+  );
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px", "nor another window");
+});
+
+test("the host's first message pins its origin, whatever it is, and an opaque origin is never heard", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT });
+  focusChromeField(chrome);
+  // no carry message: a host that only says what shows
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 800 }, undefined, "null");
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 300 }, undefined, "");
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px", "an opaque origin is not heard");
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 420 });
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "380px");
+  // the framing window navigated elsewhere: same window, another origin
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 200 }, undefined, "https://elsewhere.example");
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "380px", "the pinned origin holds");
+});
+
+test("a frame scrolled out of sight is told nothing about what shows", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT });
+  focusChromeField(chrome);
+  chrome.sendHostMessage({ type: "review-surface-host:carryBell" });
+  const before = chrome.postedToFrame.length;
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", top: 500, bottom: 520 });
+  const areas = chrome.postedToFrame.slice(before).filter((message) => message.type === "review-surface:visibleArea");
+  assert.ok(
+    areas.every((area) => area.bottom > area.top),
+    "no visible area whose bottom is not below its top",
+  );
+});
+
+test("a host's viewport bottom of 0 takes its word back: the chrome's own viewport counts again", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT });
+  // the host's word counts while a text field is typed in
+  focusChromeField(chrome);
+  chrome.sendHostMessage({ type: "review-surface-host:carryBell" });
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 300 });
+  const lowered = chrome.postedToFrame.filter((m) => m.type === "review-surface:visibleArea").at(-1).bottom;
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 0 });
+  const back = chrome.postedToFrame.filter((m) => m.type === "review-surface:visibleArea").at(-1).bottom;
+  assert.ok(back > lowered, `${back} > ${lowered}`);
+});
+
+test("the chrome's own visual viewport still counts when it is the smaller", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT });
+  // the host's word counts while a text field is typed in
+  focusChromeField(chrome);
+  chrome.chromeWindow.visualViewport = { height: 350, offsetTop: 0 };
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 500 });
+  assert.equal(chrome.rootStyle["--vv-height"], "350px");
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "450px");
+});
+
+test("a host's viewport top lowers the top of what shows, and the page hears both ends in its own coordinates", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT });
+  // the host's word counts while a text field is typed in
+  focusChromeField(chrome);
+  assert.equal(lastVisibleArea(chrome).top, 0, "the frame's top shows before the host says otherwise");
+  chrome.sendHostMessage({ type: "review-surface-host:carryBell" });
+  // iOS panned the host's window to the focused field: its top 120 px are out of sight
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", top: 120, bottom: 420 });
+  assert.equal(chrome.rootStyle["--vv-top"], "120px");
+  assert.equal(chrome.rootStyle["--vv-height"], "300px");
+  assert.deepEqual(
+    { top: lastVisibleArea(chrome).top, bottom: lastVisibleArea(chrome).bottom },
+    { top: 120 - 56, bottom: 420 - 30 - 56 },
+  );
+  // a top above the frame's own top is the frame's top
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", top: 20, bottom: 420 });
+  assert.equal(lastVisibleArea(chrome).top, 0);
+  // a host that sends only bottom (as before top was added) puts the top back
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", top: 120, bottom: 420 });
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 420 });
+  assert.equal(lastVisibleArea(chrome).top, 0);
+  assert.equal(chrome.rootStyle["--vv-top"], "0px");
+});
+
+test("a host's viewport top that is not a number, negative, or not above its bottom, changes nothing", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT });
+  // the host's word counts while a text field is typed in
+  focusChromeField(chrome);
+  chrome.sendHostMessage({ type: "review-surface-host:carryBell" });
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", top: 100, bottom: 500 });
+  const before = chrome.postedToFrame.length;
+  for (const top of [-5, Number.NaN, Infinity, null, "", 500, 600]) {
+    chrome.sendHostMessage({ type: "review-surface-host:viewport", top, bottom: 500 });
+  }
+  assert.equal(
+    chrome.postedToFrame.slice(before).filter((message) => message.type === "review-surface:visibleArea").length,
+    0,
+  );
+  assert.equal(chrome.rootStyle["--vv-top"], "100px");
+  // a bottom of 0 takes the host's whole word back, top with it
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", top: 100, bottom: 0 });
+  assert.equal(chrome.rootStyle["--vv-top"], "0px");
+});
+
+test("the chrome's own visual viewport top still counts when it is the lower", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT });
+  // the host's word counts while a text field is typed in
+  focusChromeField(chrome);
+  chrome.chromeWindow.visualViewport = { height: 400, offsetTop: 150 };
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", top: 100, bottom: 700 });
+  assert.equal(chrome.rootStyle["--vv-top"], "150px");
+  assert.equal(chrome.rootStyle["--vv-height"], "400px");
+});
+
+test("a host's lowered viewport is not applied while no text field has focus", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT });
+  chrome.sendHostMessage({ type: "review-surface-host:carryBell" });
+  // a late report from a keyboard that has already closed
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", top: 120, bottom: 420 });
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px", "the footer stays at the bottom");
+  assert.equal(chrome.rootStyle["--vv-top"], "0px");
+  assert.equal(chrome.rootStyle["--vv-height"], "800px");
+  assert.deepEqual(
+    { top: lastVisibleArea(chrome).top, bottom: lastVisibleArea(chrome).bottom },
+    { top: 0, bottom: 714 },
+  );
+  // an open note box whose field is not focused is not typing either
+  pageBoxSays(chrome, true, false);
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px");
+});
+
+test("a host's lowered viewport is applied while the page's box or a chrome field has focus", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT });
+  chrome.sendHostMessage({ type: "review-surface-host:carryBell" });
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 420 });
+  pageBoxSays(chrome, true, true);
+  assert.equal(
+    chrome.rootStyle["--vv-bottom-inset"],
+    "380px",
+    "the host's last word counts as soon as the field has focus",
+  );
+  assert.equal(lastVisibleArea(chrome).bottom, 420 - 30 - 56);
+  pageBoxSays(chrome, false, false);
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px");
+  const field = focusChromeField(chrome, "threadsNewText");
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "380px", "a new thread's text box");
+  // focus moving from one chrome field to another keeps it
+  const other = chrome.element("chatInput");
+  other.tagName = "TEXTAREA";
+  blurChromeField(chrome, field, other);
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "380px");
+});
+
+test("a field losing focus drops the host's viewport at once, and later host reports do not lower it again", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT });
+  chrome.sendHostMessage({ type: "review-surface-host:carryBell" });
+  pageBoxSays(chrome, true, true);
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", top: 100, bottom: 420 });
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "380px");
+  // the box's field blurs (the keyboard closes); the host has not caught up yet
+  pageBoxSays(chrome, true, false);
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px", "the footer goes back to the bottom at once");
+  assert.equal(chrome.rootStyle["--vv-top"], "0px");
+  assert.equal(lastVisibleArea(chrome).bottom, 714);
+  // the host's late reports, still lowered, are not heard
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 500 });
+  chrome.runTimers();
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px");
+  // the same for a chrome field: This page's chat
+  const field = focusChromeField(chrome);
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "300px");
+  blurChromeField(chrome, field);
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px");
+  // a new page document has no box open
+  pageBoxSays(chrome, true, true);
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "300px");
+  chrome.element("artifact").dispatch("load");
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px");
+});
+
+test("a focused text field in a thread window counts as typing, as the chrome's own do", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT });
+  await flushPromises();
+  chrome.sendHostMessage({ type: "review-surface-host:carryBell" });
+  chrome.eventSource().listeners.get("thread-linked")({ data: "{}" });
+  const threads = chrome.threadsStream();
+  threads.listeners.get("threads")({
+    data: JSON.stringify({
+      threads: [
+        {
+          key: "t1",
+          title: "Study: why the lock",
+          url: "/session/t1",
+          status: "open",
+          state: "new",
+          presence: "waiting",
+          agent_replies: 0,
+          last_agent_reply: null,
+          updated_at: "2026-10-23T06:00:00.000Z",
+        },
+      ],
+    }),
+  });
+  chrome.element("chatPopExpand").onclick();
+  const [threadFrame] = chrome.element("threadFrames").children;
+  assert.equal(threadFrame.src, "/session/t1?embed=thread");
+  // the thread window's own document, same-origin, once it has loaded
+  const threadDocument = () => {
+    const listeners = new Map();
+    return {
+      addEventListener(type, handler) {
+        listeners.set(type, handler);
+      },
+      fire(type, event) {
+        listeners.get(type)?.(event);
+      },
+    };
+  };
+  const first = threadDocument();
+  threadFrame.contentDocument = first;
+  threadFrame.dispatch("load");
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 420 });
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px", "nothing typed in yet");
+  const compose = { tagName: "TEXTAREA" };
+  first.fire("focusin", { target: compose });
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "380px", "the thread's compose box rides above the keyboard");
+  first.fire("focusin", { target: { tagName: "BUTTON" } });
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px", "focus on a button there is not typing");
+  first.fire("focusin", { target: compose });
+  first.fire("focusout", { target: compose, relatedTarget: null });
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px", "dropped at once on blur");
+  // a reloaded thread window is a new document: nothing in it has focus yet, and it is watched again
+  first.fire("focusin", { target: compose });
+  const second = threadDocument();
+  threadFrame.contentDocument = second;
+  threadFrame.dispatch("load");
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px");
+  second.fire("focusin", { target: compose });
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "380px");
+});
+
+test("a box opening or its field taking focus re-measures what shows while a phone keyboard animates in", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT });
+  chrome.sendHostMessage({ type: "review-surface-host:carryBell" });
+  const composing = () =>
+    chrome.sendFrameMessage({
+      type: "review-surface:composing",
+      open: true,
+      artifact_load_token: chrome.artifactLoadToken(),
+    });
+  composing();
+  // the keyboard is still on its way when the host's last viewport event fired: the chrome's own
+  // viewport shrinks later, with no event this page hears
+  const bottoms = [];
+  for (const [ms, height] of [
+    [150, 600],
+    [400, 450],
+    [800, 420],
+  ]) {
+    chrome.chromeWindow.visualViewport = { height, offsetTop: 0 };
+    chrome.runTimers(ms);
+    bottoms.push(lastVisibleArea(chrome).bottom);
+  }
+  assert.deepEqual(bottoms, [600 - 30 - 56, 450 - 30 - 56, 420 - 30 - 56]);
+  // a second focus starts the measuring over rather than adding to it
+  composing();
+  composing();
+  const before = chrome.postedToFrame.length;
+  chrome.runTimers(150);
+  assert.equal(
+    chrome.postedToFrame.slice(before).filter((message) => message.type === "review-surface:visibleArea").length,
+    1,
+  );
+});
+
+test("a phone's note box frees the footer's row, and the page is told what then shows", async () => {
+  const layout = { innerHeight: 800, frameRect: { top: 56, bottom: 770, left: 0, right: 390 } };
+  const chrome = await createChromeHarness({ layout });
+  // the box opens: the footer steps aside and its row goes, so the frame reaches the bottom
+  layout.frameRect.bottom = 800;
+  chrome.sendFrameMessage({
+    type: "review-surface:composing",
+    open: true,
+    artifact_load_token: chrome.artifactLoadToken(),
+  });
+  assert.equal(chrome.element("body").classList.contains("composing"), true);
+  assert.equal(lastVisibleArea(chrome).bottom, 744, "the page's whole height shows");
+});
+
+test("an iPhone's chrome stops focus zoom with maximum-scale=1; an Android one keeps pinch zoom", async () => {
+  const iphone = await createChromeHarness({
+    browser: {
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15",
+      platform: "iPhone",
+    },
+  });
+  assert.equal(
+    iphone.viewportMeta.getAttribute("content"),
+    "width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1",
+  );
+  const ipad = await createChromeHarness({
+    browser: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 5 },
+  });
+  assert.match(ipad.viewportMeta.getAttribute("content"), /maximum-scale=1$/, "an iPad that says it is a Mac");
+  const android = await createChromeHarness({
+    browser: {
+      userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131 Mobile",
+      platform: "Linux armv8l",
+    },
+  });
+  assert.equal(android.viewportMeta.getAttribute("content"), "width=device-width, initial-scale=1, viewport-fit=cover");
+  const mac = await createChromeHarness({
+    browser: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 0 },
+  });
+  assert.doesNotMatch(mac.viewportMeta.getAttribute("content"), /maximum-scale/);
 });
