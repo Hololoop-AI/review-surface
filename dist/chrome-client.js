@@ -3752,7 +3752,7 @@ loadFrame();
 // framing window's answer shows it; the host owns what it shows and opens its own panel under it.
 const hostWindow = window.parent && window.parent !== window ? window.parent : null;
 let hostBellOpen = false;
-// The origin of the framing window's first answer to barHello. Once known, only that origin is
+// The origin of the framing window's first `review-surface-host:` message. Once known, only that origin is
 // heard, and what the page tells the host about a report goes to that origin alone.
 let hostOrigin = "";
 
@@ -3813,7 +3813,7 @@ hostBell.onclick = () => {
 // never to the agent's queue. The host's answer comes back to the box.
 const REPORT_ANSWER_MS = 15000;
 const REPORT_NO_ANSWER = "No answer came back; it may not have been sent. Your words are kept.";
-/** @type {{ id: string, text: string, choice: string } | null} */
+/** @type {{ id: string, text: string, choice: string, selector: string } | null} */
 let lastUnanswered = null;
 // What the strip under the bar says in report mode when the host gives no `hint` of its own.
 const REPORT_HINT =

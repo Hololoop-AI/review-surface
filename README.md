@@ -72,8 +72,9 @@ The page hears only the window that frames it and stores none of it; the panel
 and what it lists stay the host's. A page opened on its own, a thread window
 and a host that never answers show no bell.
 
-The page learns the host's origin from the host's first answer (`carryBell` or
-`carryReport`); from then on it hears only that origin.
+The page learns the host's origin from the first `review-surface-host:`
+message the host sends; from then on it hears only that origin, and an opaque
+`null` origin is never heard.
 
 A host can also offer a report mode, for a "report a bug" or anything like it.
 The page keeps none of the wording; all of it comes from the host:
