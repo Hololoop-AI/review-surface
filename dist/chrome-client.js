@@ -102,6 +102,23 @@ function isModeToggleHotkeyEvent(event) {
   return Boolean(event.metaKey || event.ctrlKey) && String(event.key || "").toLowerCase() === MODE_TOGGLE_HOTKEY_KEY;
 }
 
+// iOS zooms in on a focused text field whose font is under 16 px and does not zoom back out;
+// `maximum-scale=1` stops that, and iOS still lets the reader pinch-zoom. Elsewhere (Android) it
+// would block pinch zoom, so only iOS gets it.
+function keepIosFromZoomingOnFocus() {
+  const nav = typeof navigator === "object" && navigator ? navigator : null;
+  if (!nav) return;
+  const ios =
+    /iPhone|iPad|iPod/.test(String(nav.userAgent || "")) ||
+    (nav.platform === "MacIntel" && Number(nav.maxTouchPoints) > 1);
+  if (!ios || typeof document.querySelector !== "function") return;
+  const meta = document.querySelector('meta[name="viewport"]');
+  const content = String(meta?.getAttribute?.("content") || "");
+  if (!meta || /maximum-scale\s*=/.test(content)) return;
+  meta.setAttribute("content", content ? content + ", maximum-scale=1" : "width=device-width, maximum-scale=1");
+}
+keepIosFromZoomingOnFocus();
+
 const frame = /** @type {HTMLIFrameElement} */ (document.getElementById("artifact"));
 const panelScroll = /** @type {HTMLDivElement} */ (document.getElementById("panelScroll"));
 const annotationPills = /** @type {HTMLDivElement} */ (document.getElementById("annotationPills"));
@@ -135,6 +152,9 @@ const sendAndEndButton = /** @type {HTMLButtonElement} */ (document.getElementBy
 const annotationSwitch = /** @type {HTMLButtonElement} */ (document.getElementById("annotation"));
 const hostBell = /** @type {HTMLButtonElement} */ (document.getElementById("hostBell"));
 const hostBellCount = /** @type {HTMLSpanElement} */ (document.getElementById("hostBellCount"));
+const hostReportButton = /** @type {HTMLButtonElement} */ (document.getElementById("hostReport"));
+const reportBanner = /** @type {HTMLDivElement} */ (document.getElementById("reportBanner"));
+const reportBannerText = /** @type {HTMLSpanElement} */ (document.getElementById("reportBannerText"));
 const moreWrap = /** @type {HTMLDivElement} */ (document.getElementById("moreWrap"));
 const moreButton = /** @type {HTMLButtonElement} */ (document.getElementById("moreButton"));
 const moreMenu = /** @type {HTMLDivElement} */ (document.getElementById("moreMenu"));
@@ -484,6 +504,17 @@ let finishNoteEditor = null;
 function noteEditorOpen() {
   return Boolean(noteEditor && !noteEditor.hidden);
 }
+// A touch screen (a phone, a tablet): Enter in a text box there is a new line, and the box's
+// buttons queue and send. Desktops keep Enter to queue or send.
+function isTouchScreen() {
+  return typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)")?.matches === true;
+}
+
+/** Whether a keydown in a note or chat box submits it: Enter, but never on a touch screen. */
+function enterSubmits(event) {
+  return event.key === "Enter" && !event.shiftKey && !event.isComposing && !isTouchScreen();
+}
+
 /** @param {boolean} save */
 function closeNoteEditor(save) {
   if (finishNoteEditor) finishNoteEditor(save);
@@ -511,6 +542,8 @@ function openNoteEditor(prompt, left, top) {
   const hint = document.createElement("div");
   hint.className = "note-editor-hint";
   hint.textContent = "Enter to save · Shift+Enter for a new line · Esc to cancel";
+  // a touch screen's Enter is a new line; the box saves when a tap lands outside it
+  hint.hidden = isTouchScreen();
   noteEditor.replaceChildren(box, hint);
   const area = frame.getBoundingClientRect?.() || {
     left: 0,
@@ -521,10 +554,11 @@ function openNoteEditor(prompt, left, top) {
   // The page only hints where: the editor is always kept inside the visible part of the page
   // frame, never offscreen and never over the bar above it.
   const viewW = window.innerWidth || area.width || 320;
-  const viewH = window.innerHeight || area.height || 480;
+  const visible = visibleChromeArea();
+  const viewH = visible.bottom || area.height || 480;
   const width = Math.min(300, viewW - 24);
   const height = 120;
-  const minTop = Math.max(12, area.top);
+  const minTop = Math.max(12, area.top, visible.top + 12);
   const maxTop = Math.max(minTop, Math.min(area.top + area.height, viewH) - height - 12);
   const minLeft = Math.max(12, area.left);
   const maxLeft = Math.max(minLeft, Math.min(area.left + area.width, viewW) - width - 12);
@@ -548,7 +582,7 @@ function openNoteEditor(prompt, left, top) {
     syncFooterPanel();
   };
   box.addEventListener("keydown", (key) => {
-    if (key.key === "Enter" && !key.shiftKey && !key.isComposing) {
+    if (enterSubmits(key)) {
       key.preventDefault();
       closeNoteEditor(true);
     } else if (key.key === "Escape") {
@@ -1067,24 +1101,101 @@ function noteAgentReply(text) {
 // the sheet reads its height and offset from here; chrome.css consumes these only under the phone
 // breakpoint. Android reports the same numbers through the layout viewport thanks to the
 // `interactive-widget=resizes-content` viewport meta, which makes this a no-op there.
+// The highest and lowest visible y a framing host reported (README, "Framing hosts": viewport), in
+// this page's CSS px, or 0 for none. Inside a host's iframe on iOS the keyboard shrinks only the top
+// window's visual viewport, and focusing a text field pans that window, so this page can see
+// neither the keyboard open nor its own top scroll away without the host's word.
+let hostViewportTop = 0;
+let hostViewportBottom = 0;
+
+// Whether a text field is being typed in: the page's note or report box (the SDK says so with
+// `composing`), one of this chrome's own (This page chat, a new thread, a queued note's editor), or
+// one in a thread window (same-origin frames, watched from here). The host's viewport is a phone
+// keyboard's measure and counts only then: the host reports late after a keyboard closes, and its
+// last, lowered bottom would hold the footer up mid-screen.
+let frameFieldFocused = false;
+// The documents (this chrome's, each thread window's) whose focused element is a text field.
+const fieldFocusedIn = new Set();
+
+function isTextEntry(node) {
+  const el = /** @type {any} */ (node);
+  if (!el || el.disabled || el.readOnly) return false;
+  if (el.isContentEditable === true) return true;
+  const tag = String(el.tagName || "").toUpperCase();
+  if (tag === "TEXTAREA") return true;
+  if (tag !== "INPUT") return false;
+  return ["", "text", "search", "email", "url", "tel", "password", "number"].includes(
+    String(el.type || "").toLowerCase(),
+  );
+}
+
+// A field gained or lost focus: a field taking focus brings the keyboard, so what shows is
+// re-measured while it animates in; the last one losing it drops the host's word at once.
+function setFieldFocused(source, focused) {
+  if (focused === fieldFocusedIn.has(source)) return;
+  if (focused) fieldFocusedIn.add(source);
+  else fieldFocusedIn.delete(source);
+  syncVisualViewport();
+  if (focused) resyncVisibleAreaSoon();
+}
+
+/** Counts a focused text field in `doc` (this chrome's document, or a thread window's) as typing. */
+function watchFieldFocus(doc, source) {
+  doc.addEventListener("focusin", (event) => setFieldFocused(source, isTextEntry(event.target)));
+  // focus leaving for another document says nothing of where it went: not a field here
+  doc.addEventListener("focusout", (event) => setFieldFocused(source, isTextEntry(event.relatedTarget)));
+}
+
+watchFieldFocus(document, document);
+
+// What of this page shows: its visual viewport, narrowed at both ends by the host's while a text
+// field is typed in.
+function visibleChromeArea() {
+  const viewport = window.visualViewport;
+  const ownTop = viewport ? Math.max(0, viewport.offsetTop || 0) : 0;
+  let bottom = viewport && viewport.height > 0 ? ownTop + viewport.height : Number(window.innerHeight) || 0;
+  const typing = frameFieldFocused || fieldFocusedIn.size > 0;
+  const hostBottom = typing ? hostViewportBottom : 0;
+  const hostTop = typing ? hostViewportTop : 0;
+  if (hostBottom > 0) bottom = bottom > 0 ? Math.min(bottom, hostBottom) : hostBottom;
+  let top = Math.max(ownTop, hostTop);
+  // a host top at or under the bottom that is left would leave nothing: the own top stands
+  if (!(top < bottom)) top = ownTop;
+  return { top, bottom };
+}
+
+// A phone keyboard animates in after its text field is focused, and iOS fires the viewport events
+// before it has finished (or late), so a box that opens or gains focus re-measures a few times.
+const COMPOSING_RESYNC_MS = [150, 400, 800];
+let composingResyncTimers = [];
+
+function resyncVisibleAreaSoon() {
+  for (const timer of composingResyncTimers) clearTimeout(timer);
+  composingResyncTimers = COMPOSING_RESYNC_MS.map((ms) => setTimeout(syncVisualViewport, ms));
+}
+
 function syncVisualViewport() {
   const root = document.documentElement;
   if (!root || !root.style || typeof root.style.setProperty !== "function") return;
-  const viewport = window.visualViewport;
-  const height = viewport ? viewport.height : window.innerHeight;
-  const top = viewport ? viewport.offsetTop : 0;
+  const { top, bottom } = visibleChromeArea();
+  const height = bottom - top;
   if (!(height > 0)) return;
   root.style.setProperty("--vv-height", Math.round(height) + "px");
-  root.style.setProperty("--vv-top", Math.round(Math.max(0, top || 0)) + "px");
+  root.style.setProperty("--vv-top", Math.round(top) + "px");
+  // What the bottom edge hides (a keyboard): the footer, its menus and the chat window ride above it.
+  const layoutBottom = Number(window.innerHeight) || 0;
+  root.style.setProperty("--vv-bottom-inset", Math.round(Math.max(0, layoutBottom - bottom)) + "px");
   // The annotation card lives inside the artifact frame, which an iOS keyboard covers without
   // resizing, so the frame cannot see where the keyboard starts. Tell it, in its own coordinates.
-  // On a phone the conversation dock rides on top of the keyboard, over the frame, so its
-  // footprint (the layout row reserved under the frame) is not visible either.
+  // The footer rides on top of the keyboard, over the frame, so its footprint (the layout row
+  // reserved under the frame) is not visible either.
   if (frame && typeof frame.getBoundingClientRect === "function") {
     const frameRect = frame.getBoundingClientRect();
-    let visibleBottom = (top || 0) + height;
-    if (isMobileSheet()) visibleBottom -= Math.max(0, window.innerHeight - frameRect.bottom);
-    postToFrame({ type: "review-surface:visibleArea", bottom: Math.round(visibleBottom - frameRect.top) });
+    const reserved = layoutBottom > 0 ? Math.max(0, layoutBottom - frameRect.bottom) : 0;
+    const areaTop = Math.round(Math.max(0, top - frameRect.top));
+    const areaBottom = Math.round(bottom - reserved - frameRect.top);
+    // a frame scrolled mostly out of sight leaves no strip of it showing: say nothing
+    if (areaBottom > areaTop) postToFrame({ type: "review-surface:visibleArea", top: areaTop, bottom: areaBottom });
   }
 }
 
@@ -1221,7 +1332,7 @@ function editQueuedPrompt(index, row, text, event) {
   };
   rowEditors.set(row, (save) => finish(save));
   box.addEventListener("keydown", (key) => {
-    if (key.key === "Enter" && !key.shiftKey && !key.isComposing) {
+    if (enterSubmits(key)) {
       key.preventDefault();
       finish(true);
     } else if (key.key === "Escape") {
@@ -2400,7 +2511,9 @@ function markSessionEnded() {
   closeWarningsDrawer();
   renderWarnings();
   closeWhiteboard();
+  setReportMode(false);
   annotationSwitch.disabled = true;
+  hostReportButton.disabled = true;
   moreButton.disabled = true;
   chatInput.disabled = true;
   updateSendState();
@@ -3420,7 +3533,14 @@ window.addEventListener("message", (event) => {
     lastScroll = { x: Number(msg.x) || 0, y: Number(msg.y) || 0 };
   }
   // the page has a note box open: on a phone the threads step aside while it is
-  if (msg.type === "review-surface:composing") document.body.classList.toggle("composing", msg.open === true);
+  if (msg.type === "review-surface:composing") {
+    document.body.classList.toggle("composing", msg.open === true);
+    // its text field has focus (a keyboard is up or coming), or no longer
+    frameFieldFocused = msg.open === true && msg.typing === true;
+    // on a phone the footer's row is freed while a box is open: the page frame grew
+    syncVisualViewport();
+    if (msg.open === true) resyncVisibleAreaSoon();
+  }
   if (msg.type === "review-surface:reviewState") {
     setReviewState(msg.state && typeof msg.state === "object" ? msg.state : null);
   }
@@ -3441,10 +3561,17 @@ window.addEventListener("message", (event) => {
   if (msg.type === "review-surface:sendPrompt") sendPromptNow(msg.prompt);
   if (msg.type === "review-surface:endSession" && usable(endButton)) endSession();
   if (msg.type === "review-surface:toggleAnnotationMode") toggleAnnotationMode();
+  // Escape in the page with no box open
+  if (msg.type === "review-surface:reportModeOff") setReportMode(false);
   // Only on a real click: the reviewer's click inside the frame activates this window too, and
   // without that an artifact script could navigate the reviewer away on its own.
   if (msg.type === "review-surface:openPage" && navigator.userActivation?.isActive !== false) {
     openReviewPage(msg.href);
+  }
+  // A report is sent and its link followed only on a real click in the box, never by a script.
+  if (msg.type === "review-surface:report" && navigator.userActivation?.isActive !== false) sendHostReport(msg);
+  if (msg.type === "review-surface:reportOpenLink" && navigator.userActivation?.isActive !== false) {
+    openHostReportLink();
   }
 });
 
@@ -3625,6 +3752,9 @@ loadFrame();
 // framing window's answer shows it; the host owns what it shows and opens its own panel under it.
 const hostWindow = window.parent && window.parent !== window ? window.parent : null;
 let hostBellOpen = false;
+// The origin of the framing window's first `review-surface-host:` message. Once known, only that origin is
+// heard, and what the page tells the host about a report goes to that origin alone.
+let hostOrigin = "";
 
 function postToHost(message) {
   hostWindow?.postMessage(message, "*");
@@ -3647,6 +3777,23 @@ function handleHostMessage(message) {
     hostBell.hidden = false;
   } else if (message.type === "review-surface-host:bellState" && !hostBell.hidden) {
     renderHostBell(message);
+  } else if (message.type === "review-surface-host:carryReport") {
+    carryHostReport(message);
+  } else if (message.type === "review-surface-host:reportDone") {
+    finishHostReport(message);
+  } else if (message.type === "review-surface-host:viewport") {
+    const asNumber = (value) => (value === null || value === "" ? Number.NaN : Number(value));
+    const bottom = asNumber(message.bottom);
+    if (!Number.isFinite(bottom) || bottom < 0) return;
+    // top is optional (hosts that predate it send only bottom): absent is 0, the window's top
+    const top = message.top === undefined ? 0 : asNumber(message.top);
+    if (!Number.isFinite(top) || top < 0) return;
+    if (bottom > 0 && top >= bottom) return;
+    // a bottom of 0 is the host taking its word back: the chrome's own viewport alone counts again.
+    // Kept while nothing is typed in, but not applied until a field has focus (visibleChromeArea).
+    hostViewportBottom = bottom;
+    hostViewportTop = bottom > 0 ? top : 0;
+    syncVisualViewport();
   }
 }
 
@@ -3660,9 +3807,226 @@ hostBell.onclick = () => {
   });
 };
 
+// A host's report mode (README, "Framing hosts"): the host names the button, its colour, the
+// question and its choices; the page draws the toggle before the pen and, while it is pressed,
+// a click in the page opens a report box instead of a note box. A report goes to the host alone,
+// never to the agent's queue. The host's answer comes back to the box.
+const REPORT_ANSWER_MS = 15000;
+const REPORT_NO_ANSWER = "No answer came back; it may not have been sent. Your words are kept.";
+/** @type {{ id: string, text: string, choice: string, selector: string } | null} */
+let lastUnanswered = null;
+// What the strip under the bar says in report mode when the host gives no `hint` of its own.
+const REPORT_HINT =
+  "Report mode: select an element on the page to describe the problem. Press Esc or the bug button to exit.";
+/** @type {{ label: string, color: string, question: string, choices: { id: string, label: string, says: string }[], send: string, picture: boolean, hint: string } | null} */
+let hostReport = null;
+let reportMode = false;
+let annotationBeforeReport = true;
+/** @type {{ id: string, timer: any } | null} */
+let reportPending = null;
+// The link of the host's last answer: the page's box asks for it by click, never names it.
+let reportLink = "";
+
+function boundedText(value, max) {
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
+}
+
+function hostReportFrom(message) {
+  const label = boundedText(message.label, 60);
+  const question = boundedText(message.question, 80);
+  const send = boundedText(message.send, 32);
+  const color =
+    typeof message.color === "string" && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(message.color) ? message.color : "";
+  const list = Array.isArray(message.choices) ? message.choices : [];
+  // the question is optional (a host may let the choices speak for themselves), but text when given
+  if (message.question !== undefined && typeof message.question !== "string") return null;
+  if (!label || !send || !color || list.length < 2 || list.length > 4) return null;
+  const choices = [];
+  for (const choice of list) {
+    const id = choice && typeof choice.id === "string" ? choice.id : "";
+    const choiceLabel = boundedText(choice?.label, 24);
+    if (!id || id.length > 32 || !choiceLabel || choices.some((known) => known.id === id)) return null;
+    choices.push({ id, label: choiceLabel, says: boundedText(choice.says, 120) });
+  }
+  const hint = boundedText(message.hint, 140) || REPORT_HINT;
+  return { label, color, question, choices, send, picture: message.picture === true, hint };
+}
+
+function carryHostReport(message) {
+  // a thread window belongs to the page around it, and a report needs an origin to answer to
+  if (embeddedThread || !/^https?:\/\//.test(hostOrigin)) return;
+  const config = hostReportFrom(message);
+  if (!config) return;
+  hostReport = config;
+  hostReportButton.hidden = false;
+  hostReportButton.setAttribute("aria-label", config.label);
+  if (typeof hostReportButton.style?.setProperty === "function") {
+    hostReportButton.style.setProperty("--report-color", config.color);
+  }
+  if (typeof reportBanner.style?.setProperty === "function")
+    reportBanner.style.setProperty("--report-color", config.color);
+  if (reportMode) postToFrame(reportModeMessage());
+  renderModeButtons();
+}
+
+function reportModeMessage() {
+  if (!reportMode || !hostReport) return { type: "review-surface:setReportMode", enabled: false };
+  // the strip's hint is the chrome's; the page is told only what its box shows
+  const { label, color, question, choices, send, picture } = hostReport;
+  return { type: "review-surface:setReportMode", enabled: true, label, color, question, choices, send, picture };
+}
+
+function renderModeButtons() {
+  annotationSwitch.setAttribute("aria-pressed", String(annotation && !reportMode));
+  hostReportButton.setAttribute("aria-pressed", String(reportMode));
+  // the strip under the bar says how report mode works for as long as it is on
+  const bannerWas = reportBanner.hidden;
+  reportBanner.hidden = !(reportMode && hostReport);
+  reportBannerText.textContent = reportMode && hostReport ? hostReport.hint : "";
+  // the banner moves the page down: what shows of it changed
+  if (bannerWas !== reportBanner.hidden) syncVisualViewport();
+}
+
+// Report mode turns annotating on (a click must reach an element) and, when it ends, puts back
+// what was there before, unless the pen ended it, which asks for annotating.
+function setReportMode(on, annotationAfter = annotationBeforeReport) {
+  if (on === reportMode || (on && (!hostReport || ended))) return;
+  reportMode = on;
+  reportLink = "";
+  if (on) {
+    annotationBeforeReport = annotation;
+    annotation = true;
+  } else {
+    annotation = annotationAfter;
+    clearTimeout(reportPending?.timer);
+    reportPending = null;
+    lastUnanswered = null;
+  }
+  postToFrame(reportModeMessage());
+  postToFrame({ type: "review-surface:setAnnotationMode", enabled: annotation && !ended });
+  renderModeButtons();
+}
+
+hostReportButton.onclick = () => {
+  closeFooterPanels();
+  setReportMode(!reportMode);
+};
+
+function newReportId() {
+  const cryptoApi = typeof crypto !== "undefined" ? crypto : null;
+  if (cryptoApi?.randomUUID) return cryptoApi.randomUUID();
+  return "r" + Date.now().toString(36) + Math.random().toString(36).slice(2);
+}
+
+// The page's box sent a report: checked against what the host offered, and passed to the host.
+function sendHostReport(msg) {
+  reportLink = "";
+  const refuse = (notice) =>
+    postToFrame({ type: "review-surface:reportDone", ok: false, notice, href: "", linkLabel: "" });
+  if (!hostReport || !reportMode || ended || !hostOrigin) {
+    refuse("This page can't send reports right now.");
+    return;
+  }
+  const choice = hostReport.choices.find((known) => known.id === msg.choice);
+  const text = typeof msg.text === "string" ? msg.text.trim().slice(0, 4000) : "";
+  if (!choice || !text) {
+    refuse("Say what is wrong and choose what happens to it.");
+    return;
+  }
+  const element = msg.element && typeof msg.element === "object" ? msg.element : {};
+  const field = (value, max) => (typeof value === "string" ? value.slice(0, max) : "");
+  const selector = field(element.selector, 1000);
+  clearTimeout(reportPending?.timer);
+  // the same words about the same element, resent after no answer came, keep their id, so a host
+  // that did get the first one can tell it is the same report
+  const id =
+    lastUnanswered &&
+    lastUnanswered.text === text &&
+    lastUnanswered.choice === choice.id &&
+    lastUnanswered.selector === selector
+      ? lastUnanswered.id
+      : newReportId();
+  lastUnanswered = null;
+  reportPending = {
+    id,
+    timer: setTimeout(() => {
+      if (reportPending?.id !== id) return;
+      reportPending = null;
+      lastUnanswered = { id, text, choice: choice.id, selector };
+      postToFrame({ type: "review-surface:reportDone", ok: false, notice: REPORT_NO_ANSWER, href: "", linkLabel: "" });
+    }, REPORT_ANSWER_MS),
+  };
+  hostWindow?.postMessage(
+    {
+      type: "review-surface:report",
+      id,
+      choice: choice.id,
+      text,
+      picture: hostReport.picture && msg.picture === true,
+      element: {
+        selector,
+        tag: field(element.tag, 40),
+        text: field(element.text, 200),
+        heading: field(element.heading, 120),
+      },
+      page: { key, file: filePath, title: String(document.title || "") },
+    },
+    hostOrigin,
+  );
+}
+
+// A link in the host's answer: http(s), or a path on the host itself.
+function hostLink(href) {
+  if (typeof href !== "string" || !href.trim()) return "";
+  try {
+    const url = new URL(href, hostOrigin);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+function finishHostReport(message) {
+  if (!reportPending || message.id !== reportPending.id) return;
+  clearTimeout(reportPending.timer);
+  reportPending = null;
+  const ok = message.ok === true;
+  reportLink = ok ? hostLink(message.href) : "";
+  postToFrame({
+    type: "review-surface:reportDone",
+    ok,
+    notice: boundedText(message.notice, 300) || (ok ? "Sent." : "That did not send."),
+    href: reportLink,
+    linkLabel: reportLink ? boundedText(message.linkLabel, 60) || "Open" : "",
+  });
+}
+
+// The answer's link opens in the top window. The artifact frame may not navigate the top
+// window itself, so its click lands here, and only the link the host gave is followed.
+function openHostReportLink() {
+  if (!reportLink) return;
+  // single use: a later click (from the page, not the reader) cannot reopen it
+  const link = reportLink;
+  reportLink = "";
+  try {
+    window.top.location.href = link;
+  } catch {
+    // a host that keeps its top window to itself: the notice still says where it went
+  }
+}
+
 if (hostWindow) {
   window.addEventListener("message", (event) => {
-    if (event.source === hostWindow) handleHostMessage(event.data || {});
+    if (event.source !== hostWindow) return;
+    const message = event.data || {};
+    const origin = typeof event.origin === "string" ? event.origin : "";
+    if (hostOrigin && origin !== hostOrigin) return;
+    if (!/^review-surface-host:/.test(String(message.type || ""))) return;
+    // the first host message pins the host's origin: a later document in the framing window
+    // (navigated elsewhere) is not heard. An opaque origin is never pinned and never trusted.
+    if (!origin || origin === "null") return;
+    if (!hostOrigin) hostOrigin = origin;
+    handleHostMessage(message);
   });
   // focus is in this page after the bell's click, so Escape lands here: pass it on
   document.addEventListener("keydown", (event) => {
@@ -3673,8 +4037,10 @@ if (hostWindow) {
 
 function toggleAnnotationMode() {
   if (ended) return;
+  // the pen in report mode means "write notes": report mode ends, with annotating on
+  if (reportMode) return setReportMode(false, true);
   annotation = !annotation;
-  annotationSwitch.setAttribute("aria-pressed", String(annotation));
+  renderModeButtons();
   postToFrame({ type: "review-surface:setAnnotationMode", enabled: annotation });
 }
 
@@ -3789,7 +4155,7 @@ document.addEventListener("drop", (event) => {
   if (Array.from(event.dataTransfer?.types || []).includes("Files")) event.preventDefault();
 });
 chatInput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+  if (enterSubmits(event)) {
     event.preventDefault();
     sendQueued(false);
   }
@@ -3854,6 +4220,8 @@ document.addEventListener("keydown", (event) => {
       setSheetOpen(false);
     } else {
       closeMenus();
+      // with nothing else to close, Escape leaves report mode (the host's own panel comes first)
+      if (reportMode && !hostBellOpen) setReportMode(false);
     }
   }
 });
@@ -3871,7 +4239,12 @@ document.addEventListener(
 frame.addEventListener("load", () => {
   // a new document has no note box open yet; it says so again if a replayed draft opens one
   document.body.classList.remove("composing");
+  if (frameFieldFocused) {
+    frameFieldFocused = false;
+    syncVisualViewport();
+  }
   if (artifactSpokeToken !== artifactLoadToken) armArtifactAvailabilityProbe(artifactLoadToken);
+  if (reportMode) postToFrame(reportModeMessage());
   postToFrame({ type: "review-surface:setAnnotationMode", enabled: annotation && !ended });
   // Replay the pre-reload scroll position so hot reloads don't jump the artifact to the top.
   postToFrame({ type: "review-surface:restoreScroll", x: lastScroll.x, y: lastScroll.y });
@@ -4351,6 +4724,17 @@ function openThread(threadKey) {
     threadFrame.className = "thread-frame";
     threadFrame.title = thread.title;
     threadFrame.src = thread.url + "?embed=thread";
+    // The thread's chrome is same-origin: its compose box typing counts as typing here, where the
+    // host's viewport is heard. Each load is a new document, so it is watched afresh.
+    const watched = threadFrame;
+    watched.addEventListener("load", () => {
+      setFieldFocused(watched, false);
+      try {
+        if (watched.contentDocument) watchFieldFocus(watched.contentDocument, watched);
+      } catch {
+        // a frame that is not same-origin after all: its fields simply do not count
+      }
+    });
     threadFrameByKey.set(threadKey, threadFrame);
     threadFrames.appendChild(threadFrame);
   }
@@ -4597,7 +4981,9 @@ function openChat(threadKey, anchor = null) {
   chatPopAttachBar.hidden = Boolean(thread.feed);
   chatPop.classList.toggle("page-chat", Boolean(thread.pageChat));
   chatPopInput.placeholder = thread.pageChat
-    ? "Message this page's agent. Enter chats; Send page sends the review."
+    ? isTouchScreen()
+      ? "Message this page's agent. Send chats; Send page sends the review."
+      : "Message this page's agent. Enter chats; Send page sends the review."
     : "Reply…";
   if (thread.feed) feedKeep.set(thread.key, thread);
   chatPop.hidden = false;
@@ -4891,7 +5277,7 @@ chatPopForm.onsubmit = (event) => {
   void sendChat();
 };
 chatPopInput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+  if (enterSubmits(event)) {
     event.preventDefault();
     void sendChat();
   }

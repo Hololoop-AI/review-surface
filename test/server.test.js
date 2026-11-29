@@ -744,12 +744,6 @@ test("turning annotation mode off clears selection and floating card", () => {
   assert.match(js, /if \(!annotationMode\) closeCard\(\)/);
 });
 
-test("annotation card title renders selected tag as an html element name", () => {
-  const js = createSdkJs("abc");
-
-  assert.match(js, /"Annotate &lt;" \+ c\.tag \+ "&gt;"/);
-});
-
 test("annotation card shadow styles use Review Surface design-system variables", () => {
   const js = createSdkJs("abc");
 
@@ -769,6 +763,20 @@ test("chrome top bar uses an Annotate icon toggle with a tooltip", () => {
   assert.match(html, /id="annotation"[^>]*aria-label="Annotate"[^>]*title="[^"]+"/);
   assert.doesNotMatch(html, /Annotation: On/);
   assert.doesNotMatch(html, /Inspect/);
+});
+
+test("chrome bar keeps a hidden report toggle, named by no tooltip, just before the host bell", () => {
+  const html = createChromeHtml({ key: "abc", file: "/tmp/artifact.html" });
+
+  const toggle = html.match(/<button class="annotate-toggle report-toggle" id="hostReport"[^>]*>/);
+  assert.ok(toggle, "the toggle is in the bar");
+  assert.match(toggle[0], / hidden /);
+  assert.match(toggle[0], /aria-pressed="false"/);
+  assert.doesNotMatch(toggle[0], /title=/);
+  assert.match(
+    html,
+    /id="hostReport"[^>]*><svg width="18" height="18"[^>]*>.*?<\/svg><\/button><button class="more-button host-bell" id="hostBell"/,
+  );
 });
 
 test("chrome declares the Review Surface design-system tokens", async () => {
@@ -827,6 +835,13 @@ test("chrome page ships the phone conversation dock and the viewport contract it
     /<button class="panel-toggle" id="panelToggle" type="button" aria-expanded="false" aria-controls="panel" aria-label="Show conversation">/,
   );
   assert.match(html, /<span class="panel-summary" id="panelSummary" role="status" aria-live="polite"><\/span>/);
+});
+
+test("chrome page names a dark theme-color, so a phone's browser tints its own bars dark", () => {
+  const html = createChromeHtml({ key: "abc", file: "/tmp/artifact.html" });
+
+  // Safari on iOS tints its address bar (shown above the keyboard) from theme-color.
+  assert.match(html, /<meta name="theme-color" content="#0f1115">/);
 });
 
 test("chrome top bar follows the design mock wordmark and overflow menu treatment", async () => {

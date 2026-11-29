@@ -111,11 +111,19 @@
 * {
   box-sizing: border-box;
 }
+/* Both are dark, not only the page inside them: a phone's browser tints its own bars (and what
+   shows past the page's edge while the keyboard is up) from them. */
 html,
 body {
   margin: 0;
   width: 100%;
   height: 100%;
+  background: var(--bg);
+}
+/* A phone keeps the page's own font size: no text autosizing after a rotation. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 body {
   background: var(--bg);
@@ -1834,6 +1842,8 @@ body.layout-gate-active iframe#artifact {
   left: 0;
   right: 0;
   bottom: 0;
+  /* above an on-screen keyboard (`--vv-bottom-inset`, kept by chrome-client.js), with its menus */
+  margin-bottom: var(--vv-bottom-inset, 0px);
   z-index: 20;
   height: var(--foot-h);
   display: flex;
@@ -2043,7 +2053,7 @@ body.host-page #annotation {
   right: 0;
   bottom: calc(var(--foot-h) + 6px);
   width: min(380px, calc(100vw - 24px));
-  max-height: min(60vh, 460px);
+  max-height: min(60vh, 460px, calc(var(--vv-height, 100vh) - var(--bar-h) - var(--foot-h) - 16px));
   flex-direction: column;
   padding: 0;
   overflow: hidden;
@@ -2218,8 +2228,11 @@ body.host-page #annotation {
   /* "This page" opens here, bottom right above its own button; a side thread is moved above its tab. */
   right: var(--bar-pad);
   bottom: calc(var(--foot-h) + 6px);
+  /* above an on-screen keyboard, as the footer is, and never taller than what shows */
+  margin-bottom: var(--vv-bottom-inset, 0px);
   width: min(360px, calc(100vw - 24px));
   height: min(480px, calc(100vh - var(--bar-h) - var(--foot-h) - 24px));
+  max-height: calc(var(--vv-height, 100vh) - var(--bar-h) - var(--foot-h) - 24px);
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border-strong);
@@ -2402,6 +2415,7 @@ body.host-page #annotation {
   inset: var(--bar-h) 0 0 0 !important;
   width: auto;
   height: auto;
+  max-height: none;
   border-radius: 0;
   border: 0;
   z-index: 72;
@@ -2460,7 +2474,7 @@ body.host-page #annotation {
   left: var(--bar-pad);
   bottom: calc(var(--foot-h) + 4px);
   width: min(380px, calc(100vw - 24px));
-  max-height: min(70vh, 520px);
+  max-height: min(70vh, 520px, calc(var(--vv-height, 100vh) - var(--bar-h) - var(--foot-h) - 16px));
   overflow: auto;
 }
 .threads-menu .menu-label {
@@ -2752,6 +2766,51 @@ body.embedded-thread .threads-footer {
 .host-bell-count[hidden] {
   display: none;
 }
+/* The framing host's report toggle (chrome-client.js, hostReportButton): the pen's size and
+   shape, pressed in the host's colour rather than the accent. */
+.report-toggle[hidden] {
+  display: none;
+}
+.report-toggle[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--report-color, var(--accent)) 55%, transparent);
+  background: color-mix(in srgb, var(--report-color, var(--accent)) 12%, transparent);
+  color: var(--report-color, var(--accent));
+}
+/* Report mode's strip (chrome-client.js, reportBanner): a slim row under the bar, over the page,
+   in the host's colour. It takes the frame's first row, so the page moves down under it rather
+   than being covered; the frame's floating notes keep to the page's row. */
+.report-banner {
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px var(--bar-pad, 16px);
+  box-sizing: border-box;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--report-color);
+  background: color-mix(in srgb, var(--report-color) 8%, var(--bg-bar));
+  border-bottom: 1px solid color-mix(in srgb, var(--report-color) 35%, var(--bg-bar));
+}
+.report-banner[hidden] {
+  display: none;
+}
+.report-banner svg {
+  flex: 0 0 auto;
+}
+.report-banner-text {
+  min-width: 0;
+}
+.frame:has(> .report-banner:not([hidden])) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+.frame:has(> .report-banner:not([hidden])) > :not(.report-banner) {
+  grid-row: 2;
+  grid-column: 1;
+}
 
 /* Note boxes (the in-place editor and Queued's): a thin, quiet scrollbar, and no scroll that
    carries on into the page behind once the box reaches its end */
@@ -2795,8 +2854,18 @@ body.embedded-thread .threads-footer {
     bottom: calc(var(--foot-h) + env(safe-area-inset-bottom, 0px) + 6px);
     height: min(440px, calc(100dvh - var(--bar-h) - var(--foot-h) - 24px));
   }
+  /* full screen takes everything under the bar, down to the keyboard's top edge when one is open */
+  body:not(.embedded-thread) .chat-pop.full {
+    height: auto;
+  }
   body.composing .threads-footer {
     display: none;
+  }
+  /* ... and its row goes with it, so the page reaches the bottom (the keyboard's top edge)
+     rather than ending above a blank band */
+  body.composing:not(.embedded-thread) .layout,
+  body.composing:not(.embedded-thread).has-threads-footer .layout {
+    grid-template-rows: minmax(0, 1fr) 0px;
   }
 }
 

@@ -86,6 +86,16 @@ function createElement(tag) {
     removeEventListener() {},
     focus() {},
     click() {},
+    cloneNode() {
+      return createElement(tag);
+    },
+    append(...nodes) {
+      for (const node of nodes) element.appendChild(node);
+    },
+    replaceChildren(...nodes) {
+      element.children = [];
+      for (const node of nodes) element.appendChild(node);
+    },
     scrollIntoView() {},
     attachShadow() {
       element.shadowRoot = createElement("shadow-root");
@@ -355,6 +365,12 @@ test("an annotation's selector grows past five levels while the short one matche
   const message = sdk.queue("Rename this app");
 
   assert.equal(message.prompt.selector, "body > " + ambiguous);
+});
+
+test("the annotation card names a plain element by its tag, as an html element name", () => {
+  const sdk = bootSdk();
+  sdk.click(appendTo(sdk.body, cell("p", "Just prose")));
+  assert.match(sdk.card().innerHTML, /<div class="review-surface-heading">Annotate &lt;p&gt;<\/div>/);
 });
 
 test("the annotation card names the cell it annotates when the cell itself is clicked", () => {
@@ -1223,4 +1239,1055 @@ test("a section link opened elsewhere, downloaded, or clicked with a modifier is
     [false, false, false],
   );
   assert.deepEqual(page.replaced, []);
+});
+
+// A host's report mode (README, "Framing hosts"): the chrome turns it on with the host's wording,
+// and a click in the page then opens a report box that goes to the host, never to the queue.
+const REPORT_MODE = {
+  type: "review-surface:setReportMode",
+  enabled: true,
+  label: "Report a bug",
+  color: "#e0623d",
+  question: "What should happen?",
+  choices: [
+    { id: "fix", label: "Fix it", says: "Someone fixes it next" },
+    { id: "note", label: "Note it", says: "Kept for later" },
+  ],
+  send: "Send report",
+  picture: true,
+};
+
+function descendants(node) {
+  return (node?.children || []).flatMap((child) => [child, ...descendants(child)]);
+}
+
+function reportBox(sdk) {
+  const box = sdk
+    .overlay()
+    .filter((child) => String(child.className).includes("review-surface-report-card"))
+    .at(-1);
+  assert.ok(box, "a report box is open");
+  const find = (name) => descendants(box).filter((el) => String(el.className).split(" ").includes(name));
+  return {
+    box,
+    find,
+    one: (name) => find(name)[0],
+    textarea: find("review-surface-report-text")[0],
+    pills: find("review-surface-report-choice"),
+    send: find("review-surface-report-send")[0],
+    hint: find("review-surface-report-hint")[0],
+    says: find("review-surface-report-says")[0],
+    type(text) {
+      this.textarea.value = text;
+      for (const entry of this.textarea.listeners.filter((listener) => listener.type === "input")) entry.handler({});
+    },
+    key(target, props) {
+      const event = { preventDefault() {}, stopPropagation() {}, ...props };
+      for (const entry of target.listeners.filter((listener) => listener.type === "keydown")) entry.handler(event);
+      return event;
+    },
+  };
+}
+
+function reportingSdk(mode = REPORT_MODE, setup = (/** @type {any} */ _sandbox) => {}) {
+  // a clock the test moves: the confirmation's countdown is measured against it
+  const clock = { now: 1_000_000 };
+  const sdk = bootSdk({
+    setup(sandbox) {
+      sandbox.Date = class extends Date {
+        static now() {
+          return clock.now;
+        }
+      };
+      setup(sandbox);
+    },
+  });
+  sdk.bootTimers = new Set(sdk.pendingTimers());
+  sdk.sendChromeMessage(mode);
+  const paragraph = appendTo(sdk.body, cell("p", "Total: 12"));
+  return { sdk, paragraph, clock };
+}
+
+// what crossed the vm boundary, as plain data to compare
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const postedOf = (sdk, type) => sdk.posted.filter((message) => message.type === type);
+
+test("a report box with no question shows the choices alone, named for the report", () => {
+  const { sdk, paragraph } = reportingSdk({ ...REPORT_MODE, question: "" });
+  sdk.click(paragraph, { clientX: 20, clientY: 20 });
+  const report = reportBox(sdk);
+  assert.equal(report.one("review-surface-report-question"), undefined);
+  assert.equal(report.one("review-surface-report-choices").getAttribute("aria-label"), "Report a bug");
+  assert.equal(report.pills.length, 2);
+});
+
+test("in report mode a click opens the report box, named for the element, with nothing chosen yet", () => {
+  const { sdk, paragraph } = reportingSdk();
+  sdk.click(paragraph, { clientX: 20, clientY: 20 });
+  assert.equal(sdk.cards().length, 0, "no note box");
+  const report = reportBox(sdk);
+  assert.equal(report.box.getAttribute("style"), "--report:#e0623d", "the box is in the host's colour");
+  assert.equal(report.one("review-surface-report-title").textContent, "Report a bug · <p>");
+  assert.equal(report.textarea.getAttribute("placeholder"), "What's wrong here?");
+  assert.equal(report.one("review-surface-report-question").textContent, "What should happen?");
+  assert.equal(report.one("review-surface-report-choices").getAttribute("role"), "radiogroup");
+  assert.deepEqual(
+    report.pills.map((pill) => [pill.textContent, pill.getAttribute("role"), pill.getAttribute("aria-checked")]),
+    [
+      ["Fix it", "radio", "false"],
+      ["Note it", "radio", "false"],
+    ],
+  );
+  assert.deepEqual(
+    report.pills.map((pill) => pill.getAttribute("tabindex")),
+    ["0", "-1"],
+    "the row is one stop on the keyboard",
+  );
+  assert.equal(report.says.hidden, true);
+  const picture = descendants(report.one("review-surface-report-picture"));
+  assert.equal(picture[0].checked, true, "the picture is included unless unticked");
+  assert.equal(picture[1].textContent, "Include a picture of the page");
+  assert.equal(report.send.textContent, "Send report");
+  assert.equal(report.send.disabled, true);
+  assert.equal(report.hint.textContent, "Say what is wrong");
+  assert.equal(paragraph.style.outline, "2px solid #e0623d", "the element is outlined in the host's colour");
+});
+
+test("the report box is ready once it has words and a choice, and Send goes to the chrome, not the queue", () => {
+  const { sdk, paragraph } = reportingSdk();
+  sdk.click(paragraph);
+  const report = reportBox(sdk);
+  report.type("The total is wrong");
+  assert.equal(report.hint.textContent, "Choose what should happen");
+  assert.equal(report.send.disabled, true);
+  report.pills[1].onclick();
+  assert.equal(report.pills[1].getAttribute("aria-checked"), "true");
+  assert.equal(report.says.textContent, "Kept for later");
+  assert.equal(report.says.hidden, false);
+  assert.equal(report.hint.textContent, "");
+  assert.equal(report.send.disabled, false);
+
+  report.send.onclick();
+  assert.deepEqual(plain(postedOf(sdk, "review-surface:report")), [
+    {
+      type: "review-surface:report",
+      choice: "note",
+      text: "The total is wrong",
+      picture: true,
+      element: { selector: "html > body > p", tag: "p", text: "Total: 12", heading: "" },
+      artifact_load_token: "load-token",
+    },
+  ]);
+  assert.equal(report.hint.textContent, "Sending…");
+  assert.equal(report.send.disabled, true);
+  report.send.onclick();
+  assert.equal(postedOf(sdk, "review-surface:report").length, 1, "one send at a time");
+  assert.equal(postedOf(sdk, "review-surface:queuePrompt").length, 0);
+});
+
+test("the host's answer shows its notice, the link as the main button last in the row, and a plain Close", () => {
+  const { sdk, paragraph } = reportingSdk();
+  sdk.click(paragraph);
+  const report = reportBox(sdk);
+  report.type("Broken");
+  report.pills[0].onclick();
+  report.send.onclick();
+  sdk.sendChromeMessage({
+    type: "review-surface:reportDone",
+    ok: true,
+    notice: "Filed as #12.",
+    href: "https://host.example/issues/12",
+    linkLabel: "Open the issue",
+  });
+  assert.equal(report.one("review-surface-report-notice").textContent, "Filed as #12.");
+  const row = report.one("review-surface-report-row");
+  assert.deepEqual(
+    row.children.map((el) => [el.tagName, el.className, el.textContent]),
+    [
+      ["BUTTON", "review-surface-report-plain", "Close"],
+      ["A", "review-surface-report-main", "Open the issue"],
+    ],
+    "the link is the main button, rightmost as Send was; Close is plain",
+  );
+  const [close, link] = row.children;
+  assert.equal(link.textContent, "Open the issue");
+  assert.equal(link.getAttribute("href"), "https://host.example/issues/12");
+  assert.equal(link.getAttribute("target"), "_top");
+  const click = { defaultPrevented: false, preventDefault: () => (click.defaultPrevented = true) };
+  link.onclick(click);
+  assert.equal(click.defaultPrevented, true);
+  assert.equal(postedOf(sdk, "review-surface:reportOpenLink").length, 1, "the chrome opens it");
+  const modified = { ctrlKey: true, defaultPrevented: false, preventDefault: () => (modified.defaultPrevented = true) };
+  link.onclick(modified);
+  assert.equal(modified.defaultPrevented, false, "a modified click opens a tab as usual");
+
+  assert.equal(close.textContent, "Close");
+  close.onclick();
+  assert.equal(postedOf(sdk, "review-surface:composing").at(-1).open, false, "Close closes the box");
+});
+
+test("an answer without a usable link shows only Close", () => {
+  const { sdk, paragraph } = reportingSdk();
+  sdk.click(paragraph);
+  const report = reportBox(sdk);
+  report.type("Broken");
+  report.pills[0].onclick();
+  report.send.onclick();
+  sdk.sendChromeMessage({ type: "review-surface:reportDone", ok: true, notice: "Sent.", href: "", linkLabel: "" });
+  assert.deepEqual(
+    report.one("review-surface-report-row").children.map((el) => [el.className, el.textContent]),
+    [["review-surface-report-plain", "Close"]],
+  );
+});
+
+test("a failed answer is shown as an error and the words stay to send again", () => {
+  const { sdk, paragraph } = reportingSdk();
+  sdk.click(paragraph);
+  const report = reportBox(sdk);
+  report.type("Broken");
+  report.pills[0].onclick();
+  report.send.onclick();
+  sdk.sendChromeMessage({
+    type: "review-surface:reportDone",
+    ok: false,
+    notice: "No answer came back; your words are kept.",
+    href: "",
+    linkLabel: "",
+  });
+  assert.equal(report.hint.textContent, "No answer came back; your words are kept.");
+  assert.equal(report.hint.className, "review-surface-report-hint is-error");
+  assert.equal(report.textarea.value, "Broken");
+  assert.equal(report.send.disabled, false);
+  report.send.onclick();
+  assert.equal(postedOf(sdk, "review-surface:report").length, 2);
+});
+
+test("Ctrl+Enter sends a ready report, arrows choose along the row, and Escape closes the box", () => {
+  const { sdk, paragraph } = reportingSdk();
+  sdk.click(paragraph);
+  const report = reportBox(sdk);
+  report.type("Broken");
+  report.key(report.box, { key: "Enter", ctrlKey: true });
+  assert.equal(postedOf(sdk, "review-surface:report").length, 0, "not ready without a choice");
+
+  const group = report.one("review-surface-report-choices");
+  report.key(group, { key: "ArrowRight" });
+  assert.equal(report.pills[0].getAttribute("aria-checked"), "true");
+  report.key(group, { key: "ArrowRight" });
+  assert.equal(report.pills[1].getAttribute("aria-checked"), "true");
+  assert.deepEqual(
+    report.pills.map((pill) => pill.getAttribute("tabindex")),
+    ["-1", "0"],
+  );
+  report.key(group, { key: "ArrowRight" });
+  assert.equal(report.pills[0].getAttribute("aria-checked"), "true", "the row wraps");
+
+  report.key(report.box, { key: "Enter", metaKey: true });
+  assert.equal(postedOf(sdk, "review-surface:report").at(-1).choice, "fix");
+
+  sdk.click(paragraph);
+  report.key(reportBox(sdk).box, { key: "Escape" });
+  assert.equal(postedOf(sdk, "review-surface:composing").at(-1).open, false);
+});
+
+test("a report names the heading its element sits under, and the box lives in the SDK's annotation root", () => {
+  const sdk = bootSdk({
+    querySelectorAll: (selector) => (selector === "h1,h2,h3,h4,h5,h6" ? [intro, totals, later] : []),
+  });
+  const intro = appendTo(sdk.body, cell("h2", "Intro"));
+  const totals = appendTo(sdk.body, cell("h2", "Totals   this   month"));
+  const paragraph = appendTo(sdk.body, cell("p", "Total: 12"));
+  const later = appendTo(sdk.body, cell("h2", "Later"));
+  const order = [intro, totals, paragraph, later];
+  paragraph.compareDocumentPosition = (other) => (order.indexOf(other) < order.indexOf(paragraph) ? 2 : 4);
+  paragraph.contains = (other) => other === paragraph;
+  sdk.sendChromeMessage({ ...REPORT_MODE, picture: false });
+  sdk.click(paragraph);
+  const report = reportBox(sdk);
+  assert.equal(report.find("review-surface-report-picture").length, 0, "no picture offered when the host takes none");
+  report.type("Broken");
+  report.pills[0].onclick();
+  report.send.onclick();
+  const sent = postedOf(sdk, "review-surface:report").at(-1);
+  assert.equal(sent.element.heading, "Totals this month");
+  assert.equal(sent.picture, false);
+
+  const host = report.box.parentElement;
+  const rootHost = [...sdk.body.parentElement.children].find((child) => child.shadowRoot === host);
+  assert.equal(rootHost.className, "review-surface-annotation-root");
+});
+
+test("leaving report mode closes the report box, and a click annotates again", () => {
+  const { sdk, paragraph } = reportingSdk();
+  sdk.click(paragraph);
+  reportBox(sdk);
+  sdk.sendChromeMessage({ type: "review-surface:setReportMode", enabled: false });
+  assert.equal(postedOf(sdk, "review-surface:composing").at(-1).open, false);
+  sdk.click(paragraph);
+  assert.equal(sdk.cards().length, 1, "a note box this time");
+  assert.equal(paragraph.style.outline, "var(--review-surface-annotate-outline,2px solid #f4c95d)");
+});
+
+test("an unwritten report box is not kept as a draft to restore", () => {
+  const { sdk, paragraph } = reportingSdk();
+  sdk.click(paragraph);
+  reportBox(sdk).type("Broken");
+  sdk.runTimers();
+  const state = postedOf(sdk, "review-surface:reviewState").at(-1);
+  assert.equal(state?.state?.card ?? null, null);
+});
+
+test("Cancel sits left of Send in the box's foot and closes the box, dropping its words and choice", () => {
+  const { sdk, paragraph } = reportingSdk();
+  sdk.click(paragraph);
+  const report = reportBox(sdk);
+  const foot = report.one("review-surface-report-foot");
+  assert.deepEqual(
+    foot.children.map((el) => [el.className, el.textContent]),
+    [
+      ["review-surface-report-hint", "Say what is wrong"],
+      ["review-surface-report-plain", "Cancel"],
+      ["review-surface-report-send", "Send report"],
+    ],
+  );
+  report.type("Broken");
+  report.pills[0].onclick();
+  foot.children[1].onclick();
+  assert.equal(postedOf(sdk, "review-surface:composing").at(-1).open, false, "the box closed");
+  assert.equal(postedOf(sdk, "review-surface:report").length, 0, "nothing was sent");
+
+  sdk.click(paragraph);
+  const again = reportBox(sdk);
+  assert.equal(again.textarea.value, "", "the words are gone");
+  assert.deepEqual(
+    again.pills.map((pill) => pill.getAttribute("aria-checked")),
+    ["false", "false"],
+    "and the choice",
+  );
+});
+
+function sentReport(sdk, paragraph, { keyboard = false } = {}) {
+  sdk.click(paragraph);
+  const report = reportBox(sdk);
+  report.type("Broken");
+  report.pills[0].onclick();
+  if (keyboard) report.key(report.box, { key: "Enter", ctrlKey: true });
+  else report.send.onclick();
+  return report;
+}
+
+const DONE = {
+  type: "review-surface:reportDone",
+  ok: true,
+  notice: "Filed.",
+  href: "https://host.example/issues/12",
+  linkLabel: "View it",
+};
+// The box's closing timers: those set since `reportingSdk` booted (the SDK has timers of its own).
+const closingTimers = (sdk, ms) => sdk.pendingTimers().filter((timer) => timer.ms === ms && !sdk.bootTimers.has(timer));
+const countdownOf = (report) => report.find("review-surface-report-countdown").at(-1);
+
+test("a sent report's confirmation closes itself after 8 seconds, under a shrinking bar, and report mode stays on", () => {
+  const { sdk, paragraph } = reportingSdk();
+  const report = sentReport(sdk, paragraph);
+  assert.equal(closingTimers(sdk, 8000).length, 0, "nothing counts down while sending");
+  sdk.sendChromeMessage(DONE);
+  const bar = countdownOf(report);
+  assert.equal(bar.getAttribute("style"), "--report-countdown:8000ms", "the bar runs over the 8 seconds");
+  assert.equal(bar.parentElement, report.box, "along the box itself");
+  const [timer] = closingTimers(sdk, 8000);
+  assert.ok(timer, "the box will close in 8 seconds");
+  timer.fn();
+  assert.equal(postedOf(sdk, "review-surface:composing").at(-1).open, false, "it closed");
+  assert.equal(postedOf(sdk, "review-surface:reportModeOff").length, 0, "report mode is still on");
+  sdk.click(paragraph);
+  assert.ok(reportBox(sdk), "the next click opens a report box again");
+});
+
+test("the pointer over the confirmation pauses its countdown, which carries on from there when the pointer leaves", () => {
+  const { sdk, paragraph, clock } = reportingSdk();
+  const report = sentReport(sdk, paragraph);
+  sdk.sendChromeMessage(DONE);
+  const bar = countdownOf(report);
+  clock.now += 3000;
+  fire(report.box, "pointerenter");
+  assert.equal(closingTimers(sdk, 8000).length, 0, "paused while the pointer is over it");
+  assert.equal(bar.className, "review-surface-report-countdown is-held", "the bar stops where it is");
+  clock.now += 10_000; // however long it is held
+  fire(report.box, "pointerleave");
+  const [timer] = closingTimers(sdk, 5000);
+  assert.ok(timer, "the 5 seconds that were left");
+  assert.equal(countdownOf(report), bar, "the same bar, not a new one starting over");
+  assert.equal(bar.className, "review-surface-report-countdown");
+  clock.now += 1000;
+  fire(report.box, "pointerenter");
+  fire(report.box, "pointerleave");
+  assert.equal(closingTimers(sdk, 4000).length, 1, "a second hover pauses and resumes again; it never restarts");
+  closingTimers(sdk, 4000)[0].fn();
+  assert.equal(postedOf(sdk, "review-surface:composing").at(-1).open, false);
+});
+
+test("a pointer still over the box when the answer comes holds it from the start", () => {
+  const { sdk, paragraph } = reportingSdk();
+  const report = sentReport(sdk, paragraph);
+  fire(report.box, "pointerenter");
+  sdk.sendChromeMessage(DONE);
+  assert.equal(closingTimers(sdk, 8000).length, 0);
+  fire(report.box, "pointerleave");
+  assert.equal(closingTimers(sdk, 8000).length, 1, "all 8 seconds are still to come");
+});
+
+test("focus inside the confirmation holds it until focus leaves the box", () => {
+  const { sdk, paragraph } = reportingSdk();
+  const report = sentReport(sdk, paragraph, { keyboard: true });
+  sdk.sendChromeMessage(DONE);
+  assert.equal(closingTimers(sdk, 8000).length, 0, "a keyboard send leaves focus in the box, on Close");
+  const [close] = report.one("review-surface-report-row").children;
+  report.box.contains = (node) => node === close;
+  fire(report.box, "focusout", { relatedTarget: close });
+  assert.equal(closingTimers(sdk, 8000).length, 0, "focus moving within the box still holds it");
+  fire(report.box, "focusout", { relatedTarget: null });
+  assert.equal(closingTimers(sdk, 8000).length, 1, "it carries on once focus has left");
+});
+
+test("a closed confirmation's timer does nothing, and a failed answer never closes itself", () => {
+  const { sdk, paragraph } = reportingSdk();
+  const report = sentReport(sdk, paragraph);
+  sdk.sendChromeMessage(DONE);
+  report.one("review-surface-report-row").children[0].onclick();
+  assert.equal(closingTimers(sdk, 8000).length, 0, "closing by hand stops the count");
+
+  const failed = sentReport(sdk, paragraph);
+  sdk.sendChromeMessage({ ...DONE, ok: false, notice: "Down." });
+  assert.equal(sdk.pendingTimers().filter((t) => !sdk.bootTimers.has(t) && t.ms >= 1000).length, 0);
+  assert.equal(failed.find("review-surface-report-countdown").length, 0, "no bar");
+});
+
+test("Escape in report mode with no box open asks the chrome to leave report mode; with a box open it only closes the box", () => {
+  const { sdk, paragraph } = reportingSdk();
+  sdk.click(paragraph);
+  reportBox(sdk);
+  const first = sdk.dispatch("keydown", escapeKey());
+  assert.equal(first.defaultPrevented, true);
+  assert.equal(postedOf(sdk, "review-surface:reportModeOff").length, 0, "the box closed; the mode stays");
+  sdk.dispatch("keydown", escapeKey());
+  assert.equal(postedOf(sdk, "review-surface:reportModeOff").length, 1);
+
+  const plainSdk = bootSdk();
+  plainSdk.dispatch("keydown", escapeKey());
+  assert.equal(
+    postedOf(plainSdk, "review-surface:reportModeOff").length,
+    0,
+    "outside report mode Escape is not for it",
+  );
+});
+
+// Links to images open in the full-size view (README, "Images") instead of replacing the page.
+// A link as the page wrote it: its href attribute, and the address the browser resolved it to.
+function imageLink(sdk, href, attrs = {}) {
+  const link = pageLink(sdk, href, attrs);
+  link.setAttribute("href", href);
+  return link;
+}
+
+test("a plain click on a link to an image opens it full size instead of leaving the page", () => {
+  const sdk = bootSdk();
+  const link = imageLink(sdk, "page-media/Shot.PNG?v=2#top");
+  const event = sdk.click(link);
+  assert.equal(event.defaultPrevented, true, "the frame stays on the page");
+  const box = lightbox(sdk);
+  assert.ok(box, "the full-size view opens");
+  assert.equal(box.hidden, false);
+  assert.equal(box.querySelector("img").src, "http://127.0.0.1/artifact/abc/page-media/Shot.PNG?v=2#top");
+  assert.equal(sdk.cards().length, 0, "and no note box");
+  sdk.dispatch("keydown", escapeKey());
+  assert.equal(box.hidden, true, "Esc closes it as it does for an expanded image");
+
+  for (const ext of ["jpg", "jpeg", "gif", "webp", "avif", "svg"]) {
+    const other = bootSdk();
+    assert.equal(other.click(imageLink(other, "a." + ext)).defaultPrevented, true, ext);
+  }
+});
+
+test("an image link opens full size with annotating off too", () => {
+  const sdk = bootSdk();
+  sdk.sendChromeMessage({ type: "review-surface:setAnnotationMode", enabled: false });
+  assert.equal(sdk.click(imageLink(sdk, "/artifact/abc/shot.webp")).defaultPrevented, true);
+  assert.equal(lightbox(sdk)?.hidden, false);
+});
+
+test("modified, targeted and download clicks on an image link, and links to other files, keep their own behaviour", () => {
+  const sdk = bootSdk();
+  const clicks = [
+    sdk.click(imageLink(sdk, "shot.png"), { ctrlKey: true }),
+    sdk.click(imageLink(sdk, "shot.png"), { metaKey: true }),
+    sdk.click(imageLink(sdk, "shot.png"), { button: 1 }),
+    sdk.click(imageLink(sdk, "shot.png", { target: "_blank" })),
+    sdk.click(imageLink(sdk, "notes.html")),
+    sdk.click(imageLink(sdk, "shot.png.html")),
+    sdk.click(imageLink(sdk, "page?file=shot.png")),
+  ];
+  const download = imageLink(sdk, "shot.png");
+  download.hasAttribute = (name) => name === "download";
+  clicks.push(sdk.click(download));
+  assert.deepEqual(
+    clicks.map((event) => event.defaultPrevented),
+    clicks.map(() => false),
+  );
+  assert.ok(!lightbox(sdk), "no full-size view opened");
+});
+
+test("a note box with words in it still holds a click on an image link", () => {
+  const sdk = bootSdk();
+  const paragraph = appendTo(sdk.body, cell("p", "See the shot"));
+  sdk.click(paragraph);
+  sdk.card().querySelector("textarea").value = "tighten this";
+  const event = sdk.click(imageLink(sdk, "shot.png"));
+  assert.equal(event.defaultPrevented, true);
+  assert.ok(!lightbox(sdk), "the box keeps the click; nothing opens");
+});
+
+// Android: with the keyboard open only a strip of the page shows; the note box is capped to it.
+test("on a phone with the keyboard open, the note box is never taller than what shows", () => {
+  const sdk = bootSdk({
+    setup(sandbox) {
+      sandbox.window.innerWidth = 390;
+      sandbox.window.innerHeight = 300;
+    },
+  });
+  const paragraph = appendTo(sdk.body, cell("p", "Total: 12"));
+  sdk.click(paragraph);
+  const card = sdk.card();
+  assert.equal(card.style.maxHeight, "258px", "300 px showing, less 12 px above and 30 px below");
+  // the box does not scroll as a whole, which would take its buttons away: its fields give way
+  assert.notEqual(card.style.overflowY, "auto");
+});
+
+// README, "Framing hosts": viewport. Inside a host on iOS focusing a field pans the top window, so
+// the top of what shows moves as well as the bottom; the chrome passes both down.
+const rectOf = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+const phoneSdk = () =>
+  bootSdk({
+    setup(sandbox) {
+      sandbox.window.innerWidth = 390;
+      sandbox.window.innerHeight = 800;
+    },
+  });
+const focusField = (card, field) => fire(card, "focusin", { target: field });
+const blurField = (card, field, relatedTarget = null) => fire(card, "focusout", { target: field, relatedTarget });
+
+test("the note box stays between the top and the bottom of what shows, and no taller", () => {
+  const sdk = phoneSdk();
+  // the paragraph sits at y 10-40: under it, the box would start at 48
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 12")));
+  const card = sdk.card();
+  assert.equal(card.style.top, "48px");
+  sdk.sendChromeMessage({ type: "review-surface:visibleArea", top: 200, bottom: 500 });
+  assert.equal(card.style.maxHeight, "258px", "300 px showing, less 12 px above and 30 px below");
+  assert.equal(card.style.top, "212px", "12 px under the top of what shows");
+  // the host's word taken back: the whole frame shows again
+  sdk.sendChromeMessage({ type: "review-surface:visibleArea", top: 0, bottom: 800 });
+  assert.equal(card.style.top, "48px");
+  assert.equal(card.style.maxHeight, "758px");
+});
+
+test("on a phone the note box keeps 30 px clear above the bottom of what shows (the keyboard)", () => {
+  const sdk = phoneSdk();
+  const paragraph = appendTo(sdk.body, cell("p", "Total: 12"));
+  paragraph.getBoundingClientRect = () => rectOf(10, 300, 370, 40);
+  sdk.click(paragraph);
+  const card = sdk.card();
+  assert.equal(card.style.top, "348px", "under the element while the whole frame shows");
+  sdk.sendChromeMessage({ type: "review-surface:visibleArea", top: 0, bottom: 400 });
+  // 100 px tall: its bottom at 370, 30 px above the keyboard
+  assert.equal(card.style.top, "270px");
+  assert.equal(card.style.maxHeight, "358px");
+});
+
+test("on a phone the report box keeps 30 px clear above the bottom of what shows", () => {
+  const { sdk, paragraph } = reportingSdk(REPORT_MODE, (sandbox) => {
+    sandbox.window.innerWidth = 390;
+    sandbox.window.innerHeight = 800;
+  });
+  paragraph.getBoundingClientRect = () => rectOf(10, 300, 370, 40);
+  sdk.click(paragraph);
+  const report = reportBox(sdk);
+  sdk.sendChromeMessage({ type: "review-surface:visibleArea", top: 0, bottom: 400 });
+  assert.equal(report.box.style.top, "270px");
+  assert.equal(report.box.style.maxHeight, "358px");
+});
+
+test("on a wide screen the note box keeps 12 px above the bottom of what shows", () => {
+  const sdk = bootSdk();
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 12")));
+  sdk.sendChromeMessage({ type: "review-surface:visibleArea", top: 0, bottom: 400 });
+  assert.equal(sdk.card().style.maxHeight, "376px");
+});
+
+test("a visible area with no top (an older chrome) counts from the frame's top", () => {
+  const sdk = phoneSdk();
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 12")));
+  sdk.sendChromeMessage({ type: "review-surface:visibleArea", bottom: 400 });
+  assert.equal(sdk.card().style.maxHeight, "358px");
+  assert.equal(sdk.card().style.top, "48px");
+});
+
+test("on a phone focus does not move the note box: it stays under the element, inside what shows", () => {
+  const sdk = phoneSdk();
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 12")));
+  const card = sdk.card();
+  const textarea = card.querySelector("textarea");
+  sdk.sendChromeMessage({ type: "review-surface:visibleArea", top: 200, bottom: 500 });
+  assert.equal(card.style.top, "212px");
+  focusField(card, textarea);
+  assert.equal(card.style.top, "212px", "not centred in what shows");
+  // the keyboard finishes opening: still 12 px under the top of what shows
+  sdk.sendChromeMessage({ type: "review-surface:visibleArea", top: 200, bottom: 400 });
+  assert.equal(card.style.top, "212px");
+  blurField(card, textarea);
+  assert.equal(card.style.top, "212px");
+  // the keyboard closed: back under the element
+  sdk.sendChromeMessage({ type: "review-surface:visibleArea", top: 0, bottom: 800 });
+  assert.equal(card.style.top, "48px");
+});
+
+test("on a wide screen focus does not move the note box", () => {
+  const sdk = bootSdk();
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 12")), { clientX: 20, clientY: 20 });
+  const card = sdk.card();
+  const before = [card.style.left, card.style.top];
+  focusField(card, card.querySelector("textarea"));
+  assert.deepEqual([card.style.left, card.style.top], before);
+});
+
+test("on a phone focus does not move the report box either", () => {
+  const { sdk, paragraph } = reportingSdk(REPORT_MODE, (sandbox) => {
+    sandbox.window.innerWidth = 390;
+    sandbox.window.innerHeight = 800;
+  });
+  sdk.click(paragraph);
+  const report = reportBox(sdk);
+  sdk.sendChromeMessage({ type: "review-surface:visibleArea", top: 100, bottom: 600 });
+  assert.equal(report.box.style.maxHeight, "458px");
+  assert.equal(report.box.style.top, "112px");
+  focusField(report.box, report.textarea);
+  assert.equal(report.box.style.top, "112px");
+  blurField(report.box, report.textarea);
+  assert.equal(report.box.style.top, "112px");
+});
+
+// README, "Framing hosts": viewport. The chrome counts a host's lowered viewport only while a text
+// field is typed in, so the box says when its field gains and loses focus.
+test("the chrome hears when the box's text field gains focus and loses it, and when the box closes", () => {
+  const sdk = phoneSdk();
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 12")));
+  const card = sdk.card();
+  const textarea = card.querySelector("textarea");
+  const last = () => {
+    const { open, typing } = postedOf(sdk, "review-surface:composing").at(-1);
+    return { open, typing };
+  };
+  assert.deepEqual(last(), { open: true, typing: false }, "open, its field not yet focused");
+  focusField(card, textarea);
+  assert.deepEqual(last(), { open: true, typing: true });
+  const count = postedOf(sdk, "review-surface:composing").length;
+  focusField(card, card.querySelector(".review-surface-send"));
+  assert.equal(postedOf(sdk, "review-surface:composing").length, count, "a button taking focus says nothing");
+  blurField(card, textarea);
+  assert.deepEqual(last(), { open: true, typing: false }, "the keyboard goes with the focus");
+  focusField(card, textarea);
+  assert.deepEqual(last(), { open: true, typing: true });
+  card.querySelector(".review-surface-cancel").onclick();
+  assert.deepEqual(last(), { open: false, typing: false });
+  const closed = postedOf(sdk, "review-surface:composing").length;
+  blurField(card, textarea);
+  assert.equal(postedOf(sdk, "review-surface:composing").length, closed, "a closed box's blur says nothing");
+});
+
+test("the report box's text field says when it gains focus and loses it", () => {
+  const { sdk, paragraph } = reportingSdk(REPORT_MODE);
+  sdk.click(paragraph);
+  const report = reportBox(sdk);
+  focusField(report.box, report.textarea);
+  assert.equal(postedOf(sdk, "review-surface:composing").at(-1).typing, true);
+  blurField(report.box, report.textarea);
+  assert.equal(postedOf(sdk, "review-surface:composing").at(-1).typing, false);
+  assert.equal(postedOf(sdk, "review-surface:composing").at(-1).open, true);
+});
+
+// A touch screen: a soft keyboard's Enter is the only way to a new line, so it is one there.
+function touchSdk(sdkOptions = {}) {
+  return bootSdk({
+    sdkOptions,
+    setup(sandbox) {
+      sandbox.window.matchMedia = (query) => ({ matches: query === "(pointer: coarse)" });
+    },
+  });
+}
+
+function keydown(target, props) {
+  let prevented = false;
+  const event = {
+    shiftKey: false,
+    isComposing: false,
+    preventDefault() {
+      prevented = true;
+    },
+    stopPropagation() {},
+    ...props,
+  };
+  for (const entry of target.listeners.filter((listener) => listener.type === "keydown")) entry.handler(event);
+  return prevented;
+}
+
+const queuedPrompts = (sdk) => sdk.posted.filter((message) => message.type === "review-surface:queuePrompt");
+
+test("on a touch screen Enter in the note box is a new line; Queue queues, and the hint says what the buttons do", () => {
+  const sdk = touchSdk();
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 12")));
+  const card = sdk.card();
+  const hint = card.querySelector(".review-surface-hint");
+  assert.equal(hint.hidden, false);
+  assert.equal(hint.innerHTML, "Queue to save &middot; send all annotations at once below");
+  const textarea = card.querySelector("textarea");
+  textarea.value = "First line";
+  assert.equal(keydown(textarea, { key: "Enter" }), false, "the new line goes in");
+  assert.equal(queuedPrompts(sdk).length, 0, "nothing queued");
+  const composing = sdk.posted.filter((message) => message.type === "review-surface:composing");
+  assert.equal(composing.at(-1).open, true, "the box stays open");
+  card.querySelector(".review-surface-send").onclick();
+  assert.equal(queuedPrompts(sdk).length, 1);
+  assert.equal(queuedPrompts(sdk)[0].prompt.prompt, "First line");
+});
+
+test("on a touch screen the note box's one line still says what went wrong", () => {
+  const sdk = touchSdk();
+  sdk.api.addAnnotationAction({
+    id: "broken",
+    label: "Broken",
+    run: () => {
+      throw new Error("no host to ask");
+    },
+  });
+  sdk.click(appendTo(sdk.body, cell("p", "x")));
+  actionButton(sdk.card(), 0).onclick();
+  const hint = sdk.card().querySelector(".review-surface-hint");
+  assert.equal(hint.hidden, false);
+  assert.equal(hint.textContent, "no host to ask");
+});
+
+test("on a desktop Enter in the note box queues and its keyboard hint shows", () => {
+  const sdk = bootSdk();
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 12")));
+  const card = sdk.card();
+  assert.equal(card.querySelector(".review-surface-hint").hidden, false);
+  assert.equal(card.querySelector(".review-surface-hint").innerHTML, "Enter to queue &middot; Ctrl+Enter to send");
+  const textarea = card.querySelector("textarea");
+  textarea.value = "Bolder";
+  assert.equal(keydown(textarea, { key: "Enter" }), true);
+  assert.equal(queuedPrompts(sdk).length, 1);
+  const composing = sdk.posted.filter((message) => message.type === "review-surface:composing");
+  assert.equal(composing.at(-1).open, false, "queued and closed");
+});
+
+// The note box and the report box are dragged by their heading, with a mouse or a finger.
+
+function pointer(card, type, target, x, y, extra = {}) {
+  let prevented = false;
+  const event = {
+    type,
+    target,
+    pointerId: 7,
+    button: 0,
+    clientX: x,
+    clientY: y,
+    preventDefault() {
+      prevented = true;
+    },
+    stopPropagation() {},
+    ...extra,
+  };
+  for (const entry of card.listeners.filter((listener) => listener.type === type)) entry.handler(event);
+  return prevented;
+}
+
+function dragBy(card, from, dx, dy, target = card.querySelector(".review-surface-heading")) {
+  pointer(card, "pointerdown", target, from.x, from.y);
+  pointer(card, "pointermove", target, from.x + dx / 2, from.y + dy / 2);
+  pointer(card, "pointermove", target, from.x + dx, from.y + dy);
+  pointer(card, "pointerup", target, from.x + dx, from.y + dy);
+}
+
+const placed = (card) => [parseFloat(card.style.left), parseFloat(card.style.top)];
+
+// a 100 x 100 box beside the default 100 x 30 element at (10, 10), on a 1280 x 800 screen
+const NORMAL_SPOT = [122, 12];
+
+test("dragging a note box by its heading moves it by the pointer's travel, capturing the pointer", () => {
+  const sdk = bootSdk();
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 12")));
+  const card = sdk.card();
+  const captured = [];
+  card.setPointerCapture = (id) => captured.push(id);
+  assert.deepEqual(placed(card), NORMAL_SPOT);
+  dragBy(card, { x: 200, y: 20 }, 50, 100);
+  assert.deepEqual(placed(card), [172, 112]);
+  assert.deepEqual(captured, [7]);
+});
+
+test("a drag ends when the pointer's capture is lost, or a mouse moves with no button down", () => {
+  const sdk = bootSdk();
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 12")));
+  const card = sdk.card();
+  const heading = card.querySelector(".review-surface-heading");
+  pointer(card, "pointerdown", heading, 200, 20);
+  pointer(card, "lostpointercapture", heading, 200, 20);
+  pointer(card, "pointermove", heading, 260, 80);
+  assert.deepEqual(placed(card), NORMAL_SPOT, "a lost capture ends the drag");
+  assert.equal(card.classList.contains("is-dragging"), false);
+
+  // a mouse let go outside the box, where its release never reached it
+  pointer(card, "pointerdown", heading, 200, 20, { pointerType: "mouse", buttons: 1 });
+  pointer(card, "pointermove", heading, 210, 30, { pointerType: "mouse", buttons: 1 });
+  assert.deepEqual(placed(card), [NORMAL_SPOT[0] + 10, NORMAL_SPOT[1] + 10]);
+  pointer(card, "pointermove", heading, 400, 300, { pointerType: "mouse", buttons: 0 });
+  assert.deepEqual(placed(card), [NORMAL_SPOT[0] + 10, NORMAL_SPOT[1] + 10], "it does not follow a released mouse");
+  assert.equal(card.classList.contains("is-dragging"), false);
+});
+
+test("a dragged note box stays inside what shows, and may go below the starting margin, to 4 px above the keyboard", () => {
+  const sdk = bootSdk();
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 12")));
+  const card = sdk.card();
+  dragBy(card, { x: 200, y: 20 }, -2000, 5000);
+  assert.deepEqual(placed(card), [12, 800 - 100 - 4]);
+
+  const phone = bootSdk({
+    setup(sandbox) {
+      sandbox.window.innerWidth = 390;
+      sandbox.window.innerHeight = 844;
+      sandbox.window.matchMedia = (query) => ({ matches: query === "(pointer: coarse)" });
+    },
+  });
+  // the keyboard leaves the top 470 px showing
+  phone.sendChromeMessage({ type: "review-surface:visibleArea", bottom: 470 });
+  phone.click(appendTo(phone.body, cell("p", "Total: 12")));
+  const box = phone.card();
+  dragBy(box, { x: 50, y: 20 }, 0, 5000);
+  assert.equal(placed(box)[1], 470 - 100 - 4, "a box dragged by hand goes past the 30 px it starts with");
+});
+
+test("a box dragged down to the keyboard stays that close when the keyboard pushes it; one dragged higher keeps the margin", () => {
+  const phone = () =>
+    bootSdk({
+      setup(sandbox) {
+        sandbox.window.innerWidth = 390;
+        sandbox.window.innerHeight = 844;
+      },
+    });
+  const low = phone();
+  low.sendChromeMessage({ type: "review-surface:visibleArea", bottom: 470 });
+  low.click(appendTo(low.body, cell("p", "Total: 12")));
+  dragBy(low.card(), { x: 50, y: 20 }, 0, 5000);
+  assert.equal(placed(low.card())[1], 470 - 100 - 4);
+  low.sendChromeMessage({ type: "review-surface:visibleArea", bottom: 420 });
+  assert.equal(placed(low.card())[1], 420 - 100 - 4, "the room the person chose, not the 30 px it started with");
+
+  const high = phone();
+  high.click(appendTo(high.body, cell("p", "Total: 12")));
+  dragBy(high.card(), { x: 50, y: 20 }, 0, 300);
+  high.sendChromeMessage({ type: "review-surface:visibleArea", bottom: 300 });
+  assert.equal(placed(high.card())[1], 300 - 100 - 30, "pushed by the keyboard, it keeps the usual margin");
+});
+
+test("after a drag a change in what shows only keeps the box inside it, and never puts it back by its element", () => {
+  const sdk = bootSdk();
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 12")));
+  const card = sdk.card();
+  dragBy(card, { x: 200, y: 20 }, 300, 488);
+  assert.deepEqual(placed(card), [422, 500]);
+  sdk.sendChromeMessage({ type: "review-surface:visibleArea", bottom: 400 });
+  assert.deepEqual(placed(card), [422, 400 - 100 - 12], "pushed up, not back beside its element");
+  sdk.sendChromeMessage({ type: "review-surface:visibleArea", bottom: 0 });
+  assert.deepEqual(placed(card), [422, 500], "back where it was dragged once there is room");
+  sdk.resize();
+  assert.deepEqual(placed(card), [422, 500]);
+});
+
+test("a box opened after one was dragged starts in the normal spot", () => {
+  const sdk = bootSdk();
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 12")));
+  dragBy(sdk.card(), { x: 200, y: 20 }, 300, 300);
+  sdk.card().querySelector(".review-surface-cancel").onclick();
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 13")));
+  assert.deepEqual(placed(sdk.card()), NORMAL_SPOT);
+});
+
+test("pressing the text field or a button of the note box does not drag it", () => {
+  const sdk = bootSdk();
+  sdk.click(appendTo(sdk.body, cell("p", "Total: 12")));
+  const card = sdk.card();
+  const captured = [];
+  card.setPointerCapture = (id) => captured.push(id);
+  for (const part of ["textarea", ".review-surface-send", ".review-surface-cancel", ".review-surface-attach"]) {
+    const target = card.querySelector(part);
+    assert.equal(pointer(card, "pointerdown", target, 200, 20), false, `${part} keeps its own press`);
+    pointer(card, "pointermove", target, 400, 300);
+    pointer(card, "pointerup", target, 400, 300);
+    assert.deepEqual(placed(card), NORMAL_SPOT, `${part} does not move the box`);
+  }
+  assert.deepEqual(captured, []);
+});
+
+test("the report box is dragged by its heading too, and a new one starts in the normal spot", () => {
+  const { sdk, paragraph } = reportingSdk(REPORT_MODE);
+  sdk.click(paragraph);
+  const { box } = reportBox(sdk);
+  const heading = box.querySelector(".review-surface-heading");
+  const start = placed(box);
+  dragBy(box, { x: 200, y: 20 }, 40, 60, heading);
+  assert.deepEqual(placed(box), [start[0] + 40, start[1] + 60]);
+  sdk.sendChromeMessage({ type: "review-surface:visibleArea", bottom: 300 });
+  assert.deepEqual(placed(box), [start[0] + 40, Math.min(start[1] + 60, 300 - box.offsetHeight - 12)]);
+  reportBox(sdk).one("review-surface-report-plain").onclick();
+  sdk.click(paragraph);
+  const reopened = reportBox(sdk).box;
+  assert.notEqual(reopened, box, "a new box opened");
+  assert.deepEqual(placed(reopened), start);
+});
+
+test("the page keeps its own font size on a phone: no text autosizing", () => {
+  const sdk = bootSdk();
+  const styles = descendants(sdk.body.parentElement).filter((el) => el.tagName === "STYLE");
+  assert.ok(
+    styles.some((style) =>
+      /:where\(html\)\{-webkit-text-size-adjust:100%;text-size-adjust:100%\}/.test(style.textContent),
+    ),
+    "a style in the page sets text-size-adjust to 100%",
+  );
+});
+
+// The empty note box names what was clicked, in a reader's words: "this paragraph", "this link".
+test("the note box's placeholder names the kind of element clicked", () => {
+  const sdk = bootSdk();
+  const said = (tag) => {
+    const el = appendTo(sdk.body, cell(tag, "Some words"));
+    sdk.click(el);
+    const card = sdk.card();
+    const text = /<textarea placeholder="([^"]*)"/.exec(String(card.innerHTML))?.[1];
+    card.querySelector(".review-surface-cancel")?.onclick?.();
+    return text;
+  };
+  assert.equal(said("p"), "Tell the agent what to do about this paragraph...");
+  assert.equal(said("h2"), "Tell the agent what to do about this heading...");
+  assert.equal(said("li"), "Tell the agent what to do about this list item...");
+  assert.equal(said("span"), "Tell the agent what to do about this element...");
+});
+
+// A queued note's marker opens a preview beside its element. With a note box open near it, the
+// preview keeps clear of the box on a wide screen; a phone keeps its own placement.
+
+function sdkWithNoteMarker(width) {
+  /** @type {any} */
+  let ElementClass = null;
+  const sdk = bootSdk({
+    setup(sandbox) {
+      sandbox.window.innerWidth = width;
+      sandbox.window.innerHeight = 800;
+      ElementClass = sandbox.Element;
+    },
+  });
+  // the annotated element, at 600-900 x 300-340 (a phone gets one across its width)
+  const target = Object.setPrototypeOf(cell("p", "Total: 12"), ElementClass.prototype);
+  target.getBoundingClientRect = () => (width >= 640 ? rectOf(600, 300, 300, 40) : rectOf(10, 300, 370, 40));
+  appendTo(sdk.body, target);
+  sdk.setDocumentQuery((selector) => (selector === "p#total" ? target : null));
+  sdk.sendChromeMessage({
+    type: "review-surface:annotationMarkers",
+    markers: [{ index: 0, selector: "p#total", text: "Make it 12" }],
+  });
+  const shadows = () => sdk.body.parentElement.children.flatMap((child) => child.shadowRoot?.children || []);
+  const marker = shadows().find((el) => el.className === "review-surface-note-marker");
+  assert.ok(marker, "the queued note has its marker");
+  marker.getBoundingClientRect = () => (width >= 640 ? rectOf(884, 292, 14, 14) : rectOf(364, 292, 14, 14));
+  return {
+    sdk,
+    openPreview() {
+      fire(marker, "click", { stopPropagation() {} });
+      const preview = shadows().find((el) => el.className === "review-surface-note-preview");
+      assert.ok(preview, "the marker opens its preview");
+      return preview;
+    },
+    // a note box opened on another element, standing where the test puts it
+    openBox(rect) {
+      sdk.click(appendTo(sdk.body, cell("h2", "Other")));
+      const card = sdk.card();
+      card.getBoundingClientRect = () => rect;
+      return card;
+    },
+  };
+}
+
+test("with no note box open, a note's preview goes beside its element, on the right", () => {
+  const { openPreview } = sdkWithNoteMarker(1280);
+  const preview = openPreview();
+  assert.deepEqual([preview.style.left, preview.style.top], ["908px", "300px"]);
+});
+
+// the fake preview is 100 x 100; the screen 1280 x 800
+const previewAt = (preview) => ({ left: parseFloat(preview.style.left), top: parseFloat(preview.style.top) });
+const coversOf = (at, box) =>
+  Math.max(0, Math.min(at.left + 100, box.right) - Math.max(at.left, box.left)) *
+  Math.max(0, Math.min(at.top + 100, box.bottom) - Math.max(at.top, box.top));
+
+test("on a wide screen a note's preview keeps clear of an open note box: it slides up its own side, just past the box", () => {
+  const { openPreview, openBox } = sdkWithNoteMarker(1280);
+  // the box stands right of the element, where the preview would open (908, 300)
+  const box = rectOf(912, 280, 320, 260);
+  openBox(box);
+  const at = previewAt(openPreview());
+  assert.deepEqual(at, { left: 908, top: 172 }, "still right of the element, 8 px above the box");
+  assert.equal(coversOf(at, box), 0);
+});
+
+test("on a wide screen the preview stays on its side even when a spot on another side is nearer", () => {
+  const { openPreview, openBox } = sdkWithNoteMarker(1280);
+  const box = rectOf(912, 280, 320, 260);
+  openBox(box);
+  const at = previewAt(openPreview());
+  // under the element (798, 348) is clear of the box too, and only 120 px from (908, 300)
+  const below = { left: 798, top: 348 };
+  assert.equal(coversOf(below, box), 0);
+  assert.ok(Math.hypot(below.left - 908, below.top - 300) < Math.hypot(at.left - 908, at.top - 300));
+  assert.ok(at.left >= 900, `the preview at ${JSON.stringify(at)} stays right of the element`);
+});
+
+test("on a wide screen, with a box over the element's row, the preview takes the least move on its side", () => {
+  const { openPreview, openBox } = sdkWithNoteMarker(1280);
+  // a wide box over the element: above it (908, 72) is nearer than past its right edge (1148, 300)
+  const box = rectOf(380, 180, 760, 400);
+  openBox(box);
+  const at = previewAt(openPreview());
+  assert.deepEqual(at, { left: 908, top: 72 });
+  assert.equal(coversOf(at, box), 0);
+});
+
+test("on a wide screen, only when no spot on its side is clear, the preview takes the nearest clear spot elsewhere", () => {
+  const { openPreview, openBox } = sdkWithNoteMarker(1280);
+  // a box filling the right of the screen from top to bottom: nothing on the element's right is clear
+  const box = rectOf(912, 12, 320, 776);
+  openBox(box);
+  const at = previewAt(openPreview());
+  // under the element, slid just left of the box (804, 348): nearer than its far left (492, 300)
+  assert.deepEqual(at, { left: 804, top: 348 });
+  assert.equal(coversOf(at, box), 0);
+  assert.ok(at.top + 100 <= 788 && at.top >= 12 && at.left >= 12 && at.left + 100 <= 1268, "and inside what shows");
+});
+
+test("on a phone a note's preview keeps its own placement while a note box is open", () => {
+  const without = sdkWithNoteMarker(390).openPreview();
+  const { openPreview, openBox } = sdkWithNoteMarker(390);
+  openBox(rectOf(12, 340, 366, 260));
+  const preview = openPreview();
+  assert.deepEqual([preview.style.left, preview.style.top], [without.style.left, without.style.top]);
 });

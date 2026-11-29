@@ -30,3 +30,22 @@ export function expandButtonPosition(rect, viewport) {
     top: Math.max(inset, Math.min(top, viewport.height - size - inset)),
   };
 }
+
+/**
+ * The address a link opens when it points at an image file, or "" when it points elsewhere: an
+ * http(s) address whose path ends in a picture's extension (any case; the query and hash do not
+ * count). Such a link opens in the full-size view instead of replacing the page.
+ * @param {unknown} href
+ * @param {string} base
+ */
+export function imageLinkUrl(href, base) {
+  if (typeof href !== "string" || !href.trim()) return "";
+  let url;
+  try {
+    url = new URL(href, base);
+  } catch {
+    return "";
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+  return /\.(?:png|jpe?g|gif|webp|avif|svg)$/i.test(url.pathname) ? url.href : "";
+}
