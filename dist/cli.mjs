@@ -6822,7 +6822,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
         top = clampTop(draggedTo.top, Math.max(DRAGGED_EDGE, below));
       } else if (viewWidth < 640) {
         left = clampLeft(rect.left);
-        top = tallerThanShows && rect.bottom + 8 + height > viewBottom - bottomMargin ? byClick() : clampTop(rect.bottom + 8);
+        top = tallerThanShows ? byClick() : clampTop(rect.bottom + 8);
       } else {
         const fitsRight = rect.right + gap + width <= viewWidth - 12;
         const fitsLeft = rect.left - gap - width >= 12;
@@ -6838,15 +6838,15 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
         } else if (preferRight ? fitsLeft : fitsRight) {
           left = preferRight ? rect.left - gap - width : rect.right + gap;
           top = sideTop;
+        } else if (tallerThanShows) {
+          left = nearLeft;
+          top = byClick();
         } else if (preferBelow ? fitsBelow : fitsAbove) {
           left = nearLeft;
           top = preferBelow ? rect.bottom + gap : rect.top - gap - height;
         } else if (preferBelow ? fitsAbove : fitsBelow) {
           left = nearLeft;
           top = preferBelow ? rect.top - gap - height : rect.bottom + gap;
-        } else if (tallerThanShows) {
-          left = nearLeft;
-          top = byClick();
         } else {
           left = nearLeft;
           top = viewBottom - rect.bottom >= rect.top - viewTop ? clampTop(rect.bottom + gap) : clampTop(rect.top - gap - height);
