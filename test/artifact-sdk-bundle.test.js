@@ -2291,3 +2291,27 @@ test("on a phone a note's preview keeps its own placement while a note box is op
   const preview = openPreview();
   assert.deepEqual([preview.style.left, preview.style.top], [without.style.left, without.style.top]);
 });
+
+// An element as tall as what shows (the page's body) has no room above or under it on screen:
+// the box opens by the click, as it did before boxes sat beside their element.
+test("a note on an element taller than the screen opens by the click, under it or else above it", () => {
+  const sdk = bootSdk();
+  const body = appendTo(sdk.body, cell("div", "The whole page"));
+  body.getBoundingClientRect = () => rectOf(0, -200, 1280, 3000);
+  sdk.click(body, { clientX: 600, clientY: 400 });
+  assert.deepEqual(placed(sdk.card()), [560, 412], "under the click, not at the top or bottom of the screen");
+
+  const low = bootSdk();
+  const lowBody = appendTo(low.body, cell("div", "The whole page"));
+  lowBody.getBoundingClientRect = () => rectOf(0, -200, 1280, 3000);
+  low.click(lowBody, { clientX: 600, clientY: 760 });
+  assert.deepEqual(placed(low.card()), [560, 760 - 12 - 100], "above the click when there is no room under it");
+});
+
+test("on a phone a note on an element taller than the screen opens under the tap", () => {
+  const sdk = phoneSdk();
+  const body = appendTo(sdk.body, cell("div", "The whole page"));
+  body.getBoundingClientRect = () => rectOf(0, -200, 390, 3000);
+  sdk.click(body, { clientX: 200, clientY: 500 });
+  assert.equal(placed(sdk.card())[1], 512, "under the tap, not at the bottom of the screen");
+});
