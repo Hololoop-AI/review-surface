@@ -2673,7 +2673,8 @@ export function createArtifactSdk(
   // card's size and the visible area vary between calls. On a wide screen, beside the element,
   // on the side nearer the click, with a small margin (else the far side, else below or above -
   // nearer the click first - and only overlapping when nothing fits). A phone keeps its own
-  // placement: below the element, kept inside what shows.
+  // placement: below the element, kept inside what shows. An element as tall as what shows is
+  // the exception on both: once no side fits (always, on a phone) the box goes by the click.
   function cardPositioner(card, rect, clickPoint) {
     const point = clickPoint && Number.isFinite(clickPoint.x) ? clickPoint : null;
     // The chrome hears when the box's text field gains or loses focus: a phone keyboard comes
@@ -2791,6 +2792,13 @@ export function createArtifactSdk(
       const clampTop = (/** @type {number} */ y, below = bottomMargin) =>
         Math.max(viewTop + 12, Math.min(y, viewBottom - height - below));
       const at = point || { x: rect.left + rect.width / 2, y: rect.top + Math.min(rect.height, 40) / 2 };
+      // an element as tall as what shows (the page's body, a long section) has its edges a screen
+      // away from the click: the box goes by the click instead, under it or else above it
+      const byClick = () => {
+        const under = at.y + gap;
+        return under + height <= viewBottom - bottomMargin ? clampTop(under) : clampTop(at.y - gap - height);
+      };
+      const tallerThanShows = rect.height >= viewBottom - viewTop;
       let left;
       let top;
       if (draggedTo) {
@@ -2803,7 +2811,7 @@ export function createArtifactSdk(
         // a phone keeps the placement it had: under the element, kept inside what shows (so
         // above the keyboard once it opens), never scrolling the page
         left = clampLeft(rect.left);
-        top = clampTop(rect.bottom + 8);
+        top = tallerThanShows ? byClick() : clampTop(rect.bottom + 8);
       } else {
         const fitsRight = rect.right + gap + width <= viewWidth - 12;
         const fitsLeft = rect.left - gap - width >= 12;
@@ -2819,6 +2827,11 @@ export function createArtifactSdk(
         } else if (preferRight ? fitsLeft : fitsRight) {
           left = preferRight ? rect.left - gap - width : rect.right + gap;
           top = sideTop;
+        } else if (tallerThanShows) {
+          // an edge of it may be on screen with room past it, but that edge can be a screen away
+          // from the click: the click wins
+          left = nearLeft;
+          top = byClick();
         } else if (preferBelow ? fitsBelow : fitsAbove) {
           left = nearLeft;
           top = preferBelow ? rect.bottom + gap : rect.top - gap - height;

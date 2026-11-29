@@ -2291,3 +2291,73 @@ test("on a phone a note's preview keeps its own placement while a note box is op
   const preview = openPreview();
   assert.deepEqual([preview.style.left, preview.style.top], [without.style.left, without.style.top]);
 });
+
+// An element as tall as what shows (the page's body) has no room above or under it on screen:
+// the box opens by the click, as it did before boxes sat beside their element.
+test("a note on an element taller than the screen opens by the click, under it or else above it", () => {
+  const sdk = bootSdk();
+  const body = appendTo(sdk.body, cell("div", "The whole page"));
+  body.getBoundingClientRect = () => rectOf(0, -200, 1280, 3000);
+  sdk.click(body, { clientX: 600, clientY: 400 });
+  assert.deepEqual(placed(sdk.card()), [560, 412], "under the click, not at the top or bottom of the screen");
+
+  const low = bootSdk();
+  const lowBody = appendTo(low.body, cell("div", "The whole page"));
+  lowBody.getBoundingClientRect = () => rectOf(0, -200, 1280, 3000);
+  low.click(lowBody, { clientX: 600, clientY: 760 });
+  assert.deepEqual(placed(low.card()), [560, 760 - 12 - 100], "above the click when there is no room under it");
+});
+
+test("on a phone a note on an element taller than the screen opens under the tap", () => {
+  const sdk = phoneSdk();
+  const body = appendTo(sdk.body, cell("div", "The whole page"));
+  body.getBoundingClientRect = () => rectOf(0, -200, 390, 3000);
+  sdk.click(body, { clientX: 200, clientY: 500 });
+  assert.equal(placed(sdk.card())[1], 512, "under the tap, not at the bottom of the screen");
+});
+
+test("a note on a tall element with one edge on screen still opens by the click", () => {
+  const top = bootSdk();
+  const margined = appendTo(top.body, cell("div", "The whole page"));
+  margined.getBoundingClientRect = () => rectOf(0, 8, 1280, 3000);
+  top.click(margined, { clientX: 600, clientY: 700 });
+  assert.deepEqual(placed(top.card()), [560, 700 - 12 - 100], "above the click, not at the top of the screen");
+
+  const end = bootSdk();
+  const scrolled = appendTo(end.body, cell("div", "The whole page"));
+  scrolled.getBoundingClientRect = () => rectOf(0, -2210, 1280, 3000);
+  end.click(scrolled, { clientX: 600, clientY: 300 });
+  assert.deepEqual(placed(end.card()), [560, 312], "under the click, not at the bottom of the screen");
+});
+
+test("on a phone a note on a tall element whose top is on screen opens under the tap", () => {
+  const sdk = phoneSdk();
+  const body = appendTo(sdk.body, cell("div", "The whole page"));
+  body.getBoundingClientRect = () => rectOf(0, 8, 390, 3000);
+  sdk.click(body, { clientX: 200, clientY: 300 });
+  assert.equal(placed(sdk.card())[1], 312, "under the tap, not at the bottom of the screen");
+});
+
+test("a note on a tall element opens by the click even when its edge on screen has room past it", () => {
+  // a long main under a 130 px header, clicked near the bottom of the screen
+  const sdk = bootSdk();
+  const main = appendTo(sdk.body, cell("div", "The long main"));
+  main.getBoundingClientRect = () => rectOf(0, 130, 1280, 3000);
+  sdk.click(main, { clientX: 600, clientY: 680 });
+  assert.deepEqual(placed(sdk.card()), [560, 680 - 12 - 100], "by the click, not above the element at the top");
+
+  // its bottom on screen at 600, clicked near the top
+  const end = bootSdk();
+  const tail = appendTo(end.body, cell("div", "The long main"));
+  tail.getBoundingClientRect = () => rectOf(0, -2400, 1280, 3000);
+  end.click(tail, { clientX: 600, clientY: 50 });
+  assert.deepEqual(placed(end.card()), [560, 62], "under the click, not under the element's end");
+});
+
+test("on a phone a note on a tall element whose end is on screen opens under the tap, not under its end", () => {
+  const sdk = phoneSdk();
+  const main = appendTo(sdk.body, cell("div", "The long main"));
+  main.getBoundingClientRect = () => rectOf(0, -2400, 390, 3000);
+  sdk.click(main, { clientX: 200, clientY: 60 });
+  assert.equal(placed(sdk.card())[1], 72);
+});
