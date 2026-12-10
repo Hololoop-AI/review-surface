@@ -4943,24 +4943,24 @@ function isNearTotalOcclusion({ occludedSamples, totalSamples, minSamples = 5, m
   const total = Number(totalSamples);
   return Number.isFinite(occluded) && Number.isFinite(total) && total >= minSamples && occluded / total >= minRatio;
 }
-function attachmentSizeError(size, maxBytes, noun = "Image") {
+function attachmentSizeError(size, maxBytes) {
   const cap = Number(maxBytes);
   if (!Number.isFinite(cap) || cap <= 0) return "";
   const n = Number(size);
   if (!Number.isFinite(n) || n <= cap) return "";
   const limit = cap >= 1024 * 1024 ? Math.round(cap / (1024 * 1024)) + " MB" : Math.round(cap / 1024) + " KB";
-  return noun + " is larger than the " + limit + " limit";
+  return "File is larger than the " + limit + " limit";
 }
 function classifyAttachmentBatch(files, options = {}) {
-  const { currentCount = 0, maxCount = Infinity, maxBytes = 0, accepted = {} } = options;
+  const { currentCount = 0, maxCount = Infinity, maxBytes = 0 } = options;
   const decisions = [];
   let count = currentCount;
   for (const file of Array.from(files || [])) {
-    if (!file || !accepted[file.type]) {
+    if (!file) {
       decisions.push({ kind: "skip" });
       continue;
     }
-    const error = attachmentSizeError(file.size, maxBytes, options.noun || "Image");
+    const error = attachmentSizeError(file.size, maxBytes);
     if (error) {
       decisions.push({ kind: "error", error, file });
       continue;
@@ -4974,45 +4974,28 @@ function classifyAttachmentBatch(files, options = {}) {
   }
   return decisions;
 }
-function partitionDroppedFiles(dataTransfer, acceptedMime) {
-  const accepted = acceptedMime || {};
-  const images = [];
-  const unsupported = [];
-  if (!dataTransfer) return { images, unsupported };
+function transferredFiles(dataTransfer) {
+  if (!dataTransfer) return [];
   const files = Array.from(dataTransfer.files || []).filter(Boolean);
-  for (const file of files) {
-    if (accepted[file.type]) images.push(file);
-    else unsupported.push(file.name || "file");
-  }
-  if (!files.length) {
-    for (const item of Array.from(dataTransfer.items || [])) {
-      if (!item || item.kind !== "file") continue;
-      if (accepted[item.type]) {
-        const file = item.getAsFile();
-        if (file) images.push(file);
-      } else {
-        unsupported.push("file");
-      }
-    }
-  }
-  return { images, unsupported };
+  if (files.length) return files;
+  return Array.from(dataTransfer.items || []).filter((item) => item && item.kind === "file").map((item) => item.getAsFile()).filter(Boolean);
 }
 function acceptedImageTypes(list) {
   const named = (Array.isArray(list) ? list : []).map(String).filter(Boolean);
   const mimes = named.length ? named : ["image/png", "image/jpeg", "image/webp"];
   const accepted = {};
   for (const mime of mimes) accepted[mime] = true;
-  return { mimes, accepted, accept: mimes.join(",") };
+  return { mimes, accepted };
 }
-function planClipboardPaste(clipboardData, acceptedMime) {
-  const { images } = partitionDroppedFiles(clipboardData, acceptedMime);
+function planClipboardPaste(clipboardData) {
+  const files = transferredFiles(clipboardData);
   const text = clipboardData && clipboardData.getData ? clipboardData.getData("text/plain") : "";
   const lines = String(text).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const names = images.map((file) => String(file && file.name || "")).filter(Boolean);
+  const names = files.map((file) => String(file && file.name || "")).filter(Boolean);
   const keepTextPaste = lines.length > 0 && !(names.length > 0 && lines.every(
     (line) => names.some((name) => line === name || line.endsWith("/" + name) || line.endsWith("\\" + name))
   ));
-  return { images, keepTextPaste };
+  return { files, keepTextPaste };
 }
 function isTrustedAttachmentResult(event, context = {}) {
   if (!event || !context.parentWindow || event.source !== context.parentWindow) return false;
@@ -5024,13 +5007,10 @@ function isTrustedAttachmentResult(event, context = {}) {
 function deriveAttachmentNoticeState(state = {}) {
   const itemCount = Number(state.itemCount) || 0;
   const maxCount = Number(state.maxCount) || 0;
-  const file = state.noun === "file";
-  if (state.queueBlocked && state.hasPending)
-    return "Waiting for " + (file ? "a file" : "an image") + " to finish uploading\u2026";
-  if (state.queueBlocked && state.hasErrors)
-    return (file ? "A file" : "An image") + " couldn't be attached. Retry or remove it before queuing.";
+  if (state.queueBlocked && state.hasPending) return "Waiting for a file to finish uploading\u2026";
+  if (state.queueBlocked && state.hasErrors) return "A file couldn't be attached. Retry or remove it before queuing.";
   if (state.capRejected && maxCount > 0 && itemCount >= maxCount)
-    return "You can attach up to " + maxCount + " " + (file ? "file" : "image") + (maxCount === 1 ? "" : "s") + ".";
+    return "You can attach up to " + maxCount + " file" + (maxCount === 1 ? "" : "s") + ".";
   return "";
 }
 var ANNOTATION_ACTION_LIMIT = 4;
@@ -5079,21 +5059,14 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
   const ATTACHMENT_MAX_COUNT = Number.isFinite(options.maxAttachmentCount) && options.maxAttachmentCount > 0 ? options.maxAttachmentCount : 4;
   const ATTACHMENT_MAX_BYTES = Number.isFinite(options.maxAttachmentBytes) && options.maxAttachmentBytes > 0 ? options.maxAttachmentBytes : 0;
   const ATTACHMENT_IMAGE_TYPES = acceptedImageTypes(options.acceptedImageMime);
-  const ATTACH_ANY_FILE = options.acceptsAnyFile === true;
-  const ATTACHMENT_ACCEPTED_MIME = ATTACH_ANY_FILE ? new Proxy(
-    /** @type {Record<string, boolean>} */
-    {},
-    { get: () => true }
-  ) : ATTACHMENT_IMAGE_TYPES.accepted;
-  const ATTACH_NOUN = ATTACH_ANY_FILE ? "file" : "image";
   const FILE_GLYPH = '<span class="review-surface-attachment-thumb review-surface-attachment-file" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg></span>';
   const ATTACHMENT_NONCE = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : "n" + Math.random().toString(36).slice(2) + Date.now().toString(36);
   let attachmentLocalCounter = 0;
   let activeAttachments = null;
   const REMOVE_ICON = '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
   function attachmentChipHtml(item, index) {
-    const name = escapeAnnotationText(item.name || "image");
-    const thumb = item.url ? '<img class="review-surface-attachment-thumb" src="' + escapeAnnotationText(item.url) + '" alt="">' : ATTACH_ANY_FILE ? FILE_GLYPH : '<span class="review-surface-attachment-thumb review-surface-attachment-thumb-empty" aria-hidden="true"></span>';
+    const name = escapeAnnotationText(item.name || "file");
+    const thumb = item.url ? '<img class="review-surface-attachment-thumb" src="' + escapeAnnotationText(item.url) + '" alt="">' : FILE_GLYPH;
     let status = "";
     if (item.status === "uploading") status = '<span class="review-surface-attachment-status">Uploading\u2026</span>';
     else if (item.status === "error")
@@ -5117,8 +5090,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
           capRejected,
           queueBlocked,
           hasPending: hasPending(),
-          hasErrors: hasErrors(),
-          noun: ATTACH_NOUN
+          hasErrors: hasErrors()
         })
       );
       listEl.innerHTML = items.map((item, index) => attachmentChipHtml(item, index)).join("");
@@ -5147,7 +5119,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       }).catch(() => {
         if (!items.includes(item)) return;
         item.status = "error";
-        item.error = "Could not read image";
+        item.error = "Could not read file";
         render();
       });
     }
@@ -5156,9 +5128,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       const decisions = classifyAttachmentBatch(files, {
         currentCount: items.length,
         maxCount: ATTACHMENT_MAX_COUNT,
-        maxBytes: ATTACHMENT_MAX_BYTES,
-        accepted: ATTACHMENT_ACCEPTED_MIME,
-        noun: ATTACH_ANY_FILE ? "File" : "Image"
+        maxBytes: ATTACHMENT_MAX_BYTES
       });
       const toUpload = [];
       let added = false;
@@ -5169,7 +5139,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
           items.push({
             localId: "att-" + ++attachmentLocalCounter,
             file: null,
-            name: decision.file?.name || "image",
+            name: decision.file?.name || "file",
             mime: "",
             status: "error",
             id: "",
@@ -5180,7 +5150,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
           const item = {
             localId: "att-" + ++attachmentLocalCounter,
             file: decision.file,
-            name: decision.file.name || ATTACH_NOUN,
+            name: decision.file.name || "file",
             mime: decision.file.type || "application/octet-stream",
             status: "uploading",
             id: "",
@@ -5207,23 +5177,18 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     function retryAt(index) {
       if (items[index] && items[index].file) upload(items[index]);
     }
-    function rejectUnsupportedBatch(names) {
-      for (const name of names || []) {
-        items.push({
-          localId: "att-" + ++attachmentLocalCounter,
-          file: null,
-          name: name || "file",
-          mime: "",
-          status: "error",
-          id: "",
-          error: "UNSUPPORTED_TYPE",
-          url: ""
-        });
-      }
-      render();
-    }
     function rejectUnsupported(name) {
-      rejectUnsupportedBatch([name]);
+      items.push({
+        localId: "att-" + ++attachmentLocalCounter,
+        file: null,
+        name: name || "file",
+        mime: "",
+        status: "error",
+        id: "",
+        error: "UNSUPPORTED_TYPE",
+        url: ""
+      });
+      render();
     }
     function handleResult(localId, ok, id, error) {
       const item = items.find((entry) => entry.localId === localId);
@@ -5263,7 +5228,6 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     return {
       addFiles,
       rejectUnsupported,
-      rejectUnsupportedBatch,
       handleResult,
       collectReady,
       hasReady,
@@ -6728,7 +6692,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     document.documentElement.appendChild(host);
     shadow = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
-    style.textContent = `:host{all:initial;position:fixed;z-index:2147483647;left:0;top:0;color-scheme:dark;--ink-900:#0f1115;--ink-800:#11141a;--ink-700:#171a21;--ink-600:#1c212b;--steel-700:#2a2f3a;--steel-600:#303745;--steel-500:#3c4557;--steel-400:#8c96aa;--steel-300:#aeb6c6;--steel-200:#b9c0cf;--steel-100:#d8deea;--cream-50:#fffbf3;--cream-100:#f7f3ea;--cream-200:#e8e1cf;--brass-500:#f4c95d;--brass-400:#ffd877;--brass-ink:#17130a;--bg:var(--ink-900);--bg-panel:var(--ink-800);--bg-elevated:var(--ink-600);--fg:var(--cream-100);--fg-faint:var(--steel-300);--border:var(--steel-600);--accent:#f4c95d;--accent-hover:#ffd877;--font-sans:Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--font-mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--radius-md:10px;--radius-xl:14px;--shadow-floating:0 20px 70px rgba(0,0,0,.35);font-family:var(--font-sans)}*{box-sizing:border-box}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.review-surface-text-highlight{position:fixed;pointer-events:none;background:color-mix(in srgb,var(--accent) 28%,transparent);border-radius:2px;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}.review-surface-annotation-card{position:fixed;display:flex;flex-direction:column;width:min(320px,calc(100vw - 24px));padding:12px;border-radius:var(--radius-xl);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:14px/1.4 var(--font-sans)}.review-surface-annotation-card>*,.review-surface-card-fields>*{flex:0 0 auto}.review-surface-heading{font-weight:700;margin-bottom:6px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}.review-surface-annotation-card.is-dragging,.review-surface-annotation-card.is-dragging .review-surface-heading{cursor:grabbing}.review-surface-card-fields{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:-4px;padding:4px}.review-surface-report-body,.review-surface-report-done{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}.review-surface-report-notice{min-height:0;overflow-y:auto}.review-surface-annotation-card textarea{width:100%;height:86px;min-height:44px;max-height:min(40vh,260px);resize:vertical;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--fg) 28%,transparent) transparent;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg);color:var(--fg);padding:9px;font:inherit;font-family:var(--font-sans)}.review-surface-card-fields textarea{flex:0 1000 auto}.review-surface-annotation-card textarea::-webkit-scrollbar{width:6px}.review-surface-annotation-card textarea::-webkit-scrollbar-thumb{border-radius:3px;background:color-mix(in srgb,var(--fg) 28%,transparent)}.review-surface-annotation-card textarea::placeholder{color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint{margin-top:8px;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint-alert{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-row{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}.review-surface-annotation-card button{border:0;border-radius:var(--radius-md);padding:8px 10px;font-family:var(--font-sans);font-size:13px;font-weight:700;cursor:pointer}.review-surface-annotation-card button:active{opacity:.85}.review-surface-annotation-card .review-surface-send{background:var(--accent);color:var(--brass-ink)}.review-surface-annotation-card .review-surface-send:hover{background:var(--accent-hover)}.review-surface-annotation-card .review-surface-cancel{background:var(--steel-700);color:var(--fg)}.review-surface-annotation-card .review-surface-action{background:var(--steel-700);color:var(--accent)}.review-surface-annotation-card .review-surface-action:hover{background:var(--steel-600)}.review-surface-annotation-card.is-dropping{outline:2px dashed var(--accent);outline-offset:3px}.review-surface-attachments{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:176px;overflow-y:auto}.review-surface-card-fields .review-surface-attachments{flex:0 1 auto;min-height:26px}.review-surface-attachments[hidden]{display:none}.review-surface-attachment-chip{display:flex;align-items:center;gap:8px;padding:2px 0;font-size:12px}.review-surface-attachment-thumb{width:22px;height:22px;border-radius:5px;object-fit:cover;flex:0 0 auto}.review-surface-attachment-thumb-empty{display:inline-block;background:var(--ink-700)}.review-surface-attachment-file{width:16px;height:16px;margin-left:-2px;display:grid;place-items:center;color:var(--fg-faint)}.review-surface-attachment-body{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}.review-surface-attachment-name{font-size:12px;font-weight:400;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-attachment-status{font-size:11px;color:var(--fg-faint)}.review-surface-attachment-status-error{color:var(--danger-fg,#ff9d7a)}.review-surface-attachment-retry{flex:0 0 auto;padding:4px 8px;font-size:11px;font-weight:700;border-radius:8px;background:var(--steel-700);color:var(--fg);cursor:pointer;border:0}.review-surface-attachment-remove{flex:0 0 auto;margin-left:auto;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0!important;background:transparent!important;color:var(--fg-faint);cursor:pointer;border:0}.review-surface-attachment-remove:hover{color:var(--fg)}.review-surface-attach-row{margin-top:8px}.review-surface-attachments[hidden]+.review-surface-attach-row{margin-top:14px}.review-surface-attach{display:inline-flex;align-items:center;gap:6px;padding:6px 9px!important;background:var(--steel-700)!important;color:var(--fg)!important;font-size:12px!important}.review-surface-attach:hover{background:var(--steel-600)!important}.review-surface-reveal-marker{position:fixed;pointer-events:none;border:2px solid var(--accent);border-radius:4px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 22%,transparent);animation:review-surface-reveal-pulse 2.4s var(--ease,ease-out) forwards}@keyframes review-surface-reveal-pulse{0%{opacity:0}12%{opacity:1}70%{opacity:1}100%{opacity:0}}.review-surface-image-expand{position:fixed;width:32px;height:32px;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--bg-panel) 88%,transparent);color:var(--fg);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)}.review-surface-image-expand:hover{color:var(--accent);border-color:var(--accent)}.review-surface-image-expand[hidden],.review-surface-lightbox[hidden]{display:none}.review-surface-lightbox{position:fixed;left:0;top:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;padding:2vmin;background:rgba(0,0,0,.86);cursor:zoom-out;overscroll-behavior:contain;touch-action:pinch-zoom}.review-surface-lightbox img{width:100%;height:100%;object-fit:contain;border-radius:4px;box-shadow:var(--shadow-floating)}.review-surface-annotation-card.is-nudged{animation:review-surface-nudge .32s ease-out}@keyframes review-surface-nudge{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}.review-surface-note-marker{position:absolute;width:14px;height:14px;padding:0;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--accent);cursor:pointer;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));opacity:.9}.review-surface-note-marker:hover,.review-surface-note-marker[aria-expanded=true],.review-surface-note-marker.is-active{opacity:1;transform:scale(1.15)}.review-surface-note-preview{position:fixed;width:min(300px,calc(100vw - 24px));max-height:min(320px,calc(100vh - 24px));overflow:auto;padding:8px;border-radius:var(--radius-md);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:13px/1.4 var(--font-sans)}.review-surface-note-preview[hidden],.review-surface-note-marker[hidden]{display:none}.review-surface-note-row{display:block;padding:4px 2px}.review-surface-note-row+.review-surface-note-row{border-top:1px solid var(--border)}.review-surface-note-text{white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-note-row{position:relative;padding-right:22px;cursor:pointer;border-radius:6px}.review-surface-note-row:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-note-row .review-surface-note-edit{position:absolute;top:3px;right:0;width:20px;height:20px;display:grid;place-items:center;border:0;border-radius:5px;padding:0;background:transparent;color:var(--fg-faint);cursor:pointer}.review-surface-note-row .review-surface-note-edit:hover,.review-surface-note-row .review-surface-note-edit:focus-visible{color:var(--accent)}.review-surface-report-card{--accent:var(--report);--accent-hover:var(--report);border-color:var(--report);overflow:hidden}.review-surface-report-card :focus-visible{outline:2px solid var(--report);outline-offset:2px}.review-surface-report-card textarea:focus{outline:none;border-color:color-mix(in srgb,var(--report) 60%,var(--border))}.review-surface-report-heading{display:flex;align-items:center;gap:7px;min-width:0}.review-surface-report-icon{display:flex;flex:0 0 auto;color:var(--report)}.review-surface-report-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.review-surface-report-question{margin-top:10px;font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--fg-faint)}.review-surface-report-choices{display:inline-flex;align-self:flex-start;max-width:100%;margin-top:5px;border:1px solid var(--border);border-radius:8px;overflow:hidden}.review-surface-annotation-card .review-surface-report-choice{flex:0 1 auto;min-width:0;margin:0;padding:5px 12px;border:0;border-radius:0;background:transparent;color:var(--fg);font-size:12.5px;font-weight:400;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-annotation-card .review-surface-report-choice+.review-surface-report-choice{border-left:1px solid var(--border)}.review-surface-annotation-card .review-surface-report-choice:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-annotation-card .review-surface-report-choice[aria-checked=true]{background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report);font-weight:600}.review-surface-annotation-card .review-surface-report-choice:focus-visible{outline:2px solid var(--report);outline-offset:-2px}.review-surface-report-says{margin-top:4px;font-size:11px;color:var(--fg-faint)}.review-surface-report-says[hidden]{display:none}.review-surface-report-picture{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:12px;cursor:pointer}.review-surface-report-picture input{margin:0;accent-color:var(--report)}.review-surface-report-foot,.review-surface-report-row{display:flex;align-items:center;gap:8px;margin-top:10px}.review-surface-report-foot{flex-wrap:wrap;row-gap:6px}.review-surface-report-row{justify-content:flex-end}.review-surface-report-hint{flex:1 1 auto;min-width:0;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-report-foot .review-surface-report-plain{margin-left:auto}.review-surface-report-hint.is-error{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main,.review-surface-annotation-card .review-surface-report-plain{flex:0 0 auto;display:inline-block;margin:0;border-radius:8px;padding:6px 12px;font-family:var(--font-sans);font-size:13px;line-height:1.4;text-decoration:none;cursor:pointer}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main{padding:6px 14px;font-weight:600;border:1px solid var(--report);background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report)}.review-surface-annotation-card .review-surface-report-send:hover:not(:disabled),.review-surface-annotation-card .review-surface-report-main:hover{background:color-mix(in srgb,var(--report) 22%,transparent)}.review-surface-annotation-card .review-surface-report-send:disabled{opacity:.45;cursor:not-allowed}.review-surface-annotation-card .review-surface-report-plain{font-weight:400;border:1px solid var(--border);background:transparent;color:var(--fg)}.review-surface-annotation-card .review-surface-report-plain:hover{border-color:var(--fg-faint)}.review-surface-report-notice{margin-top:2px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-report-countdown{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--report);transform-origin:left center;animation:review-surface-report-countdown var(--report-countdown,8s) linear forwards;transition:translate .18s ease}.review-surface-report-countdown.is-held{animation-play-state:paused;translate:0 100%}@media (prefers-reduced-motion:reduce){.review-surface-report-countdown{transition:none}.review-surface-report-countdown.is-held{translate:none}}@keyframes review-surface-report-countdown{from{transform:scaleX(1)}to{transform:scaleX(0)}}`;
+    style.textContent = `:host{all:initial;position:fixed;z-index:2147483647;left:0;top:0;color-scheme:dark;--ink-900:#0f1115;--ink-800:#11141a;--ink-700:#171a21;--ink-600:#1c212b;--steel-700:#2a2f3a;--steel-600:#303745;--steel-500:#3c4557;--steel-400:#8c96aa;--steel-300:#aeb6c6;--steel-200:#b9c0cf;--steel-100:#d8deea;--cream-50:#fffbf3;--cream-100:#f7f3ea;--cream-200:#e8e1cf;--brass-500:#f4c95d;--brass-400:#ffd877;--brass-ink:#17130a;--bg:var(--ink-900);--bg-panel:var(--ink-800);--bg-elevated:var(--ink-600);--fg:var(--cream-100);--fg-faint:var(--steel-300);--border:var(--steel-600);--accent:#f4c95d;--accent-hover:#ffd877;--font-sans:Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--font-mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--radius-md:10px;--radius-xl:14px;--shadow-floating:0 20px 70px rgba(0,0,0,.35);font-family:var(--font-sans)}*{box-sizing:border-box}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.review-surface-text-highlight{position:fixed;pointer-events:none;background:color-mix(in srgb,var(--accent) 28%,transparent);border-radius:2px;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}.review-surface-annotation-card{position:fixed;display:flex;flex-direction:column;width:min(320px,calc(100vw - 24px));padding:12px;border-radius:var(--radius-xl);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:14px/1.4 var(--font-sans)}.review-surface-annotation-card>*,.review-surface-card-fields>*{flex:0 0 auto}.review-surface-heading{font-weight:700;margin-bottom:6px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}.review-surface-annotation-card.is-dragging,.review-surface-annotation-card.is-dragging .review-surface-heading{cursor:grabbing}.review-surface-card-fields{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:-4px;padding:4px}.review-surface-report-body,.review-surface-report-done{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}.review-surface-report-notice{min-height:0;overflow-y:auto}.review-surface-annotation-card textarea{width:100%;height:86px;min-height:44px;max-height:min(40vh,260px);resize:vertical;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--fg) 28%,transparent) transparent;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg);color:var(--fg);padding:9px;font:inherit;font-family:var(--font-sans)}.review-surface-card-fields textarea{flex:0 1000 auto}.review-surface-annotation-card textarea::-webkit-scrollbar{width:6px}.review-surface-annotation-card textarea::-webkit-scrollbar-thumb{border-radius:3px;background:color-mix(in srgb,var(--fg) 28%,transparent)}.review-surface-annotation-card textarea::placeholder{color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint{margin-top:8px;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint-alert{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-row{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}.review-surface-annotation-card button{border:0;border-radius:var(--radius-md);padding:8px 10px;font-family:var(--font-sans);font-size:13px;font-weight:700;cursor:pointer}.review-surface-annotation-card button:active{opacity:.85}.review-surface-annotation-card .review-surface-send{background:var(--accent);color:var(--brass-ink)}.review-surface-annotation-card .review-surface-send:hover{background:var(--accent-hover)}.review-surface-annotation-card .review-surface-cancel{background:var(--steel-700);color:var(--fg)}.review-surface-annotation-card .review-surface-action{background:var(--steel-700);color:var(--accent)}.review-surface-annotation-card .review-surface-action:hover{background:var(--steel-600)}.review-surface-annotation-card.is-dropping{outline:2px dashed var(--accent);outline-offset:3px}.review-surface-attachments{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:176px;overflow-y:auto}.review-surface-card-fields .review-surface-attachments{flex:0 1 auto;min-height:26px}.review-surface-attachments[hidden]{display:none}.review-surface-attachment-chip{display:flex;align-items:center;gap:8px;padding:2px 0;font-size:12px}.review-surface-attachment-thumb{width:22px;height:22px;border-radius:5px;object-fit:cover;flex:0 0 auto}.review-surface-attachment-file{width:16px;height:16px;margin-left:-2px;display:grid;place-items:center;color:var(--fg-faint)}.review-surface-attachment-body{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}.review-surface-attachment-name{font-size:12px;font-weight:400;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-attachment-status{font-size:11px;color:var(--fg-faint)}.review-surface-attachment-status-error{color:var(--danger-fg,#ff9d7a)}.review-surface-attachment-retry{flex:0 0 auto;padding:4px 8px;font-size:11px;font-weight:700;border-radius:8px;background:var(--steel-700);color:var(--fg);cursor:pointer;border:0}.review-surface-attachment-remove{flex:0 0 auto;margin-left:auto;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0!important;background:transparent!important;color:var(--fg-faint);cursor:pointer;border:0}.review-surface-attachment-remove:hover{color:var(--fg)}.review-surface-attach-row{margin-top:8px}.review-surface-attachments[hidden]+.review-surface-attach-row{margin-top:14px}.review-surface-attach{display:inline-flex;align-items:center;gap:6px;padding:6px 9px!important;background:var(--steel-700)!important;color:var(--fg)!important;font-size:12px!important}.review-surface-attach:hover{background:var(--steel-600)!important}.review-surface-reveal-marker{position:fixed;pointer-events:none;border:2px solid var(--accent);border-radius:4px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 22%,transparent);animation:review-surface-reveal-pulse 2.4s var(--ease,ease-out) forwards}@keyframes review-surface-reveal-pulse{0%{opacity:0}12%{opacity:1}70%{opacity:1}100%{opacity:0}}.review-surface-image-expand{position:fixed;width:32px;height:32px;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--bg-panel) 88%,transparent);color:var(--fg);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)}.review-surface-image-expand:hover{color:var(--accent);border-color:var(--accent)}.review-surface-image-expand[hidden],.review-surface-lightbox[hidden]{display:none}.review-surface-lightbox{position:fixed;left:0;top:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;padding:2vmin;background:rgba(0,0,0,.86);cursor:zoom-out;overscroll-behavior:contain;touch-action:pinch-zoom}.review-surface-lightbox img{width:100%;height:100%;object-fit:contain;border-radius:4px;box-shadow:var(--shadow-floating)}.review-surface-annotation-card.is-nudged{animation:review-surface-nudge .32s ease-out}@keyframes review-surface-nudge{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}.review-surface-note-marker{position:absolute;width:14px;height:14px;padding:0;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--accent);cursor:pointer;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));opacity:.9}.review-surface-note-marker:hover,.review-surface-note-marker[aria-expanded=true],.review-surface-note-marker.is-active{opacity:1;transform:scale(1.15)}.review-surface-note-preview{position:fixed;width:min(300px,calc(100vw - 24px));max-height:min(320px,calc(100vh - 24px));overflow:auto;padding:8px;border-radius:var(--radius-md);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:13px/1.4 var(--font-sans)}.review-surface-note-preview[hidden],.review-surface-note-marker[hidden]{display:none}.review-surface-note-row{display:block;padding:4px 2px}.review-surface-note-row+.review-surface-note-row{border-top:1px solid var(--border)}.review-surface-note-text{white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-note-row{position:relative;padding-right:22px;cursor:pointer;border-radius:6px}.review-surface-note-row:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-note-row .review-surface-note-edit{position:absolute;top:3px;right:0;width:20px;height:20px;display:grid;place-items:center;border:0;border-radius:5px;padding:0;background:transparent;color:var(--fg-faint);cursor:pointer}.review-surface-note-row .review-surface-note-edit:hover,.review-surface-note-row .review-surface-note-edit:focus-visible{color:var(--accent)}.review-surface-report-card{--accent:var(--report);--accent-hover:var(--report);border-color:var(--report);overflow:hidden}.review-surface-report-card :focus-visible{outline:2px solid var(--report);outline-offset:2px}.review-surface-report-card textarea:focus{outline:none;border-color:color-mix(in srgb,var(--report) 60%,var(--border))}.review-surface-report-heading{display:flex;align-items:center;gap:7px;min-width:0}.review-surface-report-icon{display:flex;flex:0 0 auto;color:var(--report)}.review-surface-report-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.review-surface-report-question{margin-top:10px;font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--fg-faint)}.review-surface-report-choices{display:inline-flex;align-self:flex-start;max-width:100%;margin-top:5px;border:1px solid var(--border);border-radius:8px;overflow:hidden}.review-surface-annotation-card .review-surface-report-choice{flex:0 1 auto;min-width:0;margin:0;padding:5px 12px;border:0;border-radius:0;background:transparent;color:var(--fg);font-size:12.5px;font-weight:400;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-annotation-card .review-surface-report-choice+.review-surface-report-choice{border-left:1px solid var(--border)}.review-surface-annotation-card .review-surface-report-choice:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-annotation-card .review-surface-report-choice[aria-checked=true]{background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report);font-weight:600}.review-surface-annotation-card .review-surface-report-choice:focus-visible{outline:2px solid var(--report);outline-offset:-2px}.review-surface-report-says{margin-top:4px;font-size:11px;color:var(--fg-faint)}.review-surface-report-says[hidden]{display:none}.review-surface-report-picture{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:12px;cursor:pointer}.review-surface-report-picture input{margin:0;accent-color:var(--report)}.review-surface-report-foot,.review-surface-report-row{display:flex;align-items:center;gap:8px;margin-top:10px}.review-surface-report-foot{flex-wrap:wrap;row-gap:6px}.review-surface-report-row{justify-content:flex-end}.review-surface-report-hint{flex:1 1 auto;min-width:0;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-report-foot .review-surface-report-plain{margin-left:auto}.review-surface-report-hint.is-error{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main,.review-surface-annotation-card .review-surface-report-plain{flex:0 0 auto;display:inline-block;margin:0;border-radius:8px;padding:6px 12px;font-family:var(--font-sans);font-size:13px;line-height:1.4;text-decoration:none;cursor:pointer}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main{padding:6px 14px;font-weight:600;border:1px solid var(--report);background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report)}.review-surface-annotation-card .review-surface-report-send:hover:not(:disabled),.review-surface-annotation-card .review-surface-report-main:hover{background:color-mix(in srgb,var(--report) 22%,transparent)}.review-surface-annotation-card .review-surface-report-send:disabled{opacity:.45;cursor:not-allowed}.review-surface-annotation-card .review-surface-report-plain{font-weight:400;border:1px solid var(--border);background:transparent;color:var(--fg)}.review-surface-annotation-card .review-surface-report-plain:hover{border-color:var(--fg-faint)}.review-surface-report-notice{margin-top:2px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-report-countdown{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--report);transform-origin:left center;animation:review-surface-report-countdown var(--report-countdown,8s) linear forwards;transition:translate .18s ease}.review-surface-report-countdown.is-held{animation-play-state:paused;translate:0 100%}@media (prefers-reduced-motion:reduce){.review-surface-report-countdown{transition:none}.review-surface-report-countdown.is-held{translate:none}}@keyframes review-surface-report-countdown{from{transform:scaleX(1)}to{transform:scaleX(0)}}`;
     style.textContent += String(options.hostThemeCss || "");
     shadow.appendChild(style);
     return shadow;
@@ -7028,10 +6992,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     const placeholder = c.tag === "text" ? "Tell the agent what to do about this text..." : isCellItself ? "Tell the agent what to do about this table cell..." : c.tag === "mermaid-node" ? "Tell the agent what to do about this diagram node..." : "Tell the agent what to do about this " + elementNoun(c.tag) + "...";
     const sendNowHint = /Mac|iP(hone|ad|od)/.test(navigator.platform) ? "\u2318" : "Ctrl";
     const touch = isTouchScreen();
-    card.innerHTML = '<div class="review-surface-heading">' + heading + '</div><div class="review-surface-card-fields"><textarea placeholder="' + placeholder + '"></textarea><div class="review-surface-attachments" data-attachments hidden></div><div class="review-surface-attach-row"><button class="review-surface-attach" type="button">' + (ATTACH_ANY_FILE ? (
-      // the fleet's New work paperclip, and words that say any file goes (driver, round 23)
-      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg><span>Attach files</span>'
-    ) : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg><span>Attach image</span>') + '</button><input class="review-surface-attach-input" type="file"' + (ATTACH_ANY_FILE ? "" : ' accept="' + ATTACHMENT_IMAGE_TYPES.accept + '"') + ' multiple hidden></div></div><div class="review-surface-hint"></div><div class="review-surface-row"><button class="review-surface-cancel" type="button">Cancel</button>' + annotationActions.map(
+    card.innerHTML = '<div class="review-surface-heading">' + heading + '</div><div class="review-surface-card-fields"><textarea placeholder="' + placeholder + '"></textarea><div class="review-surface-attachments" data-attachments hidden></div><div class="review-surface-attach-row"><button class="review-surface-attach" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg><span>Attach files</span></button><input class="review-surface-attach-input" type="file" multiple hidden></div></div><div class="review-surface-hint"></div><div class="review-surface-row"><button class="review-surface-cancel" type="button">Cancel</button>' + annotationActions.map(
       (action, index) => '<button class="review-surface-action" type="button" data-action-index="' + index + '"' + (action.title ? ' title="' + escapeAnnotationText(action.title) + '"' : "") + ">" + escapeAnnotationText(action.label) + "</button>"
     ).join("") + '<button class="review-surface-send" type="button">Queue</button></div>';
     root.appendChild(card);
@@ -7090,8 +7051,8 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       attachInput.value = "";
     });
     textarea.addEventListener("paste", (event) => {
-      const { images, keepTextPaste } = planClipboardPaste(event.clipboardData, ATTACHMENT_ACCEPTED_MIME);
-      if (images.length && attachments.addFiles(images) && !keepTextPaste) event.preventDefault();
+      const { files, keepTextPaste } = planClipboardPaste(event.clipboardData);
+      if (files.length && attachments.addFiles(files) && !keepTextPaste) event.preventDefault();
     });
     card.addEventListener("dragover", (event) => {
       if (dataTransferHasFiles(event.dataTransfer)) {
@@ -7105,12 +7066,9 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     card.addEventListener("drop", (event) => {
       event.preventDefault();
       card.classList.remove("is-dropping");
-      const { images, unsupported } = partitionDroppedFiles(event.dataTransfer, ATTACHMENT_ACCEPTED_MIME);
-      if (images.length) attachments.addFiles(images);
-      if (unsupported.length) attachments.rejectUnsupportedBatch(unsupported);
-      if (!images.length && !unsupported.length && dataTransferHasFiles(event.dataTransfer)) {
-        attachments.rejectUnsupported("file");
-      }
+      const files = transferredFiles(event.dataTransfer);
+      if (files.length) attachments.addFiles(files);
+      else if (dataTransferHasFiles(event.dataTransfer)) attachments.rejectUnsupported("file");
     });
     function tryQueue() {
       if (attachments.hasPending()) {
@@ -7643,13 +7601,11 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
   let threadMarkerEls = [];
   let threadPreview = null;
   const THREAD_MARKER_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>';
-  const wholePage = (selector2) => /^(html|body|html\s*>\s*body)$/i.test(String(selector2).trim());
   function setThreadMarkers(list) {
     threadMarkers = (Array.isArray(list) ? list : []).filter((m) => m && typeof m.key === "string" && /^[0-9a-f]{16}$/.test(m.key) && typeof m.selector === "string").map((m) => ({
       key: m.key,
       selector: m.selector,
-      preview: String(m.preview || m.title || "Thread").slice(0, 200),
-      point: m.point && Number.isFinite(Number(m.point.x)) ? { x: Number(m.point.x), y: Number(m.point.y) } : null
+      preview: String(m.preview || m.title || "Thread").slice(0, 200)
     }));
     for (const item of threadMarkerEls) item.el.remove();
     threadMarkerEls = [];
@@ -7657,15 +7613,11 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     if (!threadMarkers.length) return;
     const root = ensureMarkerRoot();
     const onElements = /* @__PURE__ */ new Map();
-    const free = [];
     for (const m of threadMarkers) {
-      if (wholePage(m.selector) && m.point) free.push(m);
-      else {
-        if (!onElements.has(m.selector)) onElements.set(m.selector, []);
-        onElements.get(m.selector)?.push(m);
-      }
+      if (!onElements.has(m.selector)) onElements.set(m.selector, []);
+      onElements.get(m.selector)?.push(m);
     }
-    const make = (threads, selector2, isFree) => {
+    const make = (threads, selector2) => {
       const marker = document.createElement("button");
       marker.type = "button";
       marker.className = "review-surface-note-marker review-surface-thread-marker";
@@ -7674,7 +7626,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
         "aria-label",
         threads.length === 1 ? "Thread: " + threads[0].preview : threads.length + " threads here"
       );
-      const item = { el: marker, selector: selector2, threads, free: isFree };
+      const item = { el: marker, selector: selector2, threads };
       marker.addEventListener("mouseenter", () => {
         if (activeThreadKey && item.threads.some((m) => m.key === activeThreadKey)) return;
         if (threadPreviewPinned() && threadPreviewItem === item) return;
@@ -7692,59 +7644,15 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       root.appendChild(marker);
       threadMarkerEls.push(item);
     };
-    for (const [selector2, threads] of onElements) make(threads, selector2, false);
-    for (const m of free) make([m], m.selector, true);
+    for (const [selector2, threads] of onElements) make(threads, selector2);
     placeThreadMarkers();
     setActiveThread(activeThreadKey);
   }
   function wireThreadMarker(item) {
     const marker = item.el;
-    let drag = null;
-    marker.addEventListener("pointerdown", (event) => {
-      if (!item.free || event.button !== 0) return;
-      drag = {
-        id: event.pointerId,
-        x: event.clientX,
-        y: event.clientY,
-        left: parseFloat(marker.style.left) || 0,
-        top: parseFloat(marker.style.top) || 0,
-        moved: false
-      };
-      marker.setPointerCapture?.(event.pointerId);
-    });
-    marker.addEventListener("pointermove", (event) => {
-      if (!drag || event.pointerId !== drag.id) return;
-      const dx = event.clientX - drag.x;
-      const dy = event.clientY - drag.y;
-      if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
-      drag.moved = true;
-      hideThreadPreview();
-      marker.style.left = Math.max(2, drag.left + dx) + "px";
-      marker.style.top = Math.max(2, drag.top + dy) + "px";
-    });
-    const end = (event) => {
-      if (!drag || event.pointerId !== drag.id) return;
-      const moved = drag.moved;
-      drag = null;
-      marker.releasePointerCapture?.(event.pointerId);
-      if (!moved) return;
-      const point = {
-        x: Math.round((parseFloat(marker.style.left) || 0) + 7),
-        y: Math.round((parseFloat(marker.style.top) || 0) + 7)
-      };
-      item.threads[0].point = point;
-      marker.dataset.dragged = "1";
-      postArtifactMessage("review-surface:threadMarkerMoved", { key: item.threads[0].key, point });
-    };
-    marker.addEventListener("pointerup", end);
-    marker.addEventListener("pointercancel", end);
     marker.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (marker.dataset.dragged) {
-        delete marker.dataset.dragged;
-        return;
-      }
       if (item.threads.length === 1) {
         hideThreadPreview();
         postArtifactMessage("review-surface:openThread", { key: item.threads[0].key });
@@ -7923,21 +7831,8 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     hideThreadPreview();
   }
   function placeThreadMarkers() {
-    const taken = /* @__PURE__ */ new Set();
     for (const item of threadMarkerEls) {
       const marker = item.el;
-      if (item.free) {
-        const point = item.threads[0].point;
-        if (!point) continue;
-        marker.hidden = false;
-        let left = Math.max(2, point.x - 7);
-        const top = Math.max(2, point.y - 7);
-        while (taken.has(Math.round(left / 4) + ":" + Math.round(top / 4))) left += 18;
-        taken.add(Math.round(left / 4) + ":" + Math.round(top / 4));
-        marker.style.left = left + "px";
-        marker.style.top = top + "px";
-        continue;
-      }
       const target = safeQuerySelector(item.selector);
       const rect = target instanceof Element ? target.getBoundingClientRect() : null;
       marker.hidden = !rect || rect.width === 0 && rect.height === 0;
@@ -9966,6 +9861,7 @@ var SessionStore = class {
       ...existing.viewed_at ? { viewed_at: existing.viewed_at } : {},
       // A thread put away by the reader: kept across a reopen, cleared by a new message
       ...existing.archived ? { archived: true } : {},
+      ...Array.isArray(existing.pushed_notes) && existing.pushed_notes.length > 0 ? { pushed_notes: existing.pushed_notes } : {},
       delivery: normalizeDelivery(options.delivery) || normalizeDelivery(existing.delivery) || "poll",
       updated_at: (/* @__PURE__ */ new Date()).toISOString()
     };
@@ -10621,7 +10517,6 @@ function normalizePrompt(prompt) {
     tag: String(prompt.tag || ""),
     text: String(prompt.text || "")
   };
-  if (prompt.speed === "quick") normalized.speed = "quick";
   if (prompt.channel === "chat") normalized.channel = "chat";
   if (typeof prompt.action === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(prompt.action)) {
     normalized.action = prompt.action;
@@ -10818,9 +10713,12 @@ function fileExtension(name) {
   if (Object.hasOwn(MIME_BY_EXT, ext) || ext === "jpeg" || ext === "meta" || ext === "tmp") return "bin";
   return ext;
 }
-function cleanAttachmentName(name) {
+function printableBaseName(name) {
   const base = String(name || "").split(/[\\/]/).pop() || "";
-  return [...base].filter((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127).join("").trim().slice(0, 120);
+  return [...base].filter((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127).join("").trim();
+}
+function cleanAttachmentName(name) {
+  return [...printableBaseName(name)].slice(0, 120).join("");
 }
 var DEFAULT_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 var DEFAULT_MAX_ATTACHMENTS_PER_PROMPT = 4;
@@ -11074,7 +10972,7 @@ async function writeAttachment(stateDir2, key, buffer, {
   if (buffer.length > maxBytes) throw statusError(`attachment exceeds the ${maxBytes} byte limit`, 413);
   const detected = detectImageType(buffer);
   const displayName = cleanAttachmentName(name);
-  const ext = detected ? detected.ext : fileExtension(displayName);
+  const ext = detected ? detected.ext : fileExtension(printableBaseName(name));
   const type = detected || { mime: FILE_MIME_BY_EXT[ext] || "application/octet-stream", ext };
   const id = `${crypto5.createHash("sha256").update(buffer).digest("hex")}.${type.ext}`;
   const file = attachmentFile(stateDir2, key, id);
@@ -11444,7 +11342,7 @@ function isAttachmentUploadApiPath(pathname) {
 function decodeAttachmentName(raw) {
   if (!raw) return "";
   try {
-    return decodeURIComponent(String(raw)).slice(0, 240);
+    return [...decodeURIComponent(String(raw))].slice(0, 240).join("");
   } catch {
     return "";
   }
@@ -12058,10 +11956,10 @@ async function serve({
     if (threadPages.length === 0) return [];
     const sessions = await store.listSessions();
     const now = Date.now();
-    const titles = /* @__PURE__ */ new Map();
-    const titleOf = async (key, file) => {
-      if (!titles.has(key)) titles.set(key, (await readPageTitle(file)).title);
-      return titles.get(key);
+    const heads = /* @__PURE__ */ new Map();
+    const headOf = async (key, file) => {
+      if (!heads.has(key)) heads.set(key, await readPageTitle(file));
+      return heads.get(key);
     };
     const out = [];
     for (const [threadKey, pageKeys] of threadPages) {
@@ -12072,28 +11970,24 @@ async function serve({
       const pages = [];
       for (const key of pageKeys) {
         const pageSession = sessions.find((candidate) => candidate.key === key);
-        if (pageSession) pages.push({ key, title: await titleOf(key, pageSession.file) });
+        if (pageSession) pages.push({ key, title: (await headOf(key, pageSession.file)).title });
       }
       const chat = session.chat || [];
       const agentReplies = chat.filter((message) => message.role === "agent");
       const last = agentReplies[agentReplies.length - 1];
+      const meta = await headOf(threadKey, session.file);
       out.push({
         key: threadKey,
-        title: await titleOf(threadKey, session.file),
-        ...await (async () => {
-          const meta = await readPageTitle(session.file);
-          return {
-            about: meta.about || "",
-            ...meta.anchor ? {
-              anchor: {
-                selector: meta.anchor,
-                text: meta.anchorText || "",
-                ...meta.anchorPoint ? { point: meta.anchorPoint } : {},
-                ...meta.anchorCenter ? { center: meta.anchorCenter } : {}
-              }
-            } : {}
-          };
-        })(),
+        title: meta.title,
+        about: meta.about || "",
+        ...meta.anchor ? {
+          anchor: {
+            selector: meta.anchor,
+            text: meta.anchorText || "",
+            ...meta.anchorPoint ? { point: meta.anchorPoint } : {},
+            ...meta.anchorCenter ? { center: meta.anchorCenter } : {}
+          }
+        } : {},
         url: `/session/${threadKey}`,
         here,
         pages,
@@ -13740,8 +13634,6 @@ function createChromeHtml(session, {
   attachmentMaxBytes = 0,
   attachmentMaxCount = 0,
   attachmentAcceptedMime = ACCEPTED_IMAGE_MIME,
-  // any file can be attached; the image list then only decides which get a picture
-  attachmentAcceptsAnyFile = true,
   reloadState = null,
   embedded = false,
   newerPage = null,
@@ -13762,7 +13654,6 @@ function createChromeHtml(session, {
   const newerPageBar = newerPage ? `<nav class="newer-page-bar" id="newerPageBar" aria-label="Newer page"><span>This is an older page. The newest in this line of work is</span>${newerPageLink}</nav>` : "";
   const endedNewerPage = newerPage ? `<p class="ended-newer">Newest page: ${newerPageLink}</p>` : "";
   const acceptedMime = attachmentAcceptedMime.map(String);
-  const acceptAttr = attachmentAcceptsAnyFile ? "" : `accept="${escapeHtml(acceptedMime.join(","))}"`;
   const sessionJson = jsonScript({
     key: session.key,
     file: session.file,
@@ -13788,7 +13679,6 @@ function createChromeHtml(session, {
     attachmentMaxBytes,
     attachmentMaxCount,
     attachmentAcceptedMime: acceptedMime,
-    attachmentAcceptsAnyFile: attachmentAcceptsAnyFile === true,
     // Shown inside another page's thread window: that page owns the footer.
     embedded,
     // Who can answer a thread started from the footer: the host's declared annotation actions
@@ -13818,9 +13708,9 @@ ${faviconTag}
 </head>
 <body class="${bodyClass}">
 <div class="bar"><div class="brand"><span class="brand-mark">Cadre</span></div><div class="spacer" aria-hidden="true"></div><div class="warnings-wrap" id="warningsWrap" hidden><button class="warnings-button" id="warningsButton" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="warningsDrawer">${chromeIcons.warning}<span class="warnings-count" id="warningsCount">0</span></button><div class="menu warnings-drawer" id="warningsDrawer" role="dialog" aria-labelledby="warningsTitle" aria-describedby="warningsSummary" hidden><div class="warnings-head"><h2 class="warnings-title" id="warningsTitle">Layout issues</h2><p class="warnings-summary" id="warningsSummary"></p></div><div class="warnings-toolbar"><label class="warnings-selectall"><input type="checkbox" id="warningsSelectAll"><span>Select all</span></label><span class="warnings-selected" id="warningsSelected" role="status" aria-live="polite"></span></div><div class="warnings-list" id="warningsList"></div><div class="warnings-foot"><p class="warnings-note">Queueing sends a repair request with your next feedback. An issue is marked resolved only after a newer artifact load and a complete check at the same viewport no longer finds it.</p><button class="button" id="warningsQueueButton" type="button" disabled>Queue selected fixes</button></div></div></div><button class="annotate-toggle report-toggle" id="hostReport" type="button" hidden aria-pressed="false" aria-label="Report">${chromeIcons.bug}</button><button class="more-button host-bell" id="hostBell" type="button" hidden aria-haspopup="menu" aria-expanded="false" aria-label="Notifications" title="Notifications">${chromeIcons.bell}<span class="host-bell-count" id="hostBellCount" hidden></span></button><button class="annotate-toggle" id="annotation" type="button" aria-pressed="true" aria-label="Annotate" title="${escapeHtml(modeToggleHint)}">${chromeIcons.annotate}</button><div class="more-wrap" id="moreWrap"><button class="more-button" id="moreButton" type="button" title="More" aria-haspopup="menu" aria-expanded="false">${chromeIcons.more}</button><div class="menu more-menu" id="moreMenu" hidden><div class="menu-head"><div class="menu-label">Page file location</div><button class="menu-file" id="copyPath" type="button" title="Copy where this page is saved \xB7 ${escapeHtml(session.file)}">${chromeIcons.file}<span class="menu-file-text"><span class="path-head">${escapeHtml(pathHead)}</span><span class="path-tail">${escapeHtml(pathTail)}</span></span><span class="copy-hint" id="copyHint"><span class="icon-copy">${chromeIcons.copy}</span><span class="icon-check">${chromeIcons.check}</span><span id="copyHintText">Copy</span></span></button></div><div class="menu-rule"></div><button class="menu-item" id="reloadArtifact" type="button">${chromeIcons.refresh}<span>Reload artifact</span></button><button class="menu-item" id="exportArtifact" type="button">${chromeIcons.download}<span>Download page</span></button>${shown("publish-link", `<button class="menu-item" id="shareArtifact" type="button">${chromeIcons.globe}<span>Publish link</span></button>`)}<div class="menu-rule"></div>${shown("send-page-and-end", `<button class="menu-item danger" id="sendPageAndEnd" type="button" title="Send the page review with the This page chat&#39;s message and images, then end the session">${chromeIcons.exit}<span>Send page and end</span></button>`)}${shown("end-session", `<button class="menu-item danger" id="end" type="button">${chromeIcons.exit}<span>End session</span></button>`)}</div></div></div>
-<div class="layout"><div class="frame"><div class="report-banner" id="reportBanner" role="status" hidden>${chromeIcons.bugSmall}<span class="report-banner-text" id="reportBannerText"></span></div>${newerPageBar}${artifactFrame}<div class="chrome-notices" id="chromeNotices"><div class="presence-banner handoff-banner" id="handoffBanner" hidden><span>This review is open in another Review Surface tab.</span><button class="handoff-takeover" id="handoffTakeover" type="button">Take over here</button></div><div class="presence-banner handoff-banner" id="outdatedBanner" hidden><span id="outdatedText">The Review Surface server this page was connected to is no longer running. Reloading will work once it is running again.</span><span class="outdated-actions"><button class="handoff-takeover" id="outdatedReload" type="button">Check and reload</button><button class="handoff-takeover" id="outdatedDismiss" type="button">Dismiss</button></span></div></div></div><div class="panel-scrim" id="panelScrim"></div><aside class="panel" id="panel"><div class="panel-head" id="panelHead"><span class="panel-handle" aria-hidden="true"></span><div class="panel-head-row"><h2>Conversation</h2><span class="panel-summary" id="panelSummary" role="status" aria-live="polite"></span><button class="panel-toggle" id="panelToggle" type="button" aria-expanded="false" aria-controls="panel" aria-label="Show conversation">${chromeIcons.chevronUp}</button></div></div><div class="panel-scroll" id="panelScroll"><div class="chat" id="chatLog"></div><div class="annotation-pills" id="annotationPills"></div></div><div class="composer" id="chatComposer"><div class="presence-banner" id="presenceBanner" hidden>Your agent is not listening. If this persists, ask your agent to poll for updates from Review Surface.</div><textarea id="chatInput" placeholder="Write a message for the agent..."></textarea><div class="chat-attachments" id="chatAttachments"></div><div class="chat-attachment-toolbar"><button class="chat-attach" id="chatAttach" type="button">Attach images</button><input id="chatAttachInput" type="file" ${acceptAttr} multiple hidden><span class="chat-attachment-notice" id="chatAttachmentNotice" role="status"></span></div><div class="send-hint" id="sendHint" hidden>Write a message or annotate an element first.</div><div class="actions" id="sendActions">${shown("send-page-and-end", `<button class="button button-danger" id="sendAndEnd" type="button">${chromeIcons.exit}<span>Send &amp; End</span></button>`)}<button class="button" id="send">Send to Agent</button></div></div></aside></div>
-<footer class="threads-footer" id="threadsWrap" hidden><button class="threads-button" id="threadsButton" type="button" title="All threads on this page" aria-haspopup="menu" aria-expanded="false" aria-controls="threadsMenu">${chromeIcons.threads}<span>Threads</span><span class="threads-count" id="threadsCount" hidden>0</span></button><button class="threads-scroll" id="threadsPrev" type="button" aria-label="Earlier tabs" hidden>\u2039</button><div class="threads-tabs" id="threadsTabs"></div><button class="threads-scroll" id="threadsNext" type="button" aria-label="Later tabs" hidden>\u203A</button><button class="threads-more" id="threadsMore" type="button" hidden>+0</button><span class="threads-summary" id="threadsSummary"></span><div class="footer-home" id="footerHome"><div class="threads-page-tab" id="threadsPageTab"></div><div class="queue-dock" id="queueDock" hidden><button class="queue-open" id="queueOpen" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="queueMenu">Queued <span class="queue-count" id="queueCount">0</span></button><button class="queue-send" id="queueSend" type="button" title="Send everything queued to this page&#39;s agent now">Send</button><div class="menu queue-menu" id="queueMenu" role="menu" aria-label="Queued for this page" hidden><div class="menu-label">Queued for this page&#39;s agent</div><div class="queue-list" id="queueList"></div><div class="queue-menu-actions"><button class="button" id="queueMenuSend" type="button" title="Send everything queued to this page&#39;s agent now">Send</button></div></div></div></div><div class="menu threads-menu" id="threadsMenu" role="menu" aria-label="Threads" hidden><div class="threads-menu-head" id="threadsMenuHead"><span class="threads-menu-title">Threads</span><button class="chat-pop-info-toggle" id="threadsInfo" type="button" aria-expanded="false" aria-controls="threadsInfoText" aria-label="About this chat" title="About this chat">${chromeIcons.info}</button></div><p class="chat-pop-info chat-pop-info-top threads-info" id="threadsInfoText" hidden></p><div class="threads-menu-body"><div id="threadsHereLabel" hidden></div><div class="threads-list" id="threadsList"></div><div class="menu-label" id="threadsOtherLabel" hidden>On other pages</div><div class="threads-list" id="threadsOtherList"></div><div class="menu-label threads-archived-label" id="threadsArchivedLabel" hidden>Archived</div><div class="threads-list threads-archived" id="threadsArchivedList"></div></div><form class="threads-new" id="threadsNew" hidden><div class="menu-label">Start a thread on this page</div><textarea id="threadsNewText" rows="1" placeholder="Explore a side idea or clarify something..."></textarea><div class="chat-attachments threads-new-attachments" id="threadsNewAttachments"></div><div class="threads-new-attach-row"><button class="threads-new-attach" id="threadsNewAttach" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg><span>Attach files</span></button><input id="threadsNewAttachInput" type="file" ${acceptAttr} multiple hidden><span class="chat-attachment-notice" id="threadsNewAttachmentNotice" role="status"></span></div><div class="chat-pop-tip"><span>Forks from this session \xB7 does not edit the page</span></div><div class="threads-new-agents" id="threadsNewAgents"></div></form><div class="menu-rule"></div><button class="menu-item" id="threadsNotify" type="button" hidden>${chromeIcons.bell}<span>Notify me of replies while I am in another tab</span></button><p class="threads-notify-hint" id="threadsNotifyHint" hidden></p></div></footer>
-<div class="chat-pop" id="chatPop" role="dialog" aria-modal="false" aria-labelledby="chatPopTitle" hidden><div class="chat-pop-head" id="chatPopHead"><button class="chat-pop-back" id="chatPopBack" type="button" hidden>\u2039 Threads</button><span class="chat-pop-title" id="chatPopTitle"></span><span class="thread-presence" id="chatPopPresence" role="status" aria-live="polite"></span><button class="thread-action" id="chatPopFull" type="button" aria-label="Full screen" aria-pressed="false">${chromeIcons.fullscreen}</button><button class="thread-action" id="chatPopExpand" type="button" aria-label="Open the thread with its page">${chromeIcons.external}</button><button class="thread-action" id="chatPopClose" type="button" aria-label="Minimize">${chromeIcons.minimize}</button></div><button class="chat-pop-info-toggle chat-pop-info-float" id="chatPopInfo" type="button" aria-expanded="false" aria-controls="chatPopInfoText" aria-label="About this chat" title="About this chat">${chromeIcons.info}</button><p class="chat-pop-info chat-pop-info-top" id="chatPopInfoText" hidden></p><div class="chat-pop-log" id="chatPopLog" role="log" aria-live="polite"></div><form class="chat-pop-compose" id="chatPopForm"><textarea id="chatPopInput" rows="1" placeholder="Message this thread..."></textarea><div class="chat-attachments chat-pop-attachments" id="chatPopAttachments"></div><div class="chat-attachment-toolbar chat-pop-attach-bar" id="chatPopAttachBar"><button class="chat-attach chat-pop-attach-text" id="chatPopAttach" type="button">Attach files</button><input id="chatPopAttachInput" type="file" ${acceptAttr} multiple hidden><span class="chat-attachment-notice" id="chatPopAttachmentNotice" role="status"></span></div><div class="chat-pop-tip"><span class="chat-pop-kind" id="chatPopKind"></span></div><div class="chat-pop-actions"><span class="chat-pop-hint" id="chatPopHint" role="status"></span><button class="button" type="submit" id="chatPopSend">Send</button></div></form></div>
+<div class="layout"><div class="frame"><div class="report-banner" id="reportBanner" role="status" hidden>${chromeIcons.bugSmall}<span class="report-banner-text" id="reportBannerText"></span></div>${newerPageBar}${artifactFrame}<div class="chrome-notices" id="chromeNotices"><div class="presence-banner handoff-banner" id="handoffBanner" hidden><span>This review is open in another Review Surface tab.</span><button class="handoff-takeover" id="handoffTakeover" type="button">Take over here</button></div><div class="presence-banner handoff-banner" id="outdatedBanner" hidden><span id="outdatedText">The Review Surface server this page was connected to is no longer running. Reloading will work once it is running again.</span><span class="outdated-actions"><button class="handoff-takeover" id="outdatedReload" type="button">Check and reload</button><button class="handoff-takeover" id="outdatedDismiss" type="button">Dismiss</button></span></div></div></div><div class="panel-scrim" id="panelScrim"></div><aside class="panel" id="panel"><div class="panel-head" id="panelHead"><span class="panel-handle" aria-hidden="true"></span><div class="panel-head-row"><h2>Conversation</h2><span class="panel-summary" id="panelSummary" role="status" aria-live="polite"></span><button class="panel-toggle" id="panelToggle" type="button" aria-expanded="false" aria-controls="panel" aria-label="Show conversation">${chromeIcons.chevronUp}</button></div></div><div class="panel-scroll" id="panelScroll"><div class="chat" id="chatLog"></div><div class="annotation-pills" id="annotationPills"></div></div><div class="composer" id="chatComposer"><div class="presence-banner" id="presenceBanner" hidden>Your agent is not listening. If this persists, ask your agent to poll for updates from Review Surface.</div><textarea id="chatInput" placeholder="Write a message for the agent..."></textarea><div class="chat-attachments" id="chatAttachments"></div><div class="chat-attachment-toolbar"><button class="chat-attach" id="chatAttach" type="button">Attach images</button><input id="chatAttachInput" type="file" multiple hidden><span class="chat-attachment-notice" id="chatAttachmentNotice" role="status"></span></div><div class="send-hint" id="sendHint" hidden>Write a message or annotate an element first.</div><div class="actions" id="sendActions">${shown("send-page-and-end", `<button class="button button-danger" id="sendAndEnd" type="button">${chromeIcons.exit}<span>Send &amp; End</span></button>`)}<button class="button" id="send">Send to Agent</button></div></div></aside></div>
+<footer class="threads-footer" id="threadsWrap" hidden><button class="threads-button" id="threadsButton" type="button" title="All threads on this page" aria-haspopup="menu" aria-expanded="false" aria-controls="threadsMenu">${chromeIcons.threads}<span>Threads</span><span class="threads-count" id="threadsCount" hidden>0</span></button><button class="threads-scroll" id="threadsPrev" type="button" aria-label="Earlier tabs" hidden>\u2039</button><div class="threads-tabs" id="threadsTabs"></div><button class="threads-scroll" id="threadsNext" type="button" aria-label="Later tabs" hidden>\u203A</button><button class="threads-more" id="threadsMore" type="button" hidden>+0</button><span class="threads-summary" id="threadsSummary"></span><div class="footer-home" id="footerHome"><div class="threads-page-tab" id="threadsPageTab"></div><div class="queue-dock" id="queueDock" hidden><button class="queue-open" id="queueOpen" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="queueMenu">Queued <span class="queue-count" id="queueCount">0</span></button><button class="queue-send" id="queueSend" type="button" title="Send everything queued to this page&#39;s agent now">Send</button><div class="menu queue-menu" id="queueMenu" role="menu" aria-label="Queued for this page" hidden><div class="menu-label">Queued for this page&#39;s agent</div><div class="queue-list" id="queueList"></div><div class="queue-menu-actions"><button class="button" id="queueMenuSend" type="button" title="Send everything queued to this page&#39;s agent now">Send</button></div></div></div></div><div class="menu threads-menu" id="threadsMenu" role="menu" aria-label="Threads" hidden><div class="threads-menu-head" id="threadsMenuHead"><span class="threads-menu-title">Threads</span><button class="chat-pop-info-toggle" id="threadsInfo" type="button" aria-expanded="false" aria-controls="threadsInfoText" aria-label="About this chat" title="About this chat">${chromeIcons.info}</button></div><p class="chat-pop-info chat-pop-info-top threads-info" id="threadsInfoText" hidden></p><div class="threads-menu-body"><div id="threadsHereLabel" hidden></div><div class="threads-list" id="threadsList"></div><div class="menu-label" id="threadsOtherLabel" hidden>On other pages</div><div class="threads-list" id="threadsOtherList"></div><div class="menu-label threads-archived-label" id="threadsArchivedLabel" hidden>Archived</div><div class="threads-list threads-archived" id="threadsArchivedList"></div></div><form class="threads-new" id="threadsNew" hidden><div class="menu-label">Start a thread on this page</div><textarea id="threadsNewText" rows="1" placeholder="Explore a side idea or clarify something..."></textarea><div class="chat-attachments threads-new-attachments" id="threadsNewAttachments"></div><div class="threads-new-attach-row"><button class="threads-new-attach" id="threadsNewAttach" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg><span>Attach files</span></button><input id="threadsNewAttachInput" type="file" multiple hidden><span class="chat-attachment-notice" id="threadsNewAttachmentNotice" role="status"></span></div><div class="chat-pop-tip"><span>Forks from this session \xB7 does not edit the page</span></div><div class="threads-new-agents" id="threadsNewAgents"></div></form><div class="menu-rule"></div><button class="menu-item" id="threadsNotify" type="button" hidden>${chromeIcons.bell}<span>Notify me of replies while I am in another tab</span></button></div></footer>
+<div class="chat-pop" id="chatPop" role="dialog" aria-modal="false" aria-labelledby="chatPopTitle" hidden><div class="chat-pop-head" id="chatPopHead"><button class="chat-pop-back" id="chatPopBack" type="button" hidden>\u2039 Threads</button><span class="chat-pop-title" id="chatPopTitle"></span><span class="thread-presence" id="chatPopPresence" role="status" aria-live="polite"></span><button class="thread-action" id="chatPopFull" type="button" aria-label="Full screen" aria-pressed="false">${chromeIcons.fullscreen}</button><button class="thread-action" id="chatPopExpand" type="button" aria-label="Open the thread with its page">${chromeIcons.external}</button><button class="thread-action" id="chatPopClose" type="button" aria-label="Minimize">${chromeIcons.minimize}</button></div><button class="chat-pop-info-toggle chat-pop-info-float" id="chatPopInfo" type="button" aria-expanded="false" aria-controls="chatPopInfoText" aria-label="About this chat" title="About this chat">${chromeIcons.info}</button><p class="chat-pop-info chat-pop-info-top" id="chatPopInfoText" hidden></p><div class="chat-pop-log" id="chatPopLog" role="log" aria-live="polite"></div><form class="chat-pop-compose" id="chatPopForm"><textarea id="chatPopInput" rows="1" placeholder="Message this thread..."></textarea><div class="chat-attachments chat-pop-attachments" id="chatPopAttachments"></div><div class="chat-attachment-toolbar chat-pop-attach-bar" id="chatPopAttachBar"><button class="chat-attach chat-pop-attach-text" id="chatPopAttach" type="button">Attach files</button><input id="chatPopAttachInput" type="file" multiple hidden><span class="chat-attachment-notice" id="chatPopAttachmentNotice" role="status"></span></div><div class="chat-pop-tip"><span class="chat-pop-kind" id="chatPopKind"></span></div><div class="chat-pop-actions"><span class="chat-pop-hint" id="chatPopHint" role="status"></span><button class="button" type="submit" id="chatPopSend">Send</button></div></form></div>
 <div class="thread-modal" id="threadModal" role="dialog" aria-modal="false" aria-labelledby="threadModalTitle" hidden><div class="thread-scrim" id="threadScrim"></div><div class="thread-window"><div class="thread-head"><h2 class="thread-title" id="threadModalTitle"></h2><span class="thread-presence" id="threadModalPresence" role="status" aria-live="polite"></span><a class="thread-action" id="threadOpenTab" href="#" target="_blank" rel="noopener" title="Open in its own tab">${chromeIcons.external}</a><button class="thread-action" id="threadMinimize" type="button" title="Minimize - it keeps running, and its tab in the footer tells you when it answers" aria-label="Minimize thread">${chromeIcons.minimize}</button></div><div class="thread-frames" id="threadFrames"></div></div></div>
 <div class="share-overlay" id="shareDialog" role="dialog" aria-modal="true" aria-labelledby="shareTitleText" hidden><form class="share-card" id="shareForm"><div class="share-head"><div><div class="share-kicker">Publish to <a class="share-link" href="https://ht-ml.app" target="_blank" rel="noopener noreferrer">ht-ml.app</a></div><h2 id="shareTitleText">Publish artifact</h2></div><button class="share-close" id="shareClose" type="button" aria-label="Close publish dialog"><svg width="14" height="14" viewBox="0 0 10 10" fill="none" aria-hidden="true" focusable="false"><path d="M1 1L9 9M9 1L1 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div><p class="share-note">ht-ml.app is a separate, third-party hosting service, not part of Review Surface. Publishing sends this artifact to its servers.</p><p class="share-copy">This uploads this artifact to ht-ml.app with local assets inlined. Without a password, the page is PUBLIC and anyone with the link can open it. With a password, the page is PRIVATE and viewers must supply the password to view.</p><p class="share-note">Do not publish secrets. The Review Surface annotation SDK is not included.</p><div class="share-grid"><label>Password (optional)<input id="sharePassword" name="password" type="password" autocomplete="new-password" placeholder="Leave blank for a public page"></label></div><div class="share-status" id="shareStatus" role="status"></div><div class="share-result" id="shareResult" hidden><label>Share URL<div class="share-copy-row"><input id="shareUrl" readonly><button class="share-copy-btn" id="copyShareUrl" type="button">Copy URL</button></div></label><label>Update key (secret)<div class="share-copy-row"><input id="shareUpdateKey" readonly><button class="share-copy-btn" id="copyUpdateKey" type="button">Copy key</button></div></label><p class="share-note">Keep the update key private. ht-ml.app returns it once and it is the only way to update or delete this page later.</p></div><div class="share-actions"><button class="share-cancel" id="shareCancel" type="button">Cancel</button><button class="button" id="sharePublish" type="submit">Publish</button></div></form></div>
 <div class="ended-overlay layout-gate-overlay" id="layoutGateOverlay"${layoutGateHidden} data-state="checking"><img class="layout-gate-ring" src="/hololoop-ring.svg" alt=""><div class="ended-card"><div class="ended-title" id="layoutGateTitle">Checking layout.<br>One moment.</div><p class="ended-copy" id="layoutGateCopy">Review Surface is waiting for fonts and final geometry before revealing this artifact.</p><button class="button ended-action" id="layoutGateAction" type="button">Show anyway</button></div></div>
@@ -13865,7 +13755,6 @@ function createSdkJs(key, artifactRevision = 0, artifactLoadToken = "", {
   maxAttachmentCount,
   maxAttachmentBytes,
   acceptedImageMime = ACCEPTED_IMAGE_MIME,
-  acceptsAnyFile = true,
   annotationActions = [],
   hostThemeCss = ""
 } = {}) {
@@ -13879,7 +13768,6 @@ function createSdkJs(key, artifactRevision = 0, artifactLoadToken = "", {
     maxAttachmentCount: Number.isFinite(maxAttachmentCount) ? maxAttachmentCount : void 0,
     maxAttachmentBytes: Number.isFinite(maxAttachmentBytes) ? maxAttachmentBytes : void 0,
     acceptedImageMime: acceptedImageMime.map(String),
-    acceptsAnyFile: acceptsAnyFile === true,
     annotationActions: normalizeAnnotationActions(annotationActions),
     hostThemeCss: String(hostThemeCss || "")
   };
@@ -13898,7 +13786,7 @@ const findStableLayoutFindings=${findStableLayoutFindings.toString()};
 const isNearTotalOcclusion=${isNearTotalOcclusion.toString()};
 const attachmentSizeError=${attachmentSizeError.toString()};
 const classifyAttachmentBatch=${classifyAttachmentBatch.toString()};
-const partitionDroppedFiles=${partitionDroppedFiles.toString()};
+const transferredFiles=${transferredFiles.toString()};
 const planClipboardPaste=${planClipboardPaste.toString()};
 const acceptedImageTypes=${acceptedImageTypes.toString()};
 const isTrustedAttachmentResult=${isTrustedAttachmentResult.toString()};
@@ -14601,7 +14489,7 @@ function createFeedbackNextStep(file, artifactFailures, sessionEnded, endedBy, p
   const count = artifactFailures.length;
   const whiteboardNote = prompts.some((prompt) => prompt && prompt.tag === "whiteboard") ? `This feedback includes whiteboard edits (tag "whiteboard"): read the edit summary in the prompt text first, and only when it is not enough, open the target's scenePath (.excalidraw scene JSON) or previewPath (PNG) local files for detail. The artifact's Mermaid source stays authoritative - apply the edits by updating the Mermaid text in ${file} (Review Surface live-reloads it); never try to write the .excalidraw scene back. ` : "";
   const layoutNote = prompts.some((prompt) => prompt && prompt.tag === "layout-warnings") ? `This feedback includes layout issues the user selected from the Review Surface Layout issues inbox (tag "layout-warnings"): the target lists the exact warning ids and targets. Apply every listed fix in one pass before saving so the user's review refreshes once. Queueing is a repair request, not a resolution - Review Surface only marks a warning resolved after a newer artifact load and a complete check at the same viewport no longer detects it. ` : "";
-  const attachmentNote = prompts.some((prompt) => Array.isArray(prompt?.attachments) && prompt.attachments.length) ? `Some prompts carry image attachments the user added: each is an object in the prompt's \`attachments\` array with an absolute local \`path\` (plus id, mime, and dimensions). Open those image files to see what the user is referring to. ` : "";
+  const attachmentNote = prompts.some((prompt) => Array.isArray(prompt?.attachments) && prompt.attachments.length) ? `Some prompts carry file attachments the user added: each is an object in the prompt's \`attachments\` array with an absolute local \`path\`, a \`type\` ("image" or "file"), its \`name\` and \`mime\` (plus id, bytes, and an image's dimensions). Open each according to its type - view an image, read any other file as what its name and mime say it is - to see what the user is referring to. ` : "";
   if (sessionEnded) {
     const failureNote = count > 0 ? endedBy === "user" ? `${count} fatal artifact failure${count === 1 ? "" : "s"} arrived alongside this final feedback - the review surface itself could not be used. Repair ${file}, then open it directly and confirm it renders without reopening this ended Review Surface session. ` : `${count} fatal artifact failure${count === 1 ? "" : "s"} arrived alongside this final feedback - the review surface itself could not be used. Repair ${file}, then run \`review-surface ${file}\` to open a fresh session. ` : "";
     if (endedBy === "user") {
@@ -14610,13 +14498,12 @@ function createFeedbackNextStep(file, artifactFailures, sessionEnded, endedBy, p
     }
     return `${failureNote}${layoutNote}${whiteboardNote}${attachmentNote}This was the last feedback before the Review Surface session ended. Stop polling ${file}. Deliver any remaining updates directly in this conversation, or run \`review-surface ${file}\` to open a fresh session if the user needs further visual review.`;
   }
-  const speedNote = prompts.some((prompt) => prompt?.speed === "quick") ? `The reader asked for a quick answer on at least one message (speed "quick"): answer promptly and briefly, and say so if a full answer needs longer. ` : "";
   if (count === 0 && isMessageThreadFile(file)) {
-    return `The reader answered your message in thread ${file}. Use their answer in your work; there is nothing to change in that file, which is only the thread's placeholder. ${speedNote}${attachmentNote}To reply, run \`review-surface message --thread ${file} "<reply>"\`; poll the thread again only when you need their next answer.`;
+    return `The reader answered your message in thread ${file}. Use their answer in your work; there is nothing to change in that file, which is only the thread's placeholder. ${attachmentNote}To reply, run \`review-surface message --thread ${file} "<reply>"\`; poll the thread again only when you need their next answer.`;
   }
   const directChat = count === 0 && prompts.length > 0 && prompts.every((prompt) => prompt?.channel === "chat");
   const prefix = count > 0 ? artifactFailuresPrefix(file, artifactFailures) : directChat ? `The reader is chatting with you directly in the page's chat window. Answer them in the conversation and do not rewrite ${file} unless they ask you to; the full page review arrives separately, when they press Send page. ` : `Apply the requested changes to ${file}. `;
-  return `${prefix}${speedNote}${layoutNote}${whiteboardNote}${attachmentNote}Do not respond to the user just yet. Now you must run \`review-surface poll ${file} --agent-reply "<message for the user>"\` without --timeout-ms unless the user ended the session. The poll waits silently until the user sends more feedback or ends the session - never kill it. ${pollExecutionGuidance({ agent })}`;
+  return `${prefix}${layoutNote}${whiteboardNote}${attachmentNote}Do not respond to the user just yet. Now you must run \`review-surface poll ${file} --agent-reply "<message for the user>"\` without --timeout-ms unless the user ended the session. The poll waits silently until the user sends more feedback or ends the session - never kill it. ${pollExecutionGuidance({ agent })}`;
 }
 function isMessageThreadFile(file) {
   return sameResolvedPath(path10.dirname(path10.resolve(file)), path10.join(stateDir(), "conversations"));

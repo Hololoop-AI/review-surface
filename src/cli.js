@@ -658,7 +658,7 @@ function createFeedbackNextStep(file, artifactFailures, sessionEnded, endedBy, p
     ? `This feedback includes layout issues the user selected from the Review Surface Layout issues inbox (tag "layout-warnings"): the target lists the exact warning ids and targets. Apply every listed fix in one pass before saving so the user's review refreshes once. Queueing is a repair request, not a resolution - Review Surface only marks a warning resolved after a newer artifact load and a complete check at the same viewport no longer detects it. `
     : "";
   const attachmentNote = prompts.some((prompt) => Array.isArray(prompt?.attachments) && prompt.attachments.length)
-    ? `Some prompts carry image attachments the user added: each is an object in the prompt's \`attachments\` array with an absolute local \`path\` (plus id, mime, and dimensions). Open those image files to see what the user is referring to. `
+    ? `Some prompts carry file attachments the user added: each is an object in the prompt's \`attachments\` array with an absolute local \`path\`, a \`type\` ("image" or "file"), its \`name\` and \`mime\` (plus id, bytes, and an image's dimensions). Open each according to its type - view an image, read any other file as what its name and mime say it is - to see what the user is referring to. `
     : "";
   if (sessionEnded) {
     const failureNote =
@@ -676,13 +676,10 @@ function createFeedbackNextStep(file, artifactFailures, sessionEnded, endedBy, p
     }
     return `${failureNote}${layoutNote}${whiteboardNote}${attachmentNote}This was the last feedback before the Review Surface session ended. Stop polling ${file}. Deliver any remaining updates directly in this conversation, or run \`review-surface ${file}\` to open a fresh session if the user needs further visual review.`;
   }
-  const speedNote = prompts.some((prompt) => prompt?.speed === "quick")
-    ? `The reader asked for a quick answer on at least one message (speed "quick"): answer promptly and briefly, and say so if a full answer needs longer. `
-    : "";
   // A message thread's file is only its placeholder (see \`review-surface message\`): there is
   // nothing to change in it, and an agent mid-run answers in the thread without blocking on a poll.
   if (count === 0 && isMessageThreadFile(file)) {
-    return `The reader answered your message in thread ${file}. Use their answer in your work; there is nothing to change in that file, which is only the thread's placeholder. ${speedNote}${attachmentNote}To reply, run \`review-surface message --thread ${file} "<reply>"\`; poll the thread again only when you need their next answer.`;
+    return `The reader answered your message in thread ${file}. Use their answer in your work; there is nothing to change in that file, which is only the thread's placeholder. ${attachmentNote}To reply, run \`review-surface message --thread ${file} "<reply>"\`; poll the thread again only when you need their next answer.`;
   }
   // Enter in the page's own chat window: the reader is talking with the agent, not handing back
   // the page. A batch with any page feedback in it is a review as before.
@@ -693,7 +690,7 @@ function createFeedbackNextStep(file, artifactFailures, sessionEnded, endedBy, p
       : directChat
         ? `The reader is chatting with you directly in the page's chat window. Answer them in the conversation and do not rewrite ${file} unless they ask you to; the full page review arrives separately, when they press Send page. `
         : `Apply the requested changes to ${file}. `;
-  return `${prefix}${speedNote}${layoutNote}${whiteboardNote}${attachmentNote}Do not respond to the user just yet. Now you must run \`review-surface poll ${file} --agent-reply "<message for the user>"\` without --timeout-ms unless the user ended the session. The poll waits silently until the user sends more feedback or ends the session - never kill it. ${pollExecutionGuidance({ agent })}`;
+  return `${prefix}${layoutNote}${whiteboardNote}${attachmentNote}Do not respond to the user just yet. Now you must run \`review-surface poll ${file} --agent-reply "<message for the user>"\` without --timeout-ms unless the user ended the session. The poll waits silently until the user sends more feedback or ends the session - never kill it. ${pollExecutionGuidance({ agent })}`;
 }
 
 /** @param {string} file */

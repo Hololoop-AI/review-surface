@@ -5661,7 +5661,7 @@ test("a queued prompt over the thumbnail limit shows the hidden images as a +N b
   const html = chrome.element("annotationPills").innerHTML;
   assert.equal(html.match(/class="pill-attachment"/g)?.length, 4, "the pill renders its four thumbnails");
   assert.match(html, /class="pill-attachment-more"[^>]*>\+3</, "the other three are counted, not hidden");
-  assert.match(html, /title="3 more images"/);
+  assert.match(html, /title="3 more files"/);
 });
 
 test("a queued prompt at or under the thumbnail limit shows no +N badge (W-A)", async () => {
@@ -5683,7 +5683,37 @@ test("the +N badge stays singular for a single hidden image (W-A)", async () => 
     type: "review-surface:queuePrompt",
     prompt: { prompt: "five", selector: "h1", tag: "annotation", text: "", attachments },
   });
-  assert.match(chrome.element("annotationPills").innerHTML, /title="1 more image"/);
+  assert.match(chrome.element("annotationPills").innerHTML, /title="1 more file"/);
+});
+
+// A file that is not an image is served only as a download, so an <img> pointing at it can never
+// load: the queued pill showed a broken picture for an attached PDF.
+test("a queued prompt's file that is not an image shows by name, never as a picture", async () => {
+  const chrome = await createChromeHarness();
+  const pdf = "b".repeat(64) + ".pdf";
+  const png = "c".repeat(64) + ".png";
+  chrome.sendFrameMessage({
+    type: "review-surface:queuePrompt",
+    prompt: {
+      prompt: "",
+      selector: "h1",
+      tag: "annotation",
+      text: "",
+      attachments: [
+        { id: pdf, name: "plan.pdf" },
+        { id: png, name: "shot.png" },
+      ],
+    },
+  });
+  const html = chrome.element("annotationPills").innerHTML;
+  assert.deepEqual(
+    [...html.matchAll(/<img[^>]+src="([^"]+)"/g)].map((match) => match[1]),
+    ["/api/abc/attachments/" + png],
+    "only the image is drawn as a picture",
+  );
+  assert.match(html, /title="plan\.pdf"/);
+  assert.match(html, />plan\.pdf</);
+  assert.match(html, /File annotation/, "and the wordless note is not called an image");
 });
 
 test("chrome rejects an over-cap image before it hits the network", async () => {
@@ -7470,7 +7500,10 @@ test("a thread's unsent files stay with that thread: another thread shows none a
   });
   await flushPromises();
   const openTab = async (key) => {
-    chrome.element("threadsTabs").children.find((tab) => tab.dataset.threadKey === key).onclick();
+    chrome
+      .element("threadsTabs")
+      .children.find((tab) => tab.dataset.threadKey === key)
+      .onclick();
     await flushPromises();
     await flushPromises();
   };

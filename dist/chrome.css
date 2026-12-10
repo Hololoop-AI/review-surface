@@ -1198,6 +1198,27 @@ body:has(#endedOverlay:not([hidden])) .newer-page-bar {
   background: var(--border);
   border: 1px solid var(--border-strong);
 }
+.pill-attachment-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  max-width: 120px;
+  padding-right: 5px;
+  color: var(--fg-muted);
+  font-size: 10px;
+}
+.pill-attachment-file .chat-attachment-file {
+  width: 20px;
+  height: 20px;
+  background: transparent;
+}
+.pill-attachment-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .pill-attachment-more {
   display: inline-flex;
   align-items: center;

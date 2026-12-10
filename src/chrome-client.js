@@ -410,10 +410,7 @@ function render(keepRows = false) {
       const showLocator = targetLabel && prompt.selector && targetLabel !== prompt.selector;
       return (
         '<div class="pill-wrap"><div class="pill"><span class="pill-preview">' +
-        escapeHtml(
-          prompt.prompt ||
-            (attachmentCount(prompt) ? (prompt.tag === "message" ? "Image message" : "Image annotation") : ""),
-        ) +
+        escapeHtml(prompt.prompt || (attachmentCount(prompt) ? attachmentOnlyLabel(prompt) : "")) +
         "</span>" +
         pillAttachmentsHtml(prompt) +
         '<button class="pill-close" type="button" aria-label="Remove queued prompt" data-index="' +
@@ -673,7 +670,7 @@ function renderQueueDock() {
     row.className = "queue-item";
     const text = document.createElement("span");
     text.className = "queue-item-text";
-    text.textContent = prompt.prompt || (attachmentCount(prompt) ? "Image annotation" : "");
+    text.textContent = prompt.prompt || (attachmentCount(prompt) ? attachmentOnlyLabel(prompt) : "");
     // What the note is on, in the page's own words when the annotation carried them.
     const target = prompt.tag !== "message" && prompt.text ? prompt.text : promptTargetLabel(prompt);
     if (target) {
@@ -748,16 +745,28 @@ function updateSendState() {
 function attachmentCount(prompt) {
   return Array.isArray(prompt.attachments) ? prompt.attachments.length : 0;
 }
+// The server stores an image under its own extension and every other file under another, so the
+// id says which attachments have a picture to show.
+/** @param {{ id?: string }} attachment */
+function isImageAttachment(attachment) {
+  return /\.(png|jpg|webp)$/.test(String(attachment?.id || ""));
+}
+// What a prompt with attachments and no words is called. @param {any} prompt
+function attachmentOnlyLabel(prompt) {
+  const noun = prompt.attachments.every(isImageAttachment) ? "Image" : "File";
+  return noun + (prompt.tag === "message" ? " message" : " annotation");
+}
 
 // How many thumbnails the compact pill shows before the rest collapse into a badge.
 const PILL_THUMBNAIL_LIMIT = 4;
 
 // Thumbnails for a queued prompt's images, served straight from the same-origin
-// attachment endpoint (the ids are already server-vetted at upload time). The pill
+// attachment endpoint (the ids are already server-vetted at upload time); any other
+// file is served only as a download, so it shows the chips' file glyph and its name. The pill
 // has room for only a few, but the per-prompt cap is configurable
 // (REVIEW_SURFACE_MAX_ATTACHMENTS_PER_PROMPT), so a prompt can legitimately carry more
 // than fit: the remainder collapses into a +N badge rather than being dropped from
-// the preview, which would make the queue look like it lost the extra images (W-A).
+// the preview, which would make the queue look like it lost the extra files (W-A).
 function pillAttachmentsHtml(prompt) {
   const count = attachmentCount(prompt);
   if (!count) return "";
@@ -767,7 +776,18 @@ function pillAttachmentsHtml(prompt) {
     prompt.attachments
       .slice(0, PILL_THUMBNAIL_LIMIT)
       .map((attachment) => {
-        const alt = escapeHtml(attachment.name || "image");
+        const alt = escapeHtml(attachment.name || "file");
+        if (!isImageAttachment(attachment)) {
+          return (
+            '<span class="pill-attachment pill-attachment-file" title="' +
+            alt +
+            '">' +
+            FILE_CHIP_ICON +
+            '<span class="pill-attachment-name">' +
+            alt +
+            "</span></span>"
+          );
+        }
         return (
           '<img class="pill-attachment" src="/api/' +
           encodeURIComponent(key) +
@@ -784,7 +804,7 @@ function pillAttachmentsHtml(prompt) {
     (hidden > 0
       ? '<span class="pill-attachment-more" title="' +
         hidden +
-        " more image" +
+        " more file" +
         (hidden === 1 ? "" : "s") +
         '">+' +
         hidden +
@@ -1414,7 +1434,7 @@ function editQueuedPrompt(index, row, text, event) {
     // they are, or the click lands on a rebuilt row; that button's own handler redraws. A note
     // that was emptied away is removed all the same, and the list redrawn.
     if (inPlace && kept && at !== -1) {
-      text.textContent = next || "Image annotation";
+      text.textContent = next || attachmentOnlyLabel(prompt);
       box.replaceWith(text);
       render(true);
       return;
@@ -1652,13 +1672,7 @@ function requestSnapshot() {
 /** @param {{ list: HTMLElement, notice: HTMLElement, onChange?: () => void, sessionKey?: string, shows?: () => boolean }} dom */
 // `shows` says whether this controller owns the list right now: two windows share one chips list,
 // and an upload finishing for the hidden one must not draw its chips into the shown one.
-function createChatAttachmentsController({
-  list,
-  notice,
-  onChange = () => {},
-  sessionKey = key,
-  shows = () => true,
-}) {
+function createChatAttachmentsController({ list, notice, onChange = () => {}, sessionKey = key, shows = () => true }) {
   const items = [];
   let nextId = 0;
   let capRejected = false;
@@ -1919,7 +1933,7 @@ function sendQueued(endAfter, composer = sidebarComposer) {
       if (attachments.length) prompt.attachments = attachments;
       queued.push(prompt);
       persistQueuedPrompts();
-      addChat("user", text || "Image message");
+      addChat("user", text || attachmentOnlyLabel(prompt));
       if (text) renderedChat.push({ role: "user", text });
       composer.attachments.reset();
       composer.clear();
@@ -5560,8 +5574,6 @@ function openChat(threadKey, _tab = null, options = {}) {
   chatPopInfo.hidden = !about;
   setChatInfoOpen(false);
   chatPopExpand.hidden = Boolean(thread.feed || thread.pageChat);
-  // Images only ride on Send page, so only This page offers them; a host conversation has neither
-  // images nor a speed, so its whole row goes.
   // files for This session and threads alike; a run's question takes none
   const takesFiles = !thread.feed && !(thread.status === "ended" && !thread.pageChat);
   chatPopAttach.hidden = !takesFiles;

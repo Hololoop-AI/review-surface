@@ -64,17 +64,17 @@ test("an agent message starts a thread on a page, unread in its footer, and the 
     const again = await (await fetch(`${base}/api/${thread.key}/conversation`)).json();
     assert.equal(again.chat.length, 2);
 
-    // The driver answers from the footer, asking for a quick reply.
+    // The driver answers from the footer.
     const answered = await post(
       `/api/${thread.key}/prompts`,
-      { prompts: [{ prompt: "Files.", tag: "message", text: "Freeform message", speed: "quick" }] },
+      { prompts: [{ prompt: "Files.", tag: "message", text: "Freeform message" }] },
       { origin: base },
     );
     assert.equal(answered.status, 200);
     const poll = await (await fetch(`${base}/api/poll?file=${encodeURIComponent(thread.file)}&timeoutMs=0`)).json();
     assert.deepEqual(
-      poll.prompts.map((prompt) => [prompt.prompt, prompt.speed]),
-      [["Files.", "quick"]],
+      poll.prompts.map((prompt) => prompt.prompt),
+      ["Files."],
     );
 
     const crossOrigin = { headers: { origin: "http://evil.test" } };

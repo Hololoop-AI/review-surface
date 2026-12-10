@@ -903,9 +903,6 @@ function normalizePrompt(prompt) {
     tag: String(prompt.tag || ""),
     text: String(prompt.text || ""),
   };
-  // How fast the reader wants an answer; the host decides what that changes (a model, an
-  // instruction). Only the one non-default value is carried.
-  if (prompt.speed === "quick") normalized.speed = "quick";
   // Enter in the page's own chat: a direct conversation with the agent, not a page round. The host
   // decides what that means; only the one non-default value is carried.
   if (prompt.channel === "chat") normalized.channel = "chat";
