@@ -2567,10 +2567,6 @@ body.host-page #annotation {
   }
 }
 
-.chat-pop-kind {
-  flex: 1 1 auto;
-  min-width: 0;
-}
 .chat-pop-info-toggle {
   flex: 0 0 auto;
   display: inline-flex;
@@ -3427,10 +3423,6 @@ body.keyboard-open .chat-pop-info-float {
 .chat-pop-attach-bar {
   margin-top: 0;
 }
-/* The tips start where the typed text starts, and the box's label where the box does */
-.chat-pop-compose .chat-pop-tip {
-  padding-left: 16px;
-}
 .threads-menu .threads-new .menu-label {
   padding-left: 1px;
 }
@@ -3457,9 +3449,6 @@ body.keyboard-open .chat-pop-info-float {
 }
 /* Round 23: no tip in the chat windows (the placeholder says it); Attach files back under the box,
    in words only - This session is a terminal view - starting where the typed text starts. */
-.chat-pop .chat-pop-tip {
-  display: none;
-}
 .chat-pop-attach-bar {
   padding-left: 12px;
 }

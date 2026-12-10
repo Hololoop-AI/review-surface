@@ -74,22 +74,22 @@ function describeAttachmentRejection(rejected, caps) {
   const reasons = new Set(rejected.map((ref) => ref && ref.reason));
   const parts = [];
   if (reasons.has("prompt-bytes-exceeded") && caps && caps.maxPromptBytes) {
-    parts.push("images exceed the " + formatByteLimit(caps.maxPromptBytes) + " per-prompt limit");
+    parts.push("files exceed the " + formatByteLimit(caps.maxPromptBytes) + " per-prompt limit");
   }
   if (reasons.has("too-many") && caps && caps.maxPerPrompt) {
-    parts.push("more than " + caps.maxPerPrompt + " images on one prompt");
+    parts.push("more than " + caps.maxPerPrompt + " files on one prompt");
   }
   if (reasons.has("too-many-in-request")) {
-    parts.push("too many images queued at once");
+    parts.push("too many files queued at once");
   }
   if (reasons.has("malformed")) {
-    parts.push("an image attachment was malformed");
+    parts.push("a file attachment was malformed");
   }
   if (reasons.has("not-found")) {
-    parts.push("an image is no longer available");
+    parts.push("a file is no longer available");
   }
   const detail = parts.length ? parts.join("; ") : "some attachments could not be delivered";
-  return "Not sent — " + detail + ". Remove or fix the image, then send again.";
+  return "Not sent — " + detail + ". Remove or fix the file, then send again.";
 }
 
 function isModeToggleHotkeyEvent(event) {
@@ -453,7 +453,7 @@ let lastMarkersJson = "[]";
 let lastThreadMarkersJson = "[]";
 /** @param {boolean} [freshPage] */
 function postThreadMarkers(freshPage = false) {
-  const markers = (typeof threads === "undefined" ? [] : threads)
+  const markers = threads
     // a thread on the whole page has no place to mark: like an annotation on the page body, it is
     // found in the Threads list and the footer (driver, round 16)
     .filter(
@@ -4574,7 +4574,6 @@ const threadsMenu = /** @type {HTMLDivElement} */ (document.getElementById("thre
 const threadsList = /** @type {HTMLDivElement} */ (document.getElementById("threadsList"));
 const threadsNotify = /** @type {HTMLButtonElement} */ (document.getElementById("threadsNotify"));
 const threadsSummary = /** @type {HTMLSpanElement} */ (document.getElementById("threadsSummary"));
-const threadsHereLabel = /** @type {HTMLDivElement} */ (document.getElementById("threadsHereLabel"));
 const threadsArchivedLabel = /** @type {HTMLDivElement} */ (document.getElementById("threadsArchivedLabel"));
 const threadsArchivedList = /** @type {HTMLDivElement | null} */ (document.getElementById("threadsArchivedList"));
 const threadsOtherLabel = /** @type {HTMLDivElement} */ (document.getElementById("threadsOtherLabel"));
@@ -5068,8 +5067,6 @@ function renderThreads() {
   const hereThreads = here.filter((thread) => !thread.pageChat);
   // "This page" is the page's own conversation, with its own button at the right of the footer;
   // the list is the side threads (driver, 4 Dec 2026: "why the reference to the main chat").
-  // what threads are lives in the tip under the new-thread box now (driver, round 20)
-  threadsHereLabel.hidden = true;
   // ended threads go to the bottom, under Archived, and leave the footer (driver, round 23)
   const putAway = (/** @type {any} */ thread) => thread.status === "ended" || thread.archived === true;
   const liveHere = hereThreads.filter((thread) => !putAway(thread));
@@ -5162,6 +5159,8 @@ async function startThread(agent) {
   if (startingThread || threadsNewText.disabled) return;
   const question = threadsNewText.value.trim();
   if (!question) {
+    if (threadsNewAttachmentController.hasItems())
+      threadsNewText.placeholder = "Add a few words to start the thread...";
     threadsNewText.focus();
     return;
   }
@@ -5222,6 +5221,7 @@ if (threadsNewAttachments) {
 function openThread(threadKey) {
   const thread = threads.find((candidate) => candidate.key === threadKey);
   if (!thread) return;
+  undoEndingThread(threadKey);
   activeThread = threadKey;
   let threadFrame = threadFrameByKey.get(threadKey);
   if (!threadFrame) {
@@ -5418,7 +5418,6 @@ const chatPopPresence = /** @type {HTMLSpanElement} */ (document.getElementById(
 const chatPopLog = /** @type {HTMLDivElement} */ (document.getElementById("chatPopLog"));
 const chatPopForm = /** @type {HTMLFormElement} */ (document.getElementById("chatPopForm"));
 const chatPopInput = /** @type {HTMLTextAreaElement} */ (document.getElementById("chatPopInput"));
-const chatPopKind = /** @type {HTMLSpanElement} */ (document.getElementById("chatPopKind"));
 const chatPopHead = /** @type {HTMLDivElement} */ (document.getElementById("chatPopHead"));
 
 const chatPopBack = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopBack"));
@@ -5538,6 +5537,7 @@ let chatPlacement = "page";
 function openChat(threadKey, _tab = null, options = {}) {
   const thread = listedThreads().find((candidate) => candidate.key === threadKey);
   if (!thread) return;
+  undoEndingThread(threadKey);
   // One open window at a time: a thread opening saves and closes the annotation editor, as a click
   // anywhere else would; a click in the page never reaches the editor's own click-away (driver,
   // round 16: the two must not overlap).
@@ -5559,13 +5559,6 @@ function openChat(threadKey, _tab = null, options = {}) {
   chatPopHint.textContent = "";
   chatPopLog.replaceChildren();
   showKeptNotesInPageChat();
-  // What this chat is, in a few words under its title; what it can do, one click away (driver,
-  // 5 Dec 2026: an opening line "crowds the space, making it look unapproachable").
-  chatPopKind.textContent = thread.pageChat
-    ? "The agent behind this session"
-    : thread.feed
-      ? "A run's conversation"
-      : "Has full context of your main session · does not edit the page";
   // Behind the (i) at the end of the line under the title: what this chat does. A
   // thread's is the page server's one text, so every thread says the same, old ones included
   // (driver, round 18: a thread started earlier still showed its own old line).
@@ -6397,22 +6390,23 @@ async function refreshChat() {
 async function sendChat() {
   const text = chatPopInput.value.trim();
   const threadKey = activeChat;
-  if (!text || !threadKey) return;
+  if (!threadKey) return;
   if (threadKey.startsWith("feed:")) {
-    await sendFeedChat(threadKey, text);
+    if (text) await sendFeedChat(threadKey, text);
     return;
   }
-  /** @type {Record<string, any>} */
-  const prompt = { uid: "", prompt: text, selector: "", tag: "message", text: "Freeform message" };
-  // Send in This session talks to the agent without handing it the page; the queue's Send does that.
-  if (threadKey === pageChatKey) prompt.channel = "chat";
-  // the window's files go with its message
+  // the window's files go with its message, with or without words
   const windowFiles = chatPopFiles();
   if (windowFiles.blocksSend()) {
     windowFiles.noteSendBlocked();
     return;
   }
   const files = windowFiles.collectReady();
+  if (!text && !files.length) return;
+  /** @type {Record<string, any>} */
+  const prompt = { uid: "", prompt: text, selector: "", tag: "message", text: "Freeform message" };
+  // Send in This session talks to the agent without handing it the page; the queue's Send does that.
+  if (threadKey === pageChatKey) prompt.channel = "chat";
   if (files.length) prompt.attachments = files;
   chatPopSend.disabled = true;
   try {
@@ -6434,8 +6428,8 @@ async function sendChat() {
   chatFollowNext = true;
   if (threadKey === pageChatKey) {
     // The sidebar shows the same conversation; keep its transcript in step.
-    addChat("user", text);
-    renderedChat.push({ role: "user", text });
+    addChat("user", text || attachmentOnlyLabel(prompt));
+    if (text) renderedChat.push({ role: "user", text });
   }
   void refreshChat();
 }

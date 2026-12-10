@@ -1678,8 +1678,8 @@ test("attachment rejection copy applies to annotations and Conversation messages
 
   const hint = chrome.element("sendHint").textContent;
   assert.match(hint, /2 MB per-prompt limit/);
-  assert.match(hint, /more than 4 images on one prompt/);
-  assert.doesNotMatch(hint, /per-annotation limit|images on one annotation/);
+  assert.match(hint, /more than 4 files on one prompt/);
+  assert.doesNotMatch(hint, /per-annotation limit|on one annotation|image/);
   // Nothing was delivered, so the queue is preserved for a corrected retry.
   assert.equal(chrome.queued().length, 1);
 });
@@ -7253,10 +7253,6 @@ test("a side thread's chat window takes files too (round 24)", async () => {
   await flushPromises();
   assert.equal(chrome.element("chatPopAttach").hidden, false);
   assert.equal(chrome.element("chatPopAttachBar").hidden, false, "a side thread's chat has its attach row");
-  assert.equal(
-    chrome.element("chatPopKind").textContent,
-    "Has full context of your main session · does not edit the page",
-  );
 });
 
 test("the ⋮ menu's Send page and end sends the chat's text and images with the queue, then ends", async () => {
@@ -7468,6 +7464,104 @@ test("a failed image behind a closed This page window: Send page and end opens i
 function roundRequested(chrome, since) {
   return chrome.postedToFrame.slice(since).some((message) => message.type === "review-surface:requestSnapshot");
 }
+
+// Review, Dec 2026: Send in a chat window is the only way its files go, so files with no words
+// must still be sent; an empty Send did nothing at all and left the chips sitting there.
+test("a chat window sends its files without words, and says so when one is still uploading", async () => {
+  const id = "d".repeat(64) + ".pdf";
+  const posts = [];
+  /** @type {(value?: unknown) => void} */
+  let finishUpload = () => {};
+  const chrome = await createChromeHarness({
+    sessionData: { ...defaultSessionData, attachmentMaxBytes: 1024 },
+    initialThreads: [footerThread({ key: "t1", title: "Thread: one" })],
+    fetchImpl: async (url, init) => {
+      const target = String(url);
+      if (target.endsWith("/attachments")) {
+        await new Promise((resolve) => (finishUpload = resolve));
+        return { ok: true, json: async () => ({ attachment: { id } }) };
+      }
+      if (target.endsWith("/prompts")) {
+        posts.push({ target, prompt: JSON.parse(init.body).prompts[0] });
+        return { ok: true, json: async () => ({}) };
+      }
+      if (target.endsWith("/conversation")) {
+        return { ok: true, json: async () => ({ title: "", status: "open", chat: [] }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    },
+  });
+  await flushPromises();
+  chrome.element("threadsTabs").children[0].onclick();
+  await flushPromises();
+  chrome.element("chatPopAttachInput").files = [pastedFile("plan.pdf", "application/pdf")];
+  chrome.element("chatPopAttachInput").dispatch("change");
+  await flushPromises();
+  await flushPromises();
+
+  const submit = async () => {
+    chrome.element("chatPopForm").onsubmit({ preventDefault() {} });
+    await flushPromises();
+    await flushPromises();
+  };
+  await submit();
+  assert.equal(posts.length, 0, "nothing goes while the file is still uploading");
+  assert.match(chrome.element("chatPopAttachmentNotice").textContent, /finish uploading/);
+
+  finishUpload();
+  await flushPromises();
+  await flushPromises();
+  await submit();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].target, "/api/t1/prompts");
+  assert.equal(posts[0].prompt.prompt, "");
+  assert.deepEqual(posts[0].prompt.attachments, [{ id, name: "plan.pdf" }]);
+  assert.equal(chrome.element("chatPopAttachments").innerHTML, "", "the chips clear once sent");
+
+  await submit();
+  assert.equal(posts.length, 1, "an empty box with no files still sends nothing");
+});
+
+// Review, Dec 2026: a thread opened again during its archive countdown was archived under the
+// reader anyway, and its agent told to stop.
+test("opening a thread during its archive countdown cancels the archive, as Undo does", async () => {
+  const archived = [];
+  const chrome = await createChromeHarness({
+    initialThreads: [
+      footerThread({ key: "t1", title: "First", updated_at: "2026-11-03T05:00:00.000Z" }),
+      footerThread({ key: "t2", title: "Second", updated_at: "2026-11-03T04:00:00.000Z" }),
+    ],
+    fetchImpl: async (url) => {
+      if (String(url).endsWith("/archive")) archived.push(String(url));
+      if (String(url).endsWith("/conversation")) {
+        return { ok: true, json: async () => ({ title: "", status: "open", chat: [] }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    },
+  });
+  await flushPromises();
+  const archive = (index) =>
+    chrome
+      .element("threadsList")
+      .children[index].children.find((child) => String(child.className).includes("thread-end"))
+      .onclick({ stopPropagation() {} });
+  archive(0);
+  archive(1);
+  chrome
+    .element("threadsTabs")
+    .children.find((tab) => tab.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  assert.equal(chrome.element("chatPop").hidden, false, "the thread is open again");
+  assert.equal(
+    chrome.element("threadsList").children.filter((row) => String(row.className).includes("thread-ending")).length,
+    1,
+    "only the other thread still counts down",
+  );
+  chrome.runTimers(6000);
+  await flushPromises();
+  assert.deepEqual(archived, ["/api/t2/archive"], "the reopened thread is not archived; the other is");
+});
 
 // Review, Dec 2026: unsent files belong to the window they were attached in. A file attached in
 // one thread showed up in the next thread opened, whose Send was then refused for naming a file
@@ -8592,10 +8686,6 @@ test("the chat window labels who spoke, folds answered thinking, and shows one l
   );
   // what this thread is, behind the (i) in its title bar: the page server's one text for every
   // thread, not what an older thread's page says of itself (round 18)
-  assert.equal(
-    chrome.element("chatPopKind").textContent,
-    "Has full context of your main session · does not edit the page",
-  );
   assert.equal(chrome.element("chatPopInfoText").hidden, true);
   chrome.element("chatPopInfo").onclick();
   assert.equal(chrome.element("chatPopInfoText").hidden, false);
