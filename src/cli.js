@@ -688,7 +688,7 @@ function createFeedbackNextStep(file, artifactFailures, sessionEnded, endedBy, p
     count > 0
       ? artifactFailuresPrefix(file, artifactFailures)
       : directChat
-        ? `The reader is chatting with you directly in the page's chat window. Answer them in the conversation and do not rewrite ${file} unless they ask you to; the full page review arrives separately, when they press Send page. `
+        ? `The reader is chatting with you directly in the page's chat window. Answer them in the conversation and do not rewrite ${file} unless they ask you to; the full page review arrives separately, when they press Send in the footer. `
         : `Apply the requested changes to ${file}. `;
   return `${prefix}${layoutNote}${whiteboardNote}${attachmentNote}Do not respond to the user just yet. Now you must run \`review-surface poll ${file} --agent-reply "<message for the user>"\` without --timeout-ms unless the user ended the session. The poll waits silently until the user sends more feedback or ends the session - never kill it. ${pollExecutionGuidance({ agent })}`;
 }

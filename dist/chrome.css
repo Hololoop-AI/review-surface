@@ -3161,7 +3161,7 @@ body.embedded-thread .threads-footer {
   background: color-mix(in srgb, var(--fg) 28%, transparent);
 }
 
-/* Phone: the slide-up conversation sheet is gone (the footer's This page chat replaced it; a
+/* Phone: the slide-up conversation sheet is gone (the footer's This session chat replaced it; a
    thread shown inside another page's window keeps its panel), and while a note box is open the
    threads footer steps aside so the box has the room. */
 @media (max-width: 860px) {

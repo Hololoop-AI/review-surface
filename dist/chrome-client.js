@@ -1195,7 +1195,7 @@ let hostViewportTop = 0;
 let hostViewportBottom = 0;
 
 // Whether a text field is being typed in: the page's note or report box (the SDK says so with
-// `composing`), one of this chrome's own (This page chat, a new thread, a queued note's editor), or
+// `composing`), one of this chrome's own (This session chat, a new thread, a queued note's editor), or
 // one in a thread window (same-origin frames, watched from here). The host's viewport is a phone
 // keyboard's measure and counts only then: the host reports late after a keyboard closes, and its
 // last, lowered bottom would hold the footer up mid-screen.
@@ -1667,7 +1667,7 @@ function requestSnapshot() {
 }
 
 // One composer's image attachments: its chips, send gate and notice. Each composer (the sidebar's
-// Conversation and the footer's This page chat) gets its own instance over its own chip list and
+// Conversation and the footer's This session chat) gets its own instance over its own chip list and
 // notice, so neither can see or send the other's images.
 // `onChange` runs after every render, so something that mirrors the chips (a button label) follows.
 /** @param {{ list: HTMLElement, notice: HTMLElement, onChange?: () => void, sessionKey?: string, shows?: () => boolean }} dom */
@@ -4259,7 +4259,7 @@ function keepsClipboardText(text, files) {
   );
 }
 // Wires one composer's attach button, file picker, paste, drop and chip buttons to its controller.
-// Both composers go through here, so the sidebar and the This page chat attach the same way.
+// Both composers go through here, so the sidebar and the This session chat attach the same way.
 /**
  * @param {{ controller: ReturnType<typeof createChatAttachmentsController>, textarea: HTMLTextAreaElement, dropZone: HTMLElement, list: HTMLElement, attachButton: HTMLButtonElement, fileInput: HTMLInputElement, accepts?: () => boolean }} parts
  * `accepts` says whether the composer takes images right now (a side thread's chat window does not).
