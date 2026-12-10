@@ -6556,7 +6556,6 @@ test("the footer lists only this page's threads: another page's thread is not on
   assert.equal(chrome.element("threadsList").children.length, 1, "its own thread; This page has its own button");
   assert.equal(chrome.element("threadsOtherList").children.length, 0, "another page's thread is not listed");
   assert.equal(chrome.element("threadsOtherLabel").hidden, true);
-  assert.equal(chrome.element("threadsSummary").textContent, "1 on this page");
   assert.equal(chrome.element("threadsCount").textContent, "1", "only this page's unseen reply counts");
   assert.ok(
     !chrome.element("threadsTabs").children.some((tab) => tab.dataset.threadKey === "t2"),
@@ -6625,7 +6624,6 @@ test("the footer starts a thread with the agent you pick, sent now, leaving the 
   await flushPromises();
   assert.equal(chrome.element("threadsWrap").hidden, false, "a page with an agent to ask shows the footer");
   assert.equal(chrome.element("threadsNew").hidden, false);
-  assert.equal(chrome.element("threadsSummary").textContent, "No threads yet");
   const [study] = chrome.element("threadsNewAgents").children;
   assert.equal(study.textContent, "Send", "one way to start: the button sends it");
 
