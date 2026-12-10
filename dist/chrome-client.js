@@ -4695,7 +4695,7 @@ function threadHeldWhileHidden(thread) {
 
 /** @param {any} thread */
 function threadLive(thread) {
-  if (thread.status === "ended") return false;
+  if (thread.status === "ended" || thread.archived) return false;
   return thread.presence === "working" || thread.presence === "listening" || !thread.agent_replies;
 }
 
@@ -4751,7 +4751,7 @@ function threadItem(thread) {
   }
   // a thread tied to a place opens there from the list too, beside its marker (driver, 12 Dec
   // 2026: from the footer or the list it "usually overlaps the marker")
-  item.onclick = () => openChat(thread.key, threadsButton);
+  item.onclick = () => openChat(thread.key);
   row.appendChild(item);
   // Ending a thread happens here, where threads are managed: an icon button like the Queued
   // list's, and the same Undo - the thread ends only once its Undo has run out (driver, round 21).
@@ -4827,7 +4827,7 @@ function threadTab(thread) {
   title.textContent = thread.title;
   tab.appendChild(title);
   // A second click on an open chat's tab folds it away again, like the queue's button.
-  tab.onclick = () => (activeChat === thread.key && !chatPop.hidden ? closeChat() : openChat(thread.key, tab));
+  tab.onclick = () => (activeChat === thread.key && !chatPop.hidden ? closeChat() : openChat(thread.key));
   return tab;
 }
 
@@ -5023,37 +5023,33 @@ function renderThreads() {
     : listedThreads().filter((thread) => threadHere(thread) || (thread.feed && !thread.page));
   threadsWrap.hidden = embeddedThread || (listed.length === 0 && !offerNew && (queued.length === 0 || ended));
   document.body.classList.toggle("has-threads-footer", !threadsWrap.hidden);
-  // A thread added since the last look: the Threads button gives a small bump as its count rises
-  // (driver, round 19). Not on the first render, which only counts what is already there.
-  const threadCount = listed.filter(
-    (thread) => !thread.pageChat && !thread.feed && thread.status !== "ended" && !thread.archived,
-  ).length;
-  if (lastThreadCount !== null && threadCount > lastThreadCount) {
-    bumpThreadsButton();
-    if (threadsNewHold) releaseThreadsNewBox();
-  }
-  lastThreadCount = threadCount;
-  const unread = listed.filter(threadUnread);
   // The count is how many threads this page has (driver, round 20: it read as that, and the bump
   // says one was added); a thread with a reply you have not seen colours it.
   const pageThreads = listed.filter(
     (thread) => !thread.pageChat && !thread.feed && thread.status !== "ended" && !thread.archived,
   );
+  // A thread added since the last look: the Threads button gives a small bump as its count rises
+  // (driver, round 19). Not on the first render, which only counts what is already there.
+  if (lastThreadCount !== null && pageThreads.length > lastThreadCount) {
+    bumpThreadsButton();
+    if (threadsNewHold) releaseThreadsNewBox();
+  }
+  lastThreadCount = pageThreads.length;
+  const unread = listed.filter(threadUnread);
   // The button always wears the accent; its badge, at its corner like the bell's, counts the
   // threads with a reply you have not seen, and is gone when there are none (driver, round 25).
   const unseenThreads = unread.filter((thread) => !thread.pageChat && !thread.archived);
   threadsCount.hidden = unseenThreads.length === 0;
   threadsCount.textContent = String(unseenThreads.length);
-  // Main session's own unread shows on its tab, not here
-  // as it always was: any chat in the footer with a reply not seen, This session's included
-  // (round 22: excluding it had changed the button's look)
-  const unreadThreads = unread;
-  threadsButton.classList.toggle("has-unread", unreadThreads.length > 0);
+  // the button's look follows any chat in the footer with a reply not seen, This session's
+  // included (round 22: excluding it had changed the button's look)
+  threadsButton.classList.toggle("has-unread", unread.length > 0);
   threadsButton.setAttribute(
     "aria-label",
-    `Threads, ${pageThreads.length}` + (unreadThreads.length ? `, ${unreadThreads.length} with new replies` : ""),
+    `Threads, ${pageThreads.length}` + (unseenThreads.length ? `, ${unseenThreads.length} with new replies` : ""),
   );
-  // This page's threads lead (the reader is here to talk about this page), then unread, then newest.
+  // This session first; on a host page, which lists every thread, this page's lead; then unread,
+  // then newest.
   const ordered = [...listed].sort(
     (a, b) =>
       Number(Boolean(b.pageChat)) - Number(Boolean(a.pageChat)) ||
@@ -5527,14 +5523,8 @@ wireChatAttachments({
 /** @type {"page" | "side" | "anchored"} */
 let chatPlacement = "page";
 
-/**
- * @param {string} threadKey
- * @param {HTMLElement | null} [_tab] the footer tab that was clicked (kept for callers; every side
- *   thread opens in the Threads window's place)
- * @param {{ placement?: "side" | "anchored" }} [options] "side" opens an anchored thread in the
- *   Threads window instead of at its passage
- */
-function openChat(threadKey, _tab = null, options = {}) {
+/** @param {string} threadKey */
+function openChat(threadKey) {
   const thread = listedThreads().find((candidate) => candidate.key === threadKey);
   if (!thread) return;
   undoEndingThread(threadKey);
@@ -5545,7 +5535,7 @@ function openChat(threadKey, _tab = null, options = {}) {
   const was = chatPopOpen() ? chatPlacement : "";
   // a whole-page thread opens like one from the Threads list, where its window was last left
   const placed = thread.anchor?.selector && !wholePageSelector(thread.anchor.selector);
-  chatPlacement = thread.pageChat ? "page" : placed && options.placement !== "side" ? "anchored" : "side";
+  chatPlacement = thread.pageChat ? "page" : placed ? "anchored" : "side";
   // leaving a passage (another thread, or this one into the Threads window) unlights it
   if (was === "anchored" && (chatPlacement !== "anchored" || activeChat !== threadKey)) clearAnchorOutline();
   placeChat(thread);
@@ -5662,7 +5652,6 @@ function applySavedWindowPosition(win, which) {
 }
 /** @param {HTMLElement} win */
 function saveWindowPosition(win) {
-  if (win === chatPop && chatPlacement === "page") return;
   // only a side thread's window remembers where it was left
   if (win !== chatPop || chatPlacement !== "side") return;
   const which = "side";

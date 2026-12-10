@@ -6565,6 +6565,36 @@ test("the footer lists only this page's threads: another page's thread is not on
   assert.equal(chrome.notifications.length, 0, "its reply notifies on its own page");
 });
 
+// Review, Dec 2026: archiving is the reader's only way to put away a thread whose agent never
+// answered; it kept counting as live and held every hidden tab's stream open for good.
+test("a hidden page does not hold the threads stream for an archived thread that never got a reply", async () => {
+  const chrome = await createChromeHarness({
+    initialThreads: [footerThread({ agent_replies: 0, presence: "working", archived: true })],
+  });
+  await flushPromises();
+  assert.equal(chrome.threadsStream().closed, false);
+  chrome.setDocumentHidden(true);
+  assert.equal(
+    chrome.allEventSources().filter((source) => source.url.endsWith("/threads") && !source.closed).length,
+    0,
+    "a thread put away is not live, whatever its agent was doing",
+  );
+});
+
+// The badge counts side threads with an unseen reply; a screen reader must hear that same number.
+test("the Threads button's spoken count of new replies matches its badge", async () => {
+  const chrome = await createChromeHarness({
+    initialThreads: [
+      footerThread({ key: "t1", agent_replies: 1 }),
+      footerThread({ key: "t2", agent_replies: 2, archived: true }),
+      footerThread({ key: "t3", agent_replies: 0 }),
+    ],
+  });
+  await flushPromises();
+  assert.equal(chrome.element("threadsCount").textContent, "1");
+  assert.equal(chrome.element("threadsButton").getAttribute("aria-label"), "Threads, 2, 1 with new replies");
+});
+
 test("a hidden page does not hold the threads stream for a live thread on another page", async () => {
   const chrome = await createChromeHarness({
     initialThreads: [footerThread({ here: false, presence: "working", pages: [{ key: "zzz", title: "Other" }] })],
