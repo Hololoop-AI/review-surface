@@ -2168,3 +2168,29 @@ test("a browser loading the page stamps viewed_at, and reopening the session kee
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("an archived thread's poll answers archived, survives a reopen, and a new message brings it back", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "review-surface-store-"));
+  try {
+    const stateFile = path.join(dir, "state.json");
+    const artifact = path.join(dir, "thread.html");
+    await writeFile(artifact, "<h1>Thread</h1>");
+    const store = new SessionStore(stateFile);
+    const session = await store.upsertSession(artifact, "http://localhost:4387/session/test");
+    await store.setArchived(session.key, true);
+    assert.equal((await store.takeFeedback(session.key)).status, "archived");
+    // opening the page again keeps it put away
+    await store.upsertSession(artifact, "http://localhost:4387/session/test");
+    assert.equal((await store.takeFeedback(session.key)).status, "archived");
+    // a message brings it back, and is delivered
+    await store.queuePrompts(session.key, { prompts: [{ prompt: "one more question", tag: "message" }] });
+    assert.equal((await store.takeFeedback(session.key)).status, "feedback");
+    assert.equal((await store.takeFeedback(session.key)).status, "waiting");
+    // and bringing it back by hand works too
+    await store.setArchived(session.key, true);
+    await store.setArchived(session.key, false);
+    assert.equal((await store.takeFeedback(session.key)).status, "waiting");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

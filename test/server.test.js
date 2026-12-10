@@ -418,7 +418,9 @@ test("createChromeHtml exposes attachment limits and Conversation attachment con
   assert.match(html, /"attachmentMaxCount":7/);
   assert.match(html, /id="chatAttachments"/);
   assert.match(html, /id="chatAttach"/);
-  assert.match(html, /id="chatAttachInput"[^>]+accept="image\/png,image\/jpeg,image\/webp"/);
+  // any file can be attached by default (round 23): the picker takes any type
+  assert.doesNotMatch(html, /id="chatAttachInput"[^>]+accept=/);
+  assert.match(html, /"attachmentAcceptsAnyFile":true/);
   assert.match(html, /"attachmentAcceptedMime":\["image\/png","image\/jpeg","image\/webp"\]/);
 });
 
@@ -427,7 +429,7 @@ test("the accepted image types the chrome enforces and offers come from one valu
   // and drops against must never be able to disagree.
   const html = createChromeHtml(
     { key: "abc", file: "/tmp/artifact.html" },
-    { attachmentAcceptedMime: ["image/png", "image/avif"] },
+    { attachmentAcceptedMime: ["image/png", "image/avif"], attachmentAcceptsAnyFile: false },
   );
   assert.match(html, /id="chatAttachInput"[^>]+accept="image\/png,image\/avif"/);
   assert.match(html, /"attachmentAcceptedMime":\["image\/png","image\/avif"\]/);

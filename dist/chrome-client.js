@@ -37,6 +37,17 @@ const CHAT_ATTACHMENT_MIME = new Set(
     : ["image/png", "image/jpeg", "image/webp"]
   ).map(String),
 );
+// Any file may be attached when the server says so (driver, round 23); the image list above then
+// only decides which chips get a picture.
+const ATTACH_ANY_FILE = sessionData.attachmentAcceptsAnyFile === true;
+/** @param {{ type?: string }} file */
+function attachable(file) {
+  return ATTACH_ANY_FILE || CHAT_ATTACHMENT_MIME.has(String(file?.type || ""));
+}
+const ATTACH_NOUN = ATTACH_ANY_FILE ? "file" : "image";
+// A file glyph for a chip whose file has no picture to show.
+const FILE_CHIP_ICON =
+  '<span class="chat-attachment-file" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg></span>';
 // Named in the rejection copy, so the message can never tell the user to use a
 // format this build does not accept.
 const CHAT_ATTACHMENT_LABELS = (() => {
@@ -456,6 +467,58 @@ function render(keepRows = false) {
 // A note written in the chat, or on the whole page, has no element to sit on.
 // Posted only when the markers change, and to a freshly loaded page only when there are any.
 let lastMarkersJson = "[]";
+// A thread on the page as a whole sits at a point: where it was started, or where its marker or card
+// was last moved to (kept per browser).
+/** @param {any} thread */
+function threadPoint(thread) {
+  try {
+    const moved = JSON.parse(window.localStorage.getItem("review-surface:thread-point:" + thread.key) || "null");
+    if (moved && Number.isFinite(moved.x) && Number.isFinite(moved.y)) return moved;
+  } catch {
+    // fall back to where it was started
+  }
+  return thread.anchor?.point || null;
+}
+/** @param {string} threadKey @param {{ x: number, y: number }} point */
+function saveThreadPoint(threadKey, point) {
+  try {
+    window.localStorage.setItem("review-surface:thread-point:" + threadKey, JSON.stringify(point));
+  } catch {
+    // it opens at its first place again
+  }
+}
+
+// Threads started on the page are markers where they were started (artifact-sdk.js
+// setThreadMarkers); a click on one opens it there.
+let lastThreadMarkersJson = "[]";
+/** @param {boolean} [freshPage] */
+function postThreadMarkers(freshPage = false) {
+  const markers = (typeof threads === "undefined" ? [] : threads)
+    // a thread on the whole page has no place to mark: like an annotation on the page body, it is
+    // found in the Threads list and the footer (driver, round 16)
+    .filter(
+      (thread) =>
+        threadHere(thread) &&
+        thread.status !== "ended" &&
+        thread.anchor?.selector &&
+        !wholePageSelector(thread.anchor.selector),
+    )
+    .map((thread) => {
+      const point = threadPoint(thread);
+      return {
+        key: thread.key,
+        selector: thread.anchor.selector,
+        // the opening message, which the marker previews (driver, 10 Dec 2026)
+        preview: String(thread.title || "").replace(/^Thread:\s*/, ""),
+        ...(point ? { point } : {}),
+      };
+    });
+  const json = JSON.stringify(markers);
+  const unchanged = freshPage ? !markers.length : json === lastThreadMarkersJson;
+  lastThreadMarkersJson = json;
+  if (!unchanged) postToFrame({ type: "review-surface:threadMarkers", markers });
+}
+
 /** @param {boolean} [freshPage] the artifact just (re)loaded and has drawn none yet */
 function postAnnotationMarkers(freshPage = false) {
   const markers = queued
@@ -464,9 +527,13 @@ function postAnnotationMarkers(freshPage = false) {
       selector: String(prompt.selector || ""),
       text: String(prompt.prompt || ""),
       tag: prompt.tag,
+      target: prompt.target?.type === "text-range" ? prompt.target : undefined,
     }))
-    .filter((m) => m.selector && m.selector !== "html" && m.tag !== "message")
-    .map(({ index, selector, text }) => ({ index, selector, text }));
+    // the page as a whole ("html", "body", "html > body") has no element to mark (driver, round 26)
+    .filter((m) => m.selector && !wholePageSelector(m.selector) && m.tag !== "message")
+    .map(({ index, selector, text, target }) =>
+      target ? { index, selector, text, target } : { index, selector, text },
+    );
   const json = JSON.stringify(markers);
   const unchanged = freshPage ? !markers.length : json === lastMarkersJson;
   lastMarkersJson = json;
@@ -527,6 +594,8 @@ function closeNoteEditor(save) {
 function openNoteEditor(prompt, left, top) {
   closeFooterPanels();
   outlineInPage(prompt);
+  // its marker is highlighted while it is edited, as an open thread's is
+  postToFrame({ type: "review-surface:activeNote", selector: String(prompt.selector || "") });
   if (!noteEditor) {
     noteEditor = document.createElement("div");
     noteEditor.className = "note-editor";
@@ -562,12 +631,28 @@ function openNoteEditor(prompt, left, top) {
   const maxTop = Math.max(minTop, Math.min(area.top + area.height, viewH) - height - 12);
   const minLeft = Math.max(12, area.left);
   const maxLeft = Math.max(minLeft, Math.min(area.left + area.width, viewW) - width - 12);
-  noteEditor.style.left = Math.round(Math.min(maxLeft, Math.max(minLeft, area.left + left))) + "px";
-  noteEditor.style.top = Math.round(Math.min(maxTop, Math.max(minTop, area.top + top))) + "px";
+  let at = {
+    left: Math.min(maxLeft, Math.max(minLeft, area.left + left)),
+    top: Math.min(maxTop, Math.max(minTop, area.top + top)),
+  };
+  // never over an open thread's window (driver, round 16: text panels never cover one another)
+  const pop = chatPopOpen() ? chatPop.getBoundingClientRect() : null;
+  if (pop && pop.width > 0)
+    at = clearOfBoxes(at, width, height, [pop], {
+      left: minLeft,
+      top: minTop,
+      right: maxLeft + width,
+      bottom: maxTop + height,
+    });
+  noteEditor.style.left = Math.round(at.left) + "px";
+  noteEditor.style.top = Math.round(at.top) + "px";
   noteEditor.hidden = false;
+  postChromeBoxes();
   finishNoteEditor = (save) => {
     finishNoteEditor = null;
+    postToFrame({ type: "review-surface:activeNote", selector: "" });
     if (noteEditor) noteEditor.hidden = true;
+    postChromeBoxes();
     outlineInPage(null);
     // focus goes back to the page rather than nowhere
     frame.focus?.();
@@ -593,6 +678,19 @@ function openNoteEditor(prompt, left, top) {
   });
   syncFooterPanel();
   fitToText(box, 220);
+  // It was placed for a 120px editor; a long note grows the box to 220px, and near the bottom of
+  // the page that ran under the footer's bar until the page was scrolled (driver, 4 Dec 2026). As
+  // it grows, it moves up so its whole height stays above the bar.
+  const keepAbove = () => {
+    const editor = noteEditor;
+    if (!editor || editor.hidden) return;
+    const grown = editor.offsetHeight || height;
+    const limit = Math.min(area.top + area.height, viewH) - grown - 12;
+    const top = parseFloat(editor.style.top) || 0;
+    if (top > limit) editor.style.top = Math.round(Math.max(minTop, limit)) + "px";
+  };
+  box.addEventListener("input", keepAbove);
+  keepAbove();
   box.focus();
   box.setSelectionRange?.(box.value.length, box.value.length);
 }
@@ -605,7 +703,7 @@ function renderQueueDock() {
   if (!queueDock) return;
   const count = queued.length;
   // a note just removed keeps the list open while its Undo is offered
-  const holding = Boolean(removedNote) && !ended;
+  const holding = removedNotes.length > 0 && !ended;
   queueDock.hidden = (count === 0 && !holding) || ended;
   queueCount.textContent = String(count);
   queueSend.disabled = ended || count === 0;
@@ -627,16 +725,21 @@ function renderQueueDock() {
     }
     row.appendChild(text);
     // Clicking what the note says, or what it is on, shows that element on the page.
-    if (prompt.selector && prompt.tag !== "message") {
+    // An annotation with no element (on the whole page, or queued from a thread) lights the page's
+    // edges instead, faintly: "no element attached" (driver, rounds 17 and 18).
+    if (prompt.tag !== "message") {
       row.classList.add("can-reveal");
-      row.title = "Show it on the page";
+      if (prompt.selector && !wholePageSelector(prompt.selector)) row.title = "Show it on the page";
       row.onclick = (event) => {
         if (/** @type {Element | null} */ (event?.target)?.closest?.("button, textarea")) return;
         // a note being edited never sends the page scrolling: a click that lands on its row
         // (a press of Edit whose button moved, a browser that retargets it) stays in the editor
         if (rowHasEditor(row)) return;
         setMenuOpen(queueOpen, queueMenu, false);
-        postToFrame({ type: "review-surface:revealElement", selector: prompt.selector });
+        // an annotation on the whole page has no element to scroll to: the page's edges light up
+        // briefly instead, and the page stays where it is (driver, round 17)
+        if (!prompt.selector || wholePageSelector(prompt.selector)) flashPageEdges();
+        else postToFrame({ type: "review-surface:revealElement", selector: prompt.selector });
       };
     }
     if (!ended) {
@@ -665,12 +768,15 @@ function renderQueueDock() {
     row.appendChild(remove);
     return row;
   });
-  if (holding) rows.splice(Math.min(removedNote.index, rows.length), 0, removedRow());
+  // each removal keeps its own Undo in its note's place, newest placed first so older ones land
+  // before it where they shared a place
+  if (holding)
+    for (const removed of [...removedNotes].reverse())
+      rows.splice(Math.min(removed.index, rows.length), 0, removedRow(removed));
   queueList.replaceChildren(...rows);
   if ((count === 0 && !holding) || ended) setMenuOpen(queueOpen, queueMenu, false);
   if (footerReady) {
     renderThreads();
-    syncSendPageLabel();
   }
 }
 
@@ -753,7 +859,7 @@ function setMenuOpen(button, menu, open) {
   syncFooterPanel();
   // a hidden window restarts its animations when shown: redraw an Undo's countdown from the time
   // actually left, rather than from the full six seconds
-  if (menu === queueMenu && open && removedNote) render();
+  if (menu === queueMenu && open && removedNotes.length) render();
 }
 
 function closeMenus() {
@@ -1174,6 +1280,10 @@ function resyncVisibleAreaSoon() {
   composingResyncTimers = COMPOSING_RESYNC_MS.map((ms) => setTimeout(syncVisualViewport, ms));
 }
 
+// Typing in a chat window on a phone: the keyboard is up even where the browser shrinks the whole
+// page for it (Android) and no bottom inset can be measured, so the focus says so too.
+let chatTyping = false;
+
 function syncVisualViewport() {
   const root = document.documentElement;
   if (!root || !root.style || typeof root.style.setProperty !== "function") return;
@@ -1184,7 +1294,29 @@ function syncVisualViewport() {
   root.style.setProperty("--vv-top", Math.round(top) + "px");
   // What the bottom edge hides (a keyboard): the footer, its menus and the chat window ride above it.
   const layoutBottom = Number(window.innerHeight) || 0;
-  root.style.setProperty("--vv-bottom-inset", Math.round(Math.max(0, layoutBottom - bottom)) + "px");
+  const inset = Math.max(0, layoutBottom - bottom);
+  root.style.setProperty("--vv-bottom-inset", Math.round(inset) + "px");
+  // A phone's keyboard is up: the chat window fills what shows above it, title to text box,
+  // instead of keeping its usual height and losing its top (driver, 8 Dec 2026: This page's chat
+  // "collapsed down to a single line when typed into").
+  document.body?.classList?.toggle("keyboard-open", inset > 80 || chatTyping);
+  // While typing on a phone, the chat window is sized from the bottom up: the bottom of what shows
+  // (the keyboard's top) is measured reliably, but on an iPhone the top came out ~290px low (the
+  // driver's screenshot, 11 Dec 2026), most likely because iOS pans this frame and the host's
+  // window both and the two offsets add up. The host's own visible height is the trustworthy
+  // span, so the window takes that much up from the bottom.
+  const span = hostViewportBottom > 0 ? hostViewportBottom - hostViewportTop : height;
+  // The driver's spec (12 Dec 2026): nearly all of what shows, the text box at its bottom edge,
+  // and a small margin around it, more above, so a strip of the page stays in view and a tap
+  // there closes the window.
+  const TYPING_MARGIN_TOP = 36;
+  const TYPING_MARGIN_BOTTOM = 6;
+  const typingHeight = Math.max(160, Math.min(span, bottom) - TYPING_MARGIN_TOP - TYPING_MARGIN_BOTTOM);
+  root.style.setProperty("--vv-typing-height", Math.round(typingHeight) + "px");
+  root.style.setProperty(
+    "--vv-typing-top",
+    Math.round(Math.max(0, bottom - TYPING_MARGIN_BOTTOM - typingHeight)) + "px",
+  );
   // The annotation card lives inside the artifact frame, which an iOS keyboard covers without
   // resizing, so the frame cannot see where the keyboard starts. Tell it, in its own coordinates.
   // The footer rides on top of the keyboard, over the frame, so its footprint (the layout row
@@ -1346,8 +1478,23 @@ function editQueuedPrompt(index, row, text, event) {
     finish(true, queueButtonPressed || Boolean(to?.closest?.("button") && queueList.contains(to)));
   });
   fitToText(box, 200);
+  // The box grows with its text; the last note's box grew under the panel's Send bar until the list
+  // was scrolled by hand (driver, 4 Dec 2026). Keep the whole box in view as it grows.
+  const keepInView = () => keepRowInList(row);
+  box.addEventListener("input", keepInView);
   box.focus();
   box.setSelectionRange(box.value.length, box.value.length);
+  keepInView();
+  if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(keepInView);
+}
+
+/** Scroll the queue's list just enough that `row` shows whole above its bottom bar. @param {any} row */
+function keepRowInList(row) {
+  const rowBox = row?.getBoundingClientRect?.();
+  const listBox = queueList.getBoundingClientRect?.();
+  if (!rowBox || !listBox) return;
+  if (rowBox.bottom > listBox.bottom) queueList.scrollTop += Math.ceil(rowBox.bottom - listBox.bottom) + 4;
+  else if (rowBox.top < listBox.top) queueList.scrollTop -= Math.ceil(listBox.top - rowBox.top) + 4;
 }
 
 let queueButtonPressed = false;
@@ -1372,17 +1519,23 @@ const QUEUE_ICON_EDIT =
 const QUEUE_ICON_REMOVE =
   '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/></svg>';
 const UNDO_REMOVE_MS = 6000;
-/** @type {{ prompt: any, index: number, at: number, timer: ReturnType<typeof setTimeout> } | null} */
-let removedNote = null;
+// Every removal keeps its own Undo and its own countdown: removing a second note while the first's
+// Undo is offered leaves the first's running (driver, round 28: the second used to end the first's).
+/** @typedef {{ prompt: any, next: any, index: number, at: number, timer: ReturnType<typeof setTimeout> }} RemovedNote */
+/** @type {RemovedNote[]} */
+let removedNotes = [];
 
+// what was removed stays removed: every Undo still offered is dropped
 function forgetRemovedNote() {
-  if (removedNote) clearTimeout(removedNote.timer);
-  removedNote = null;
+  for (const removed of removedNotes) clearTimeout(removed.timer);
+  removedNotes = [];
 }
 
-function removedRow() {
+/** @param {RemovedNote} removed */
+function removedRow(removed) {
   const row = document.createElement("div");
   row.className = "queue-item queue-item-removed";
+  if (row.dataset) row.dataset.removedAt = String(removed.at);
   row.setAttribute("role", "status");
   const said = document.createElement("span");
   said.className = "queue-item-text";
@@ -1391,7 +1544,7 @@ function removedRow() {
   undo.type = "button";
   undo.className = "queue-item-undo";
   undo.textContent = "Undo";
-  undo.onclick = (event) => undoRemoveQueuedPrompt(event);
+  undo.onclick = (event) => undoRemoveQueuedPrompt(removed, event);
   row.appendChild(said);
   row.appendChild(undo);
   // a bar that runs down with the Undo's time; a redraw picks it up where it had got to
@@ -1400,7 +1553,7 @@ function removedRow() {
   left.setAttribute("aria-hidden", "true");
   if (left.style) {
     left.style.animationDuration = UNDO_REMOVE_MS + "ms";
-    left.style.animationDelay = -Math.min(UNDO_REMOVE_MS, Date.now() - (removedNote?.at || Date.now())) + "ms";
+    left.style.animationDelay = -Math.min(UNDO_REMOVE_MS, Date.now() - removed.at) + "ms";
   }
   row.appendChild(left);
   return row;
@@ -1409,22 +1562,26 @@ function removedRow() {
 function removeQueuedPrompt(index, event) {
   if (event) event.stopPropagation();
   const [prompt] = queued.splice(index, 1);
-  forgetRemovedNote();
   if (prompt) {
-    removedNote = {
+    /** @type {RemovedNote} */
+    const removed = {
       prompt,
+      // the note that followed it, so an Undo puts it back in its place whatever else was removed
+      next: queued[index] ?? null,
       index,
       at: Date.now(),
       timer: setTimeout(() => {
-        removedNote = null;
-        // a note being edited in the list is not redrawn away mid-edit: only the Undo row goes
+        removedNotes = removedNotes.filter((other) => other !== removed);
+        // a note being edited in the list is not redrawn away mid-edit: only this Undo row goes
         if (queued.length && queueList.querySelector?.(".queue-item-input")) {
-          queueList.querySelector?.(".queue-item-removed")?.remove?.();
+          const rows = /** @type {HTMLElement[]} */ ([...(queueList.children || [])]);
+          rows.find((row) => row.dataset?.removedAt === String(removed.at))?.remove?.();
           return;
         }
         render();
       }, UNDO_REMOVE_MS),
     };
+    removedNotes.push(removed);
   }
   persistQueuedPrompts();
   render();
@@ -1432,12 +1589,26 @@ function removeQueuedPrompt(index, event) {
   /** @type {HTMLElement | null} */ (queueList.querySelector?.(".queue-item-undo"))?.focus?.();
 }
 
-function undoRemoveQueuedPrompt(event) {
+/** where an undone note goes back: before the note that followed it, or, if that one is itself
+ * removed, before the one that followed that; at the end when nothing followed it
+ * @param {RemovedNote} removed */
+function restoreIndex(removed) {
+  for (let next = removed.next, steps = 0; next && steps < 1000; steps += 1) {
+    const at = queued.indexOf(next);
+    if (at !== -1) return at;
+    const gone = removedNotes.find((other) => other.prompt === next);
+    if (!gone) break;
+    next = gone.next;
+  }
+  return removed.next ? Math.min(removed.index, queued.length) : queued.length;
+}
+/** @param {RemovedNote} removed @param {Event} [event] */
+function undoRemoveQueuedPrompt(removed, event) {
   if (event) event.stopPropagation();
-  if (!removedNote || ended) return;
-  const { prompt, index } = removedNote;
-  forgetRemovedNote();
-  queued.splice(Math.min(index, queued.length), 0, prompt);
+  if (!removedNotes.includes(removed) || ended) return;
+  clearTimeout(removed.timer);
+  removedNotes = removedNotes.filter((other) => other !== removed);
+  queued.splice(restoreIndex(removed), 0, removed.prompt);
   persistQueuedPrompts();
   render();
 }
@@ -1480,7 +1651,13 @@ function stripInternalPromptFields(prompt) {
  */
 function outlineInPage(prompt) {
   const selector = prompt && prompt.tag !== "message" && typeof prompt.selector === "string" ? prompt.selector : "";
-  postToFrame({ type: "review-surface:outlineElement", selector });
+  // a note on a text selection also names the passage, which the page lights up
+  const target = selector && prompt.target?.type === "text-range" ? prompt.target : null;
+  postToFrame(
+    target
+      ? { type: "review-surface:outlineElement", selector, target }
+      : { type: "review-surface:outlineElement", selector },
+  );
 }
 
 /**
@@ -1513,24 +1690,35 @@ function requestSnapshot() {
 // Conversation and the footer's This page chat) gets its own instance over its own chip list and
 // notice, so neither can see or send the other's images.
 // `onChange` runs after every render, so something that mirrors the chips (a button label) follows.
-/** @param {{ list: HTMLElement, notice: HTMLElement, onChange?: () => void }} dom */
-function createChatAttachmentsController({ list, notice, onChange = () => {} }) {
+/** @param {{ list: HTMLElement, notice: HTMLElement, onChange?: () => void, sessionKey?: () => string, shows?: () => boolean }} dom */
+// `shows` says whether this controller owns the list right now: two windows share one chips list,
+// and an upload finishing for the hidden one must not draw its chips into the shown one.
+function createChatAttachmentsController({
+  list,
+  notice,
+  onChange = () => {},
+  sessionKey = () => key,
+  shows = () => true,
+}) {
   const items = [];
   let nextId = 0;
   let capRejected = false;
   let sendBlocked = false;
 
   function currentImageCount() {
-    return items.filter((item) => item.file && CHAT_ATTACHMENT_MIME.has(item.file.type)).length;
+    return items.filter((item) => item.file && attachable(item.file)).length;
   }
 
   function renderAttachments() {
+    if (!shows()) return;
     list.innerHTML = items
       .map((item) => {
         const status = item.status === "uploading" ? "Uploading…" : item.status === "error" ? item.error : "";
         const preview = item.preview
           ? '<img class="chat-attachment-thumb" src="' + escapeHtml(item.preview) + '" alt="">'
-          : "";
+          : ATTACH_ANY_FILE
+            ? FILE_CHIP_ICON
+            : "";
         const retry =
           item.status === "error" && item.file
             ? '<button type="button" aria-label="Retry ' +
@@ -1578,11 +1766,16 @@ function createChatAttachmentsController({ list, notice, onChange = () => {} }) 
     if (!pending && !errored) sendBlocked = false;
     notice.textContent =
       sendBlocked && pending
-        ? "Waiting for an image to finish uploading…"
+        ? "Waiting for " + (ATTACH_ANY_FILE ? "a file" : "an image") + " to finish uploading…"
         : sendBlocked && errored
-          ? "An image couldn't be attached. Retry or remove it before sending."
+          ? (ATTACH_ANY_FILE ? "A file" : "An image") + " couldn't be attached. Retry or remove it before sending."
           : capRejected
-            ? "You can attach up to " + attachmentMaxCount + " image" + (attachmentMaxCount === 1 ? "" : "s") + "."
+            ? "You can attach up to " +
+              attachmentMaxCount +
+              " " +
+              ATTACH_NOUN +
+              (attachmentMaxCount === 1 ? "" : "s") +
+              "."
             : "";
   }
 
@@ -1596,7 +1789,7 @@ function createChatAttachmentsController({ list, notice, onChange = () => {} }) 
       const bytes = await item.file.arrayBuffer();
       if (!items.includes(item)) return;
       await uploadAttachment(
-        { localId: item.localId, bytes, mime: item.file.type },
+        { localId: item.localId, bytes, mime: item.file.type, name: item.name },
         (result) => {
           if (!items.includes(item)) return;
           if (result.ok && result.id) {
@@ -1609,6 +1802,7 @@ function createChatAttachmentsController({ list, notice, onChange = () => {} }) 
           renderAttachments();
         },
         abortController.signal,
+        sessionKey(),
       );
     } catch (error) {
       if (!items.includes(item)) return;
@@ -1622,7 +1816,7 @@ function createChatAttachmentsController({ list, notice, onChange = () => {} }) 
     let added = false;
     let imageCount = currentImageCount();
     for (const file of Array.from(files || [])) {
-      if (!CHAT_ATTACHMENT_MIME.has(String(file.type || ""))) continue;
+      if (!attachable(file)) continue;
       const tooLarge = attachmentMaxBytes > 0 && Number(file.size) > attachmentMaxBytes;
       // The cap counts only chips that can upload, mirroring currentImageCount:
       // if a size-refused chip (file: null) consumed a slot here, syncNotice
@@ -1636,10 +1830,16 @@ function createChatAttachmentsController({ list, notice, onChange = () => {} }) 
       const item = {
         localId,
         file: tooLarge ? null : file,
-        name: String(file.name || "image"),
-        preview: tooLarge ? "" : URL.createObjectURL(file),
+        name: String(file.name || ATTACH_NOUN),
+        // a picture only for an image; any other file shows its name beside a file glyph
+        preview: tooLarge || !CHAT_ATTACHMENT_MIME.has(String(file.type || "")) ? "" : URL.createObjectURL(file),
         status: tooLarge ? "error" : "uploading",
-        error: tooLarge ? "Image is larger than the " + formatByteLimit(attachmentMaxBytes) + " limit" : "",
+        error: tooLarge
+          ? (ATTACH_ANY_FILE ? "File" : "Image") +
+            " is larger than the " +
+            formatByteLimit(attachmentMaxBytes) +
+            " limit"
+          : "",
         errorCode: "",
         id: "",
         abortController: /** @type {AbortController | null} */ (null),
@@ -1655,7 +1855,7 @@ function createChatAttachmentsController({ list, notice, onChange = () => {} }) 
 
   function rejectUnsupported(files) {
     for (const file of Array.from(files || [])) {
-      if (CHAT_ATTACHMENT_MIME.has(String(file.type || ""))) continue;
+      if (attachable(file)) continue;
       items.push({
         localId: String(nextId++),
         file: null,
@@ -1708,6 +1908,7 @@ function createChatAttachmentsController({ list, notice, onChange = () => {} }) 
     collectReady: () =>
       items.filter((item) => item.status === "ready").map((item) => ({ id: item.id, name: item.name })),
     reset,
+    render: renderAttachments,
   };
 }
 
@@ -1734,7 +1935,7 @@ const sidebarComposer = {
     // show the panel holding the unsent message, so it can be sent or cleared
     document.body.classList.remove("panel-collapsed");
     setSheetOpen(true);
-    showSendHint("Send or clear this message first - ending now would leave it behind.", 6000);
+    showSendHint("Please send or clear your message first, so that it is not lost.", 6000);
     // on a phone the conversation panel is not shown, so say it where the reader is
     if (!chatInput.offsetParent)
       chatPopHint.textContent =
@@ -3559,6 +3760,21 @@ window.addEventListener("message", (event) => {
   // chrome cannot see every live reference, so reclamation is the sweeper's job.
   if (msg.type === "review-surface:sendQueuedPrompts") sendQueued();
   if (msg.type === "review-surface:sendPrompt") sendPromptNow(msg.prompt);
+  if (msg.type === "review-surface:anchorLocated") placeAnchoredCard(msg);
+  // like the page's other asks, opening a thread needs a real click on the page (review, round 28)
+  if (
+    msg.type === "review-surface:openThread" &&
+    typeof msg.key === "string" &&
+    navigator.userActivation?.isActive !== false
+  )
+    openChat(msg.key);
+  if (msg.type === "review-surface:threadMarkerMoved" && typeof msg.key === "string" && msg.point) {
+    // a page marker dragged to a new place: its thread opens beside it from now on
+    saveThreadPoint(msg.key, { x: Math.round(Number(msg.point.x)), y: Math.round(Number(msg.point.y)) });
+    lastThreadMarkersJson = "";
+    postThreadMarkers();
+    if (activeChat === msg.key && chatPlacement === "anchored") openChat(msg.key);
+  }
   if (msg.type === "review-surface:endSession" && usable(endButton)) endSession();
   if (msg.type === "review-surface:toggleAnnotationMode") toggleAnnotationMode();
   // Escape in the page with no box open
@@ -3624,7 +3840,9 @@ function renderPageLinkFailure(file, failure) {
 // The sandboxed artifact iframe can't reach the loopback server (opaque origin),
 // so it hands captured image bytes here and the chrome performs the same-origin
 // upload, then reports the server-vetted id back to the card.
-async function uploadAttachment(message, reportResult = postToFrame, signal) {
+// `targetKey` is the session the file is stored under: this page's by default, a thread's for a
+// thread window's files. Only the chrome's own composers pass it; the page frame never can.
+async function uploadAttachment(message, reportResult = postToFrame, signal, targetKey = key) {
   const localId = String(message.localId || "");
   if (!localId) return;
   // Echoed verbatim on every result so the artifact can tell a reply to ITS upload
@@ -3663,7 +3881,8 @@ async function uploadAttachment(message, reportResult = postToFrame, signal) {
       nonce,
       localId,
       ok: false,
-      error: "Image is larger than the " + formatByteLimit(attachmentMaxBytes) + " limit",
+      error:
+        (ATTACH_ANY_FILE ? "File" : "Image") + " is larger than the " + formatByteLimit(attachmentMaxBytes) + " limit",
     });
     return;
   }
@@ -3707,9 +3926,15 @@ async function uploadAttachment(message, reportResult = postToFrame, signal) {
   uploadedBytesTotal += size;
   uploadsInFlight += 1;
   try {
-    const response = await fetch("/api/" + key + "/attachments", {
+    const response = await fetch("/api/" + targetKey + "/attachments", {
       method: "POST",
-      headers: { "content-type": String(message.mime || "application/octet-stream") },
+      headers: {
+        "content-type": String(message.mime || "application/octet-stream"),
+        // the name a file other than an image is kept under, and known by to the agent
+        ...(message.name
+          ? { "x-attachment-name": encodeURIComponent([...String(message.name)].slice(0, 200).join("")) }
+          : {}),
+      },
       body: bytes,
       signal,
     });
@@ -4250,6 +4475,7 @@ frame.addEventListener("load", () => {
   postToFrame({ type: "review-surface:restoreScroll", x: lastScroll.x, y: lastScroll.y });
   if (lastReviewState) postToFrame({ type: "review-surface:restoreReviewState", state: lastReviewState });
   postAnnotationMarkers(true);
+  postThreadMarkers(true);
   if (footerPanelOpen()) syncFooterPanel(true);
   else footerPanelPosted = false;
   if (overlayIndex !== null) {
@@ -4348,6 +4574,13 @@ function openLiveStream() {
     refreshPageChat();
   });
   stream.addEventListener("agent-thinking", () => refreshPageChat());
+  stream.addEventListener("queued-notes", (event) => {
+    try {
+      void claimPushedNotes(JSON.parse(event.data).notes || []);
+    } catch {
+      // a malformed push claims nothing
+    }
+  });
   // Every reopen resends the whole chat. Rebuilding an unchanged one would scroll the reader to the
   // end and drop a message still being sent, so only a chat that changed is rebuilt.
   stream.addEventListener("chat-sync", (event) => {
@@ -4399,8 +4632,11 @@ const threadsCount = /** @type {HTMLSpanElement} */ (document.getElementById("th
 const threadsMenu = /** @type {HTMLDivElement} */ (document.getElementById("threadsMenu"));
 const threadsList = /** @type {HTMLDivElement} */ (document.getElementById("threadsList"));
 const threadsNotify = /** @type {HTMLButtonElement} */ (document.getElementById("threadsNotify"));
+const threadsNotifyHint = /** @type {HTMLParagraphElement} */ (document.getElementById("threadsNotifyHint"));
 const threadsSummary = /** @type {HTMLSpanElement} */ (document.getElementById("threadsSummary"));
 const threadsHereLabel = /** @type {HTMLDivElement} */ (document.getElementById("threadsHereLabel"));
+const threadsArchivedLabel = /** @type {HTMLDivElement} */ (document.getElementById("threadsArchivedLabel"));
+const threadsArchivedList = /** @type {HTMLDivElement | null} */ (document.getElementById("threadsArchivedList"));
 const threadsOtherLabel = /** @type {HTMLDivElement} */ (document.getElementById("threadsOtherLabel"));
 const threadsOtherList = /** @type {HTMLDivElement} */ (document.getElementById("threadsOtherList"));
 const threadsNew = /** @type {HTMLFormElement} */ (document.getElementById("threadsNew"));
@@ -4408,6 +4644,8 @@ const threadsNewText = /** @type {HTMLTextAreaElement} */ (document.getElementBy
 const threadsNewAgents = /** @type {HTMLDivElement} */ (document.getElementById("threadsNewAgents"));
 const threadsTabs = /** @type {HTMLDivElement} */ (document.getElementById("threadsTabs"));
 const threadsMore = /** @type {HTMLButtonElement} */ (document.getElementById("threadsMore"));
+const threadsPrev = /** @type {HTMLButtonElement} */ (document.getElementById("threadsPrev"));
+const threadsNext = /** @type {HTMLButtonElement} */ (document.getElementById("threadsNext"));
 // The right-hand end of the footer: "This page" beside the queue and its Send.
 const threadsPageTab = /** @type {HTMLDivElement} */ (document.getElementById("threadsPageTab"));
 /** @type {{ id: string, label: string, title: string, prefix: string }[]} */
@@ -4443,6 +4681,8 @@ let activeChat = "";
 /** @type {Map<string, string>} */
 const chatDrafts = new Map();
 let chatSeenUpdate = "";
+let chatSeenPresence = "";
+let chatFollowNext = false;
 let threadsStream = /** @type {EventSource | null} */ (null);
 
 /** @param {string} threadKey */
@@ -4483,21 +4723,22 @@ function threadUnread(thread) {
 function threadPresenceLabel(thread) {
   if (thread.pageChat) {
     if (thread.status === "ended") return "Ended";
-    if (thread.presence === "working") return "Thinking…";
-    if (thread.presence === "listening") return "Listening";
-    if (thread.presence === "push") return "Main thread";
-    return "Agent not listening";
+    if (thread.presence === "working") return "Working…";
+    if (thread.presence === "listening") return "Ready";
+    if (thread.presence === "push") return "Ready";
+    return "Offline";
   }
-  if (thread.feed) return thread.asks?.length ? "Asks you" : thread.feedUnread ? "New message" : "Read";
+  if (thread.feed) return thread.asks?.length ? "Needs you" : thread.feedUnread ? "New" : "";
   if (thread.status === "ended") return "Ended";
-  if (thread.presence === "working") return "Thinking…";
-  if (thread.presence === "listening") return "Listening";
+  if (thread.archived) return "Archived";
+  if (thread.presence === "working") return "Working…";
+  if (thread.presence === "listening") return "Ready";
   // Its engine is still writing the first answer, and only polls once that is sent.
   if (!thread.agent_replies) return "Starting…";
   // Whose turn it is, from what the thread recorded: true for a kept-awake Study agent and for an
   // agent that asked mid-run and reads the answer when it next checks.
-  if (thread.state === "agent-working") return "Sent · waiting for the agent";
-  return "Your turn";
+  if (thread.state === "agent-working") return "Waking up…";
+  return "Ready";
 }
 
 /** A thread from an older server carries no `here`; it was always this page's own.
@@ -4521,11 +4762,31 @@ function threadLive(thread) {
 
 /** @param {boolean} open */
 function setThreadsMenuOpen(open) {
+  // its explanation closes with it, so it opens again without it (driver, round 23)
+  if (!open) {
+    const info = document.getElementById("threadsInfoText");
+    if (info) info.hidden = true;
+    document.getElementById("threadsInfo")?.setAttribute("aria-expanded", "false");
+    document.getElementById("threadsInfo")?.classList.remove("is-open");
+  }
+  // closed, it goes back to its place: a move by its title bar lasts while it is open
+  if (!open && threadsMenu.style) {
+    threadsMenu.style.left = "";
+    threadsMenu.style.top = "";
+    threadsMenu.style.right = "";
+    threadsMenu.style.bottom = "";
+    threadsMenu.classList?.remove("moved");
+  }
   setMenuOpen(threadsButton, threadsMenu, open);
+  // the Threads panel opens in its own place every time, wherever it was dragged (driver, round 24)
+  // a hidden list runs no animation: drawn again on opening, an Undo's bar starts where its time
+  // has got to, not from the beginning (driver, round 22; the Queued list does the same)
+  if (open && endingThreads.size) renderThreads();
 }
 
 /** @param {any} thread */
 function threadItem(thread) {
+  if (endingThreads.has(thread.key)) return endingThreadRow(thread.key);
   const row = document.createElement("div");
   row.className = "thread-row";
   const item = document.createElement("button");
@@ -4549,14 +4810,51 @@ function threadItem(thread) {
     snippet.textContent = thread.last_agent_reply.text;
     item.appendChild(snippet);
   }
+  // a thread tied to a place opens there from the list too, beside its marker (driver, 12 Dec
+  // 2026: from the footer or the list it "usually overlaps the marker")
   item.onclick = () => openChat(thread.key, threadsButton);
   row.appendChild(item);
+  // Ending a thread happens here, where threads are managed: an icon button like the Queued
+  // list's, and the same Undo - the thread ends only once its Undo has run out (driver, round 21).
+  if (threadHere(thread) && thread.archived && thread.status !== "ended" && !embeddedThread) {
+    const back = document.createElement("button");
+    back.type = "button";
+    back.className = "queue-item-remove thread-end thread-restore";
+    back.setAttribute("aria-label", "Bring this thread back");
+    back.title = "Bring this thread back";
+    back.innerHTML = THREAD_ICON_RESTORE;
+    back.onclick = (event) => {
+      event.stopPropagation();
+      setThreadArchived(thread.key, false);
+    };
+    row.appendChild(back);
+  }
+  if (
+    threadHere(thread) &&
+    !thread.archived &&
+    thread.status !== "ended" &&
+    !thread.feed &&
+    !thread.pageChat &&
+    !embeddedThread
+  ) {
+    const end = document.createElement("button");
+    end.type = "button";
+    end.className = "queue-item-remove thread-end";
+    end.setAttribute("aria-label", "Archive this thread (you can undo)");
+    end.title = "Archive this thread";
+    end.innerHTML = THREAD_ICON_END;
+    end.onclick = (event) => {
+      event.stopPropagation();
+      endThreadSoon(thread.key);
+    };
+    row.appendChild(end);
+  }
   if (!threadHere(thread) && !embeddedThread && !thread.feed) {
     const carry = document.createElement("button");
     carry.type = "button";
     carry.className = "thread-continue";
     carry.textContent = "Continue here";
-    carry.title = "List this thread on this page too and open it; it stays on the pages it is already on";
+    carry.title = "Add this thread to this page and open it. It remains on its other pages.";
     carry.onclick = () => void continueThreadHere(thread.key, carry);
     row.appendChild(carry);
   }
@@ -4575,51 +4873,247 @@ function threadTab(thread) {
     (threadUnread(thread) ? " unread" : "") +
     (thread.key === activeThread || thread.key === activeChat ? " active" : "");
   tab.dataset.threadKey = thread.key;
+  // counted by "+N" when out of view: a thread of this page, not a message from the feed
+  if (threadHere(thread) && !thread.feed && !thread.pageChat) tab.dataset.here = "1";
   const started = Array.isArray(thread.pages) ? thread.pages[0] : null;
-  tab.title =
-    thread.title +
-    (threadHere(thread) || !started ? "" : " - started on " + started.title) +
-    " - " +
-    threadPresenceLabel(thread);
+  // This page's tab says whom it talks to (driver, round 18), the others their full title
+  tab.title = thread.pageChat
+    ? "This session's agent · " + threadPresenceLabel(thread)
+    : thread.title +
+      (threadHere(thread) || !started ? "" : " - started on " + started.title) +
+      " - " +
+      threadPresenceLabel(thread);
   const title = document.createElement("span");
   title.className = "thread-tab-title";
   title.textContent = thread.title;
   tab.appendChild(title);
-  // A second click on the open This page tab folds it away again, like the queue's button.
-  tab.onclick = () =>
-    thread.pageChat && activeChat === thread.key && !chatPop.hidden ? closeChat() : openChat(thread.key, tab);
+  // A second click on an open chat's tab folds it away again, like the queue's button.
+  tab.onclick = () => (activeChat === thread.key && !chatPop.hidden ? closeChat() : openChat(thread.key, tab));
   return tab;
 }
 
+// Every tab stays in the row, which scrolls sideways when they do not fit (driver, round 17). When
+// they do not, the row pages by whole tabs (driver, round 27): every tab takes the same width, sized
+// so a whole number of them fill the row beside the arrows and "+N"; the row snaps to a tab's edge,
+// so at rest every tab in view is whole and none is faded or cut; an arrow moves by a row of tabs.
+// "+N", right of the right arrow, counts this page's threads whose tabs are out of view. It is
+// worked out from which tabs a row holds, not from pixels, so it never flickers mid-scroll; with
+// only this page's threads it is simply how many tabs there are less how many fit.
+const TAB_MIN_WIDTH = 190;
+const TAB_GAP = 6;
+let tabPage = { size: 0, step: 0 };
+/** gives `count` tabs one width that fills `room` exactly, and returns it
+ * @param {number} room @param {number} count */
+function shareTabRow(room, count) {
+  const width = (room - (count - 1) * TAB_GAP) / count;
+  threadsTabs.style.setProperty?.("--tab-w", width + "px");
+  threadsTabs.classList.add("paged");
+  return width;
+}
+const tabsThatFit = (/** @type {number} */ room) =>
+  Math.max(1, Math.floor((room + TAB_GAP) / (TAB_MIN_WIDTH + TAB_GAP)));
 function layoutThreadTabs() {
-  const tabs = /** @type {HTMLElement[]} */ ([...threadsTabs.children]);
-  for (const tab of tabs) tab.hidden = false;
-  const room = threadsTabs.clientWidth;
-  let hidden = 0;
-  if (room > 0) {
-    for (const tab of tabs) {
-      if (tab.offsetLeft + tab.offsetWidth > room) {
-        tab.hidden = true;
-        hidden += 1;
-      }
+  const count = threadsTabs.children.length;
+  threadsWrap.classList.toggle("has-tabs", count > 0);
+  // first with the tabs at their own widths and no arrows: do they fit as they are?
+  threadsTabs.classList.remove("paged");
+  threadsTabs.style.removeProperty?.("--tab-w");
+  threadsPrev.hidden = true;
+  threadsNext.hidden = true;
+  threadsMore.hidden = true;
+  tabPage = { size: 0, step: 0 };
+  if (count && threadsTabs.scrollWidth - threadsTabs.clientWidth > 1) {
+    if (count <= tabsThatFit(threadsTabs.clientWidth)) {
+      // all fit at the shared width: they share the row and no arrows show; the arrows come only
+      // when a tab would be out of view (driver, round 28)
+      shareTabRow(threadsTabs.clientWidth, count);
+    } else {
+      // the arrows and "+N" take their places, and a whole number of tabs share what is left
+      threadsPrev.hidden = false;
+      threadsNext.hidden = false;
+      threadsMore.hidden = false;
+      const size = tabsThatFit(threadsTabs.clientWidth);
+      tabPage = { size, step: shareTabRow(threadsTabs.clientWidth, size) + TAB_GAP };
     }
   }
-  threadsMore.hidden = hidden === 0;
-  threadsMore.textContent = "+" + hidden;
-  threadsMore.setAttribute("aria-label", hidden + " more threads");
-  threadsWrap.classList.toggle("has-tabs", tabs.length > 0);
+  syncTabArrows();
+}
+/** the first tab in view, by whole tabs */
+function firstTabInView() {
+  return tabPage.step ? Math.round((threadsTabs.scrollLeft || 0) / tabPage.step) : 0;
+}
+function syncTabArrows() {
+  const paged = tabPage.size > 0;
+  const max = threadsTabs.scrollWidth - threadsTabs.clientWidth;
+  const at = threadsTabs.scrollLeft || 0;
+  const more = { before: paged && at > 1, after: paged && at < max - 1 };
+  // the arrows keep their places while the row pages, so the tabs that fit never change; an arrow
+  // with nothing on its side dims
+  threadsPrev.classList.toggle("is-off", !more.before);
+  threadsNext.classList.toggle("is-off", !more.after);
+  threadsPrev.disabled = !more.before;
+  threadsNext.disabled = !more.after;
+  const out = paged ? threadTabsOutOfView() : 0;
+  threadsMore.classList.toggle("is-off", out === 0);
+  threadsMore.disabled = out === 0;
+  threadsMore.textContent = "+" + out;
+  const label = out === 1 ? "1 more thread on this page" : out + " more threads on this page";
+  threadsMore.setAttribute("aria-label", label + ": open Threads");
+  threadsMore.title = label;
+}
+/** this page's threads whose tabs are outside the row of tabs in view */
+function threadTabsOutOfView() {
+  const first = firstTabInView();
+  const tabs = /** @type {HTMLElement[]} */ ([...threadsTabs.children]);
+  return tabs.filter((tab, index) => tab.dataset.here === "1" && (index < first || index >= first + tabPage.size))
+    .length;
+}
+/** @param {number} direction */
+function scrollTabs(direction) {
+  if (!tabPage.size) return;
+  const max = threadsTabs.scrollWidth - threadsTabs.clientWidth;
+  const target = Math.max(0, Math.min(max, (firstTabInView() + direction * tabPage.size) * tabPage.step));
+  const reduce =
+    typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)")?.matches;
+  if (typeof threadsTabs.scrollTo === "function")
+    threadsTabs.scrollTo({ left: target, behavior: reduce ? "auto" : "smooth" });
+  else threadsTabs.scrollLeft = target;
 }
 
+// An archive box: the thread is put away, its agent stops, and a message brings it back (driver,
+// round 24). And the same box with an arrow out of it, to bring one back.
+const THREAD_ICON_END =
+  '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9"/><path d="M10 13h4"/></svg>';
+const THREAD_ICON_RESTORE =
+  '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9"/><path d="M12 18v-6M9.5 14.5 12 12l2.5 2.5"/></svg>';
+/**
+ * @param {string} threadKey
+ * @param {boolean} archived
+ * @param {boolean} [beacon]
+ */
+function setThreadArchived(threadKey, archived, beacon = false) {
+  const url = "/api/" + encodeURIComponent(threadKey) + "/archive";
+  const body = JSON.stringify({ archived });
+  if (beacon && typeof navigator.sendBeacon === "function") {
+    navigator.sendBeacon(url, new Blob([body], { type: "application/json" }));
+  } else {
+    void fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body }).catch(() => {});
+  }
+  const thread = threads.find((candidate) => candidate.key === threadKey);
+  if (thread) thread.archived = archived;
+  renderThreads();
+}
+// Each archived thread keeps its own Undo and countdown: archiving another meanwhile leaves the
+// first's running (driver, round 28: it used to archive the first at once, past undoing).
+/** @type {Map<string, { at: number, timer: ReturnType<typeof setTimeout> }>} */
+const endingThreads = new Map();
+/** @param {string} threadKey */
+function endThreadSoon(threadKey) {
+  if (endingThreads.has(threadKey)) return;
+  if (activeChat === threadKey) closeChat();
+  endingThreads.set(threadKey, {
+    at: Date.now(),
+    timer: setTimeout(() => finishEndingThread(threadKey), UNDO_REMOVE_MS),
+  });
+  renderThreads();
+}
+// its Undo ran out, or the page is going away: archive it now
+/** @param {string} threadKey @param {boolean} [beacon] */
+function finishEndingThread(threadKey, beacon = false) {
+  const ending = endingThreads.get(threadKey);
+  if (!ending) return;
+  clearTimeout(ending.timer);
+  endingThreads.delete(threadKey);
+  setThreadArchived(threadKey, true, beacon);
+}
+/** @param {string} threadKey @param {Event} [event] */
+function undoEndingThread(threadKey, event) {
+  event?.stopPropagation?.();
+  const ending = endingThreads.get(threadKey);
+  if (!ending) return;
+  clearTimeout(ending.timer);
+  endingThreads.delete(threadKey);
+  renderThreads();
+}
+window.addEventListener?.("pagehide", () => {
+  for (const threadKey of [...endingThreads.keys()]) finishEndingThread(threadKey, true);
+});
+/** @param {string} threadKey */
+function endingThreadRow(threadKey) {
+  const row = document.createElement("div");
+  row.className = "queue-item queue-item-removed thread-ending";
+  row.setAttribute("role", "status");
+  const said = document.createElement("span");
+  said.className = "queue-item-text";
+  said.textContent = "Thread archived";
+  const undo = document.createElement("button");
+  undo.type = "button";
+  undo.className = "queue-item-undo";
+  undo.textContent = "Undo";
+  undo.onclick = (event) => undoEndingThread(threadKey, event);
+  const left = document.createElement("div");
+  left.className = "queue-item-countdown";
+  left.setAttribute("aria-hidden", "true");
+  if (left.style) {
+    left.style.animationDuration = UNDO_REMOVE_MS + "ms";
+    left.style.animationDelay =
+      -Math.min(UNDO_REMOVE_MS, Date.now() - (endingThreads.get(threadKey)?.at || Date.now())) + "ms";
+  }
+  row.appendChild(said);
+  row.appendChild(undo);
+  row.appendChild(left);
+  return row;
+}
+/** @type {number | null} */
+let lastThreadCount = null;
+function bumpThreadsButton() {
+  threadsButton.classList.remove("bump");
+  void threadsButton.offsetWidth;
+  threadsButton.classList.add("bump");
+  window.setTimeout(() => threadsButton.classList.remove("bump"), 700);
+}
 function renderThreads() {
+  postThreadMarkers();
   const offerNew = threadAgents.length > 0 && !ended;
-  const listed = listedThreads();
+  // Each page's threads are that page's own: a thread from another page is on that page's footer,
+  // not this one (driver, 3 Dec 2026: "each page's threads should now only pertain to that page").
+  // A host page (Cadre's fleet) belongs to no one page, so it still lists every thread; so does a
+  // host conversation tied to no page (a run's question must not vanish from every footer).
+  const listed = sessionData.hostUrl
+    ? listedThreads()
+    : listedThreads().filter((thread) => threadHere(thread) || (thread.feed && !thread.page));
   threadsWrap.hidden = embeddedThread || (listed.length === 0 && !offerNew && (queued.length === 0 || ended));
   document.body.classList.toggle("has-threads-footer", !threadsWrap.hidden);
+  // A thread added since the last look: the Threads button gives a small bump as its count rises
+  // (driver, round 19). Not on the first render, which only counts what is already there.
+  const threadCount = listed.filter(
+    (thread) => !thread.pageChat && !thread.feed && thread.status !== "ended" && !thread.archived,
+  ).length;
+  if (lastThreadCount !== null && threadCount > lastThreadCount) {
+    bumpThreadsButton();
+    if (threadsNewHold) releaseThreadsNewBox();
+  }
+  lastThreadCount = threadCount;
   const unread = listed.filter(threadUnread);
-  threadsCount.hidden = unread.length === 0;
-  threadsCount.textContent = String(unread.length);
-  threadsButton.classList.toggle("has-unread", unread.length > 0);
-  threadsButton.setAttribute("aria-label", unread.length ? `Threads, ${unread.length} new` : "Threads");
+  // The count is how many threads this page has (driver, round 20: it read as that, and the bump
+  // says one was added); a thread with a reply you have not seen colours it.
+  const pageThreads = listed.filter(
+    (thread) => !thread.pageChat && !thread.feed && thread.status !== "ended" && !thread.archived,
+  );
+  // The button always wears the accent; its badge, at its corner like the bell's, counts the
+  // threads with a reply you have not seen, and is gone when there are none (driver, round 25).
+  const unseenThreads = unread.filter((thread) => !thread.pageChat && !thread.archived);
+  threadsCount.hidden = unseenThreads.length === 0;
+  threadsCount.textContent = String(unseenThreads.length);
+  // Main session's own unread shows on its tab, not here
+  // as it always was: any chat in the footer with a reply not seen, This session's included
+  // (round 22: excluding it had changed the button's look)
+  const unreadThreads = unread;
+  threadsButton.classList.toggle("has-unread", unreadThreads.length > 0);
+  threadsButton.setAttribute(
+    "aria-label",
+    `Threads, ${pageThreads.length}` + (unreadThreads.length ? `, ${unreadThreads.length} with new replies` : ""),
+  );
   // This page's threads lead (the reader is here to talk about this page), then unread, then newest.
   const ordered = [...listed].sort(
     (a, b) =>
@@ -4632,11 +5126,25 @@ function renderThreads() {
   const elsewhere = ordered.filter((thread) => !threadHere(thread));
   // The summary counts side conversations; "This page" is always there and is not one.
   const hereThreads = here.filter((thread) => !thread.pageChat);
-  threadsHereLabel.hidden = here.length === 0;
-  threadsList.replaceChildren(...here.map(threadItem));
+  // "This page" is the page's own conversation, with its own button at the right of the footer;
+  // the list is the side threads (driver, 4 Dec 2026: "why the reference to the main chat").
+  // what threads are lives in the tip under the new-thread box now (driver, round 20)
+  threadsHereLabel.hidden = true;
+  // ended threads go to the bottom, under Archived, and leave the footer (driver, round 23)
+  const putAway = (/** @type {any} */ thread) => thread.status === "ended" || thread.archived === true;
+  const liveHere = hereThreads.filter((thread) => !putAway(thread));
+  const archived = hereThreads.filter(putAway);
+  threadsList.replaceChildren(...liveHere.map(threadItem));
+  if (threadsArchivedList) {
+    threadsArchivedLabel.hidden = archived.length === 0;
+    threadsArchivedList.replaceChildren(...archived.map(threadItem));
+  }
   threadsOtherLabel.hidden = elsewhere.length === 0;
   threadsOtherList.replaceChildren(...elsewhere.map(threadItem));
-  threadsTabs.replaceChildren(...ordered.filter((thread) => !thread.pageChat).map(threadTab));
+  // The footer's tabs are the conversations still going; an ended thread stays in the list above.
+  threadsTabs.replaceChildren(
+    ...ordered.filter((thread) => !thread.pageChat && thread.status !== "ended" && !thread.archived).map(threadTab),
+  );
   threadsPageTab.replaceChildren(...ordered.filter((thread) => thread.pageChat).map(threadTab));
   layoutThreadTabs();
   threadsSummary.textContent =
@@ -4655,7 +5163,8 @@ function renderThreads() {
         const start = document.createElement("button");
         start.type = "button";
         start.className = "button thread-agent";
-        start.textContent = agent.label;
+        // One way to start: the button says what it does. Several: each is named by its agent.
+        start.textContent = threadAgents.length === 1 ? "Send" : agent.label;
         start.title = agent.title || `Ask ${agent.label}`;
         start.dataset.agent = agent.id;
         start.onclick = () => void startThread(agent);
@@ -4663,7 +5172,7 @@ function renderThreads() {
       }),
     );
   }
-  threadsNotify.hidden = !("Notification" in window) || Notification.permission !== "default";
+  renderNotifyChoice();
   const active = threads.find((thread) => thread.key === activeThread);
   if (active) {
     threadModalTitle.textContent = active.title;
@@ -4697,20 +5206,76 @@ async function continueThreadHere(threadKey, control) {
 // review's own queue is untouched and the page keeps its round. Whatever the host starts arrives
 // back as a thread linked to this page, which pops up in the thread window.
 /** @param {{ id: string, label: string, prefix: string }} agent */
+// One thread start at a time: a second Enter or click while the first is on its way would open a
+// second thread with the same words (review, round 28).
+let startingThread = false;
+/** @type {ReturnType<typeof setTimeout> | null} */
+let threadsNewHold = null;
+// the box takes words again: the new thread has arrived, or it is taking too long to wait for
+function releaseThreadsNewBox() {
+  if (threadsNewHold) clearTimeout(threadsNewHold);
+  threadsNewHold = null;
+  threadsNewText.disabled = false;
+  threadsNewText.placeholder = "Explore a side idea or clarify something...";
+}
 async function startThread(agent) {
+  if (startingThread || threadsNewText.disabled) return;
   const question = threadsNewText.value.trim();
   if (!question) {
     threadsNewText.focus();
     return;
   }
-  const sent = await deliverPromptNow(
-    { uid: "", prompt: (agent.prefix || "") + question, selector: "", tag: "thread", text: "" },
-    null,
-  );
-  if (sent) {
-    threadsNewText.value = "";
-    setThreadsMenuOpen(false);
+  // files attached here go with the thread's first message (driver, round 24)
+  if (threadsNewAttachmentController.blocksSend()) {
+    threadsNewAttachmentController.noteSendBlocked();
+    return;
   }
+  const files = threadsNewAttachmentController.collectReady();
+  startingThread = true;
+  let sent;
+  try {
+    sent = await deliverPromptNow(
+      {
+        uid: "",
+        prompt: (agent.prefix || "") + question,
+        selector: "",
+        tag: "thread",
+        text: "",
+        action: agent.id,
+        ...(files.length ? { attachments: files } : {}),
+      },
+      null,
+    );
+  } finally {
+    startingThread = false;
+  }
+  if (sent) {
+    threadsNewAttachmentController.reset();
+    // The menu stays up, saying the thread is starting, until the thread's own window replaces it
+    // (openChat closes the menu): it used to close at once and leave a blank moment that looked
+    // like a failure (driver, 7 Dec 2026).
+    threadsNewText.value = "";
+    threadsNewText.placeholder = "Starting the thread…";
+    threadsNewText.disabled = true;
+    if (threadsNewHold) clearTimeout(threadsNewHold);
+    threadsNewHold = setTimeout(releaseThreadsNewBox, 20000);
+  }
+}
+
+const threadsNewAttachments = /** @type {HTMLDivElement} */ (document.getElementById("threadsNewAttachments"));
+const threadsNewAttachmentController = createChatAttachmentsController({
+  list: threadsNewAttachments || document.createElement("div"),
+  notice: document.getElementById("threadsNewAttachmentNotice") || document.createElement("span"),
+});
+if (threadsNewAttachments) {
+  wireChatAttachments({
+    controller: threadsNewAttachmentController,
+    textarea: threadsNewText,
+    dropZone: threadsNew,
+    list: threadsNewAttachments,
+    attachButton: /** @type {HTMLButtonElement} */ (document.getElementById("threadsNewAttach")),
+    fileInput: /** @type {HTMLInputElement} */ (document.getElementById("threadsNewAttachInput")),
+  });
 }
 
 /** @param {string} threadKey */
@@ -4810,7 +5375,8 @@ function receiveThreads(next) {
     // The open window's status follows the thread, so a reply being worked on reads "Thinking…"
     // rather than whatever it said when the window opened.
     chatPopPresence.textContent = threadPresenceLabel(chatting);
-    if (chatting.updated_at !== chatSeenUpdate) void refreshChat();
+    // and a change of presence alone redraws it too: the working line comes and goes with it
+    if (chatting.updated_at !== chatSeenUpdate || (chatting.presence || "") !== chatSeenPresence) void refreshChat();
   }
   renderThreads();
   if (next.length === 0 || (document.hidden && !next.some(threadHeldWhileHidden))) closeThreadsStream();
@@ -4842,16 +5408,63 @@ async function checkForThreads() {
 function toggleThreadsMenu() {
   const open = threadsMenu.hidden;
   closeMenus();
+  // one floating window at a time: an open chat would otherwise sit over the list
+  if (open) closeChatWindow();
   setThreadsMenuOpen(open);
 }
 threadsButton.onclick = toggleThreadsMenu;
 threadsMore.onclick = toggleThreadsMenu;
+if (threadsPrev) threadsPrev.onclick = () => scrollTabs(-1);
+if (threadsNext) threadsNext.onclick = () => scrollTabs(1);
+threadsTabs.addEventListener?.("scroll", () => syncTabArrows(), { passive: true });
+// a mouse wheel turns into a sideways scroll over the row
+threadsTabs.addEventListener?.(
+  "wheel",
+  (/** @type {WheelEvent} */ event) => {
+    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+    if (threadsTabs.scrollWidth <= threadsTabs.clientWidth) return;
+    threadsTabs.scrollLeft = (threadsTabs.scrollLeft || 0) + event.deltaY;
+    event.preventDefault();
+  },
+  { passive: false },
+);
 window.addEventListener("resize", () => {
   if (!threadsWrap.hidden) layoutThreadTabs();
 });
 threadsNotify.onclick = () => {
   Notification.requestPermission().then(() => renderThreads());
 };
+// Enter starts the thread, as it sends in every other chat box (Shift+Enter for a new line).
+threadsNewText.addEventListener("keydown", (event) => {
+  if (enterSubmits(event) && threadAgents.length > 0) {
+    event.preventDefault();
+    void startThread(threadAgents[0]);
+  }
+});
+
+// "Notify me" only where the browser can: it never shows on a plain-http address that is not this
+// computer (a browser refuses notifications there without asking), and once answered it says
+// where things stand instead of vanishing (driver, 4 Dec 2026: "does nothing").
+function renderNotifyChoice() {
+  const supported = "Notification" in window;
+  const secure = window.isSecureContext !== false;
+  const permission = supported ? Notification.permission : "unsupported";
+  threadsNotify.hidden = !supported || !secure || permission !== "default";
+  let hint = "";
+  if (!supported) hint = "This browser cannot show notifications. The count on Threads shows new replies.";
+  else if (!secure)
+    hint =
+      "Notifications need a secure address: open this page over https or on this computer (localhost). " +
+      "Until then, the count on Threads shows new replies.";
+  else if (permission === "denied")
+    hint = "Notifications are blocked for this site. Allow them in your browser's site settings to get them.";
+  else if (permission === "granted")
+    hint = "Notifications are on. You will be notified of replies while you are in another tab.";
+  // the notice under the list is gone (driver, round 21); the button alone offers notifications
+  void hint;
+  threadsNotifyHint.textContent = "";
+  threadsNotifyHint.hidden = true;
+}
 threadMinimize.onclick = minimizeThread;
 threadScrim.onclick = minimizeThread;
 document.addEventListener("mousedown", (event) => {
@@ -4880,26 +5493,30 @@ const chatPopPresence = /** @type {HTMLSpanElement} */ (document.getElementById(
 const chatPopLog = /** @type {HTMLDivElement} */ (document.getElementById("chatPopLog"));
 const chatPopForm = /** @type {HTMLFormElement} */ (document.getElementById("chatPopForm"));
 const chatPopInput = /** @type {HTMLTextAreaElement} */ (document.getElementById("chatPopInput"));
-const chatPopQuick = /** @type {HTMLInputElement} */ (document.getElementById("chatPopQuick"));
+const chatPopKind = /** @type {HTMLSpanElement} */ (document.getElementById("chatPopKind"));
+const chatPopHead = /** @type {HTMLDivElement} */ (document.getElementById("chatPopHead"));
+
+const chatPopBack = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopBack"));
+const chatPopInfo = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopInfo"));
+const chatPopInfoText = /** @type {HTMLParagraphElement} */ (document.getElementById("chatPopInfoText"));
 const chatPopHint = /** @type {HTMLSpanElement} */ (document.getElementById("chatPopHint"));
 const chatPopSend = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopSend"));
 const chatPopExpand = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopExpand"));
 const chatPopClose = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopClose"));
 const chatPopFull = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopFull"));
-const chatPopSendPage = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopSendPage"));
 const chatPopAttachments = /** @type {HTMLDivElement} */ (document.getElementById("chatPopAttachments"));
 const chatPopAttachBar = /** @type {HTMLDivElement} */ (document.getElementById("chatPopAttachBar"));
 const chatPopAttach = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopAttach"));
 const chatPopAttachInput = /** @type {HTMLInputElement} */ (document.getElementById("chatPopAttachInput"));
 const chatPopAttachmentNotice = /** @type {HTMLSpanElement} */ (document.getElementById("chatPopAttachmentNotice"));
 const sendPageAndEndButton = /** @type {HTMLButtonElement} */ (document.getElementById("sendPageAndEnd"));
-// This page's chat is where the round's own message is written now (the sidebar composer is the
-// fallback): text in its box and its images go with Send page; Enter is a direct chat and carries
-// neither images nor the queue.
+// This session's window has no Send review of its own (driver, round 26): Send is a direct chat
+// and carries its files; the review goes from the queue's Send. Its unsent text and files still go
+// with the ⋮ menu's Send page and end, so they are never stranded by it.
 const chatPopAttachmentController = createChatAttachmentsController({
   list: chatPopAttachments,
   notice: chatPopAttachmentNotice,
-  onChange: () => syncSendPageLabel(),
+  shows: () => activeChat === pageChatKey,
 });
 /** @type {RoundComposer} */
 const pageChatComposer = {
@@ -4913,11 +5530,11 @@ const pageChatComposer = {
   },
   nothingToSend() {
     showPageChat();
-    chatPopHint.textContent = "Nothing queued to send yet.";
+    chatPopHint.textContent = "There is nothing queued to send.";
   },
   endHeld() {
     showPageChat();
-    chatPopHint.textContent = "Send or clear this message first - ending now would leave it behind.";
+    chatPopHint.textContent = "Please send or clear your message first, so that it is not lost.";
   },
 };
 function pageChatDraft() {
@@ -4930,37 +5547,73 @@ function stashChatDraft() {
 function clearChatDraft(threadKey) {
   if (activeChat === threadKey) chatPopInput.value = "";
   chatDrafts.delete(threadKey);
-  syncSendPageLabel();
 }
 function showPageChat() {
   if (activeChat !== pageChatKey || chatPop.hidden) openChat(pageChatKey);
 }
+// Every chat window takes files, sent with its next message: a thread's stored under the thread's
+// own session (driver, round 24), This session's under the page's (round 26). One chips list shows
+// whichever window is open.
+const threadAttachmentController = createChatAttachmentsController({
+  list: chatPopAttachments,
+  notice: chatPopAttachmentNotice,
+  sessionKey: () => chatSessionKey(activeChat),
+  shows: () => activeChat !== pageChatKey,
+});
+function chatPopFiles() {
+  return activeChat === pageChatKey ? chatPopAttachmentController : threadAttachmentController;
+}
 wireChatAttachments({
-  controller: chatPopAttachmentController,
+  controller: {
+    addFiles: (files) => chatPopFiles().addFiles(files),
+    rejectUnsupported: (files) => chatPopFiles().rejectUnsupported(files),
+    remove: (id) => chatPopFiles().remove(id),
+    retry: (id) => chatPopFiles().retry(id),
+    hasItems: () => chatPopFiles().hasItems(),
+    blocksSend: () => chatPopFiles().blocksSend(),
+    noteSendBlocked: () => chatPopFiles().noteSendBlocked(),
+    collectReady: () => chatPopFiles().collectReady(),
+    reset: () => chatPopFiles().reset(),
+    render: () => chatPopFiles().render(),
+  },
   textarea: chatPopInput,
   dropZone: chatPopForm,
   list: chatPopAttachments,
   attachButton: chatPopAttach,
   fileInput: chatPopAttachInput,
-  accepts: () => activeChat === pageChatKey,
+  accepts: () => Boolean(activeChat) && !activeChat.startsWith("feed:"),
 });
 
-// The Send page label tells you what it will send: your message once the box has one, and how
-// many queued notes go with it.
-function syncSendPageLabel() {
-  const withMessage = Boolean(pageChatDraft()) || chatPopAttachmentController.hasItems();
-  const label = withMessage ? "Send page with your message" : "Send page";
-  chatPopSendPage.textContent = queued.length ? `${label} (${queued.length})` : label;
-}
+// ---- Where a chat window sits ----
+// Threads is one window: its list and each thread open in the same place and size, at the left
+// of the footer, and "‹ Threads" goes back to the list (driver, 7-8 Dec 2026). A thread started on
+// a passage opens by default as a card at that passage, and can join the Threads window and come
+// back. This page keeps its own corner at the right. Any chat window moves by its title bar.
+/** @type {"page" | "side" | "anchored"} */
+let chatPlacement = "page";
 
 /**
  * @param {string} threadKey
- * @param {HTMLElement | null} [anchor] the tab that was clicked: a side thread opens right above it
+ * @param {HTMLElement | null} [_tab] the footer tab that was clicked (kept for callers; every side
+ *   thread opens in the Threads window's place)
+ * @param {{ placement?: "side" | "anchored" }} [options] "side" opens an anchored thread in the
+ *   Threads window instead of at its passage
  */
-function openChat(threadKey, anchor = null) {
-  placeChatAbove(threadKey === pageChatKey ? null : anchor || threadsButton);
+function openChat(threadKey, _tab = null, options = {}) {
   const thread = listedThreads().find((candidate) => candidate.key === threadKey);
   if (!thread) return;
+  // One open window at a time: a thread opening saves and closes the annotation editor, as a click
+  // anywhere else would; a click in the page never reaches the editor's own click-away (driver,
+  // round 16: the two must not overlap).
+  closeNoteEditor(true);
+  const was = chatPopOpen() ? chatPlacement : "";
+  // a whole-page thread opens like one from the Threads list, where its window was last left
+  const placed = thread.anchor?.selector && !wholePageSelector(thread.anchor.selector);
+  chatPlacement = thread.pageChat ? "page" : placed && options.placement !== "side" ? "anchored" : "side";
+  // leaving a passage (another thread, or this one into the Threads window) unlights it
+  if (was === "anchored" && (chatPlacement !== "anchored" || activeChat !== threadKey)) clearAnchorOutline();
+  placeChat(thread);
+  tellActiveThread(placed ? thread.key : "");
   stashChatDraft();
   activeChat = threadKey;
   chatPopInput.value = chatDrafts.get(threadKey) || "";
@@ -4970,24 +5623,50 @@ function openChat(threadKey, anchor = null) {
   chatPopHint.textContent = "";
   chatPopLog.replaceChildren();
   showKeptNotesInPageChat();
-  // The host's conversations carry no speed and have no page of their own to open.
-  chatPopQuick.closest?.("label")?.toggleAttribute("hidden", Boolean(thread.feed));
+  // What this chat is, in a few words under its title; what it can do, one click away (driver,
+  // 5 Dec 2026: an opening line "crowds the space, making it look unapproachable").
+  chatPopKind.textContent = thread.pageChat
+    ? "The agent behind this session"
+    : thread.feed
+      ? "A run's conversation"
+      : "Has full context of your main session · does not edit the page";
+  // Behind the (i) at the end of the line under the title: what this chat does. A
+  // thread's is the page server's one text, so every thread says the same, old ones included
+  // (driver, round 18: a thread started earlier still showed its own old line).
+  const about = thread.pageChat ? PAGE_CHAT_ABOUT : thread.feed ? "" : THREAD_ABOUT;
+  chatPopInfoText.textContent = about;
+  chatPopInfo.hidden = !about;
+  setChatInfoOpen(false);
   chatPopExpand.hidden = Boolean(thread.feed || thread.pageChat);
-  chatPopSendPage.hidden = !thread.pageChat;
   // Images only ride on Send page, so only This page offers them; a host conversation has neither
   // images nor a speed, so its whole row goes.
-  chatPopAttach.hidden = !thread.pageChat;
-  chatPopAttachments.hidden = !thread.pageChat;
-  chatPopAttachBar.hidden = Boolean(thread.feed);
+  // files for This session and threads alike; a run's question takes none
+  const takesFiles = !thread.feed && !(thread.status === "ended" && !thread.pageChat);
+  chatPopAttach.hidden = !takesFiles;
+  chatPopAttachments.hidden = !takesFiles;
+  chatPopAttachBar.hidden = !takesFiles;
+  // a thread's unsent files are its own: another window starts with none
+  if (!thread.pageChat && activeChat !== thread.key) threadAttachmentController.reset();
+  if (thread.pageChat) chatPopAttachmentController.render();
+  else threadAttachmentController.render();
   chatPop.classList.toggle("page-chat", Boolean(thread.pageChat));
   chatPopInput.placeholder = thread.pageChat
-    ? isTouchScreen()
-      ? "Message this page's agent. Send chats; Send page sends the review."
-      : "Message this page's agent. Enter chats; Send page sends the review."
-    : "Reply…";
+    ? "Talk to the agent directly..."
+    : thread.feed
+      ? "Reply…"
+      : thread.status === "ended"
+        ? "This thread has ended."
+        : thread.archived
+          ? "Send a message to bring it back..."
+          : "Message this thread...";
+  // an ended thread can be read, not written to (driver, round 23)
+  chatPopInput.disabled = !thread.pageChat && !thread.feed && thread.status === "ended";
   if (thread.feed) feedKeep.set(thread.key, thread);
   chatPop.hidden = false;
+  placeInfoButton();
   setThreadsMenuOpen(false);
+  threadsNewText.disabled = false;
+  threadsNewText.placeholder = "Explore a side idea or clarify something...";
   // One footer popup at a time: the chat and the queue's drop-up share the corner above the footer.
   setMenuOpen(queueOpen, queueMenu, false);
   syncFooterPanel();
@@ -4998,34 +5677,744 @@ function openChat(threadKey, anchor = null) {
 }
 
 // "This page" keeps the CSS's fixed corner, bottom right above its own button; a side thread opens
-// right above its tab, on that side of the footer. Phones keep the full-width placement from the CSS.
-/** @param {HTMLElement | null} anchor */
-function placeChatAbove(anchor) {
+// in the Threads window's place; phones keep the full-width placement from the CSS.
+function phoneLayout() {
+  return (window.innerWidth || 0) <= 860;
+}
+
+function chatPopOpen() {
+  return Boolean(activeChat) && !chatPop.hidden;
+}
+
+/** @param {any} thread */
+function placeChat(thread) {
   const style = chatPop.style;
-  if (!style) return;
-  style.left = "";
-  style.right = "";
-  const rect = anchor?.getBoundingClientRect?.();
-  const width = window.innerWidth || 0;
-  if (!rect || !width || width <= 860) return;
-  const popWidth = Math.min(360, width - 24);
-  if (rect.left + rect.width / 2 > width / 2) {
-    style.right = Math.max(12, Math.round(width - rect.right)) + "px";
-    style.left = "auto";
-  } else {
-    style.left = Math.min(Math.max(12, Math.round(rect.left)), width - popWidth - 12) + "px";
-    style.right = "auto";
+  if (style) {
+    style.left = "";
+    style.right = "";
+    style.top = "";
+    style.bottom = "";
+    style.height = "";
   }
+  chatPop.classList.toggle("side", chatPlacement === "side");
+  chatPop.classList.toggle("anchored", chatPlacement === "anchored");
+  chatPopBack.hidden = chatPlacement === "page";
+  // An anchored card waits unseen until the page says where its place is: it used to show for a
+  // moment in the corner first (driver, 10 Dec 2026).
+  chatPop.classList.toggle("placing", chatPlacement === "anchored" && !phoneLayout());
+  if (chatPlacement === "anchored") {
+    locateAnchor(thread);
+    setTimeout(() => chatPop.classList.remove("placing"), 800);
+  } else if (chatPlacement === "side") applySavedWindowPosition(chatPop, "side");
+}
+
+// A side thread's window, moved by hand, opens where it was put next time (driver, 8-9 Dec 2026).
+// The Threads panel, This session and a card opened from a marker open in their own places every
+// time (rounds 17 and 25). Kept per browser; not on a phone, where every window spans the width.
+/** @param {string} which */
+function windowPositionKey(which) {
+  return "review-surface:window-position:" + which;
+}
+/** @param {HTMLElement} win @param {string} which */
+function applySavedWindowPosition(win, which) {
+  if (!win?.style || (window.innerWidth || 0) <= 860) return;
+  /** @type {any} */
+  let saved;
+  try {
+    saved = JSON.parse(window.localStorage.getItem(windowPositionKey(which)) || "null");
+  } catch {
+    return;
+  }
+  if (!saved || !Number.isFinite(saved.left) || !Number.isFinite(saved.top)) return;
+  const viewW = window.innerWidth || 0;
+  const viewH = window.innerHeight || 0;
+  // kept inside what shows by the same rules as a drag
+  const box = win.getBoundingClientRect();
+  win.style.left = Math.round(Math.max(DRAG_EDGE, Math.min(saved.left, viewW - (box.width || 120) - DRAG_EDGE))) + "px";
+  win.style.top = Math.round(Math.max(dragTop(), Math.min(saved.top, viewH - (box.height || 80) - DRAG_BOTTOM))) + "px";
+  win.style.right = "auto";
+  win.style.bottom = "auto";
+}
+/** @param {HTMLElement} win */
+function saveWindowPosition(win) {
+  if (win === chatPop && chatPlacement === "page") return;
+  // only a side thread's window remembers where it was left
+  if (win !== chatPop || chatPlacement !== "side") return;
+  const which = "side";
+  const left = parseFloat(win.style.left);
+  const top = parseFloat(win.style.top);
+  if (!Number.isFinite(left) || !Number.isFinite(top)) return;
+  try {
+    window.localStorage.setItem(windowPositionKey(which), JSON.stringify({ left, top }));
+  } catch {
+    // storage unavailable: it opens in its usual place again
+  }
+}
+
+// The anchored card: the page finds the passage (scrolling it into view), lights it, and says where
+// it is; the card is placed just below it, or above when there is no room below.
+let anchorRequest = 0;
+/** @param {any} thread */
+function locateAnchor(thread) {
+  anchorRequest += 1;
+  const { selector, text } = thread.anchor;
+  postToFrame({
+    type: "review-surface:locateAnchor",
+    id: anchorRequest,
+    selector,
+    text: text || "",
+    ...(threadPoint(thread) ? { point: threadPoint(thread) } : {}),
+    // a whole-page thread opens beside its marker; others where the annotation box was
+    ...(thread.anchor.center && !wholePageSelector(selector) ? { center: thread.anchor.center } : {}),
+  });
+  const wholePage = wholePageSelector(selector);
+  postToFrame({
+    type: "review-surface:outlineElement",
+    selector: wholePage ? "" : selector,
+    ...(text && !wholePage
+      ? {
+          target: {
+            type: "text-range",
+            text,
+            selector,
+            commonAncestorSelector: selector,
+            start: { selector, path: [-1], offset: 0 },
+            end: { selector, path: [-1], offset: 0 },
+          },
+        }
+      : {}),
+  });
+}
+function clearAnchorOutline() {
+  postToFrame({ type: "review-surface:outlineElement", selector: "" });
+}
+// Where an anchored card goes, by the annotation box's own rules (artifact-sdk.js positionCard):
+// beside the element on the click's side, else the other side; an element taller than what
+// shows goes by the click; else below or above, by the click's half. All in the page frame's
+// coordinates. A card the reader moved goes where they put it, relative to its anchor.
+/**
+ * @param {{ left: number, top: number, right: number, bottom: number }} rect
+ * @param {{ x: number, y: number } | null} point
+ * @param {{ width: number, height: number, viewTop: number, viewBottom: number, viewWidth: number }} box
+ */
+function annotationBoxPlace(rect, point, box) {
+  const gap = 12;
+  const { width, height, viewTop, viewBottom, viewWidth } = box;
+  const clampLeft = (/** @type {number} */ x) => Math.min(Math.max(12, x), viewWidth - width - 12);
+  const clampTop = (/** @type {number} */ y) => Math.max(viewTop + 12, Math.min(y, viewBottom - height - 12));
+  const rectHeight = rect.bottom - rect.top;
+  const rectWidth = rect.right - rect.left;
+  const at = point || { x: rect.left + rectWidth / 2, y: rect.top + Math.min(rectHeight, 40) / 2 };
+  const byClick = () => {
+    const under = at.y + gap;
+    return under + height <= viewBottom - 12 ? clampTop(under) : clampTop(at.y - gap - height);
+  };
+  const tallerThanShows = rectHeight >= viewBottom - viewTop;
+  const fitsRight = rect.right + gap + width <= viewWidth - 12;
+  const fitsLeft = rect.left - gap - width >= 12;
+  const preferRight = at.x >= rect.left + rectWidth / 2;
+  const sideTop = clampTop(Math.max(rect.top, at.y - 24));
+  const fitsBelow = rect.bottom + gap + height <= viewBottom - 12;
+  const fitsAbove = rect.top - gap - height >= viewTop + 12;
+  const preferBelow = at.y >= rect.top + rectHeight / 2;
+  const nearLeft = clampLeft(at.x - 40);
+  if (tallerThanShows) return { left: nearLeft, top: byClick() };
+  if (preferRight ? fitsRight : fitsLeft)
+    return { left: preferRight ? rect.right + gap : rect.left - gap - width, top: sideTop };
+  if (preferRight ? fitsLeft : fitsRight)
+    return { left: preferRight ? rect.left - gap - width : rect.right + gap, top: sideTop };
+  if (preferBelow ? fitsBelow : fitsAbove)
+    return { left: nearLeft, top: preferBelow ? rect.bottom + gap : rect.top - gap - height };
+  if (preferBelow ? fitsAbove : fitsBelow)
+    return { left: nearLeft, top: preferBelow ? rect.top - gap - height : rect.bottom + gap };
+  return {
+    left: nearLeft,
+    top:
+      viewBottom - rect.bottom >= rect.top - viewTop ? clampTop(rect.bottom + gap) : clampTop(rect.top - gap - height),
+  };
+}
+
+// A card over the element it is about moves off it, to the nearer side that fits, keeping a 12px
+// gap; an element taller than what shows (the page as a whole) has no side to clear, so it stays.
+/**
+ * @param {{ left: number, top: number }} at
+ * @param {{ left: number, top: number, right: number, bottom: number }} rect
+ * @param {{ width: number, height: number, viewTop: number, viewBottom: number, viewWidth: number }} box
+ */
+function clearOfContent(at, rect, box) {
+  const gap = 12;
+  const { width, height, viewTop, viewBottom, viewWidth } = box;
+  if (!rect || rect.bottom - rect.top >= viewBottom - viewTop) return at;
+  const overlaps =
+    at.left < rect.right + gap &&
+    at.left + width > rect.left - gap &&
+    at.top < rect.bottom + gap &&
+    at.top + height > rect.top - gap;
+  if (!overlaps) return at;
+  const centreX = at.left + width / 2;
+  const options = [
+    {
+      left: rect.right + gap,
+      top: at.top,
+      fits: rect.right + gap + width <= viewWidth - 12,
+      cost: Math.abs(rect.right + gap - at.left),
+    },
+    {
+      left: rect.left - gap - width,
+      top: at.top,
+      fits: rect.left - gap - width >= 12,
+      cost: Math.abs(rect.left - gap - width - at.left),
+    },
+    {
+      left: at.left,
+      top: rect.bottom + gap,
+      fits: rect.bottom + gap + height <= viewBottom - 12,
+      cost: Math.abs(rect.bottom + gap - at.top),
+    },
+    {
+      left: at.left,
+      top: rect.top - gap - height,
+      fits: rect.top - gap - height >= viewTop + 12,
+      cost: Math.abs(rect.top - gap - height - at.top),
+    },
+  ].filter((option) => option.fits);
+  if (!options.length) return at;
+  // the side the card already leans to wins a tie
+  options.sort((a, b) => a.cost - b.cost || Number(centreX < (rect.left + rect.right) / 2) - 0.5);
+  return { left: options[0].left, top: Math.max(viewTop + 12, Math.min(options[0].top, viewBottom - height - 12)) };
+}
+
+// The page frame's edges light up for a moment: what an annotation on the whole page points at.
+/** @type {HTMLDivElement | null} */
+let pageEdgeFlash = null;
+function flashPageEdges() {
+  const area = frame.getBoundingClientRect?.();
+  if (!area || !(area.width > 0)) return;
+  if (!pageEdgeFlash) {
+    pageEdgeFlash = document.createElement("div");
+    pageEdgeFlash.className = "page-edge-flash";
+    pageEdgeFlash.setAttribute("aria-hidden", "true");
+    document.body.appendChild(pageEdgeFlash);
+  }
+  const visible = visibleChromeArea();
+  const top = Math.max(area.top, visible.top);
+  const bottom = Math.min(
+    area.bottom,
+    visible.bottom || area.bottom,
+    threadsWrap.hidden ? area.bottom : threadsWrap.getBoundingClientRect().top,
+  );
+  Object.assign(pageEdgeFlash.style, {
+    left: area.left + "px",
+    top: top + "px",
+    width: area.width + "px",
+    height: Math.max(0, bottom - top) + "px",
+  });
+  pageEdgeFlash.classList.remove("on");
+  void pageEdgeFlash.offsetWidth;
+  pageEdgeFlash.classList.add("on");
+}
+/** @param {string} selector */
+function wholePageSelector(selector) {
+  return /^(html|body|html\s*>\s*body)$/i.test(String(selector || "").trim());
+}
+
+/** @param {any} msg */
+function placeAnchoredCard(msg) {
+  if (msg.id !== anchorRequest || chatPlacement !== "anchored" || chatPop.hidden) return;
+  // On a phone every chat takes the full-width place above the footer (and above the keyboard
+  // while typing); a card at its passage is a desktop thing. It placed a card off the screen.
+  if (phoneLayout()) {
+    chatPop.classList.remove("placing");
+    return;
+  }
+  const rect = msg.rect;
+  const frameBox = frame.getBoundingClientRect?.();
+  const style = chatPop.style;
+  if (!rect || !frameBox || !style) return;
+  const viewW = window.innerWidth || 0;
+  const width = Math.min(360, viewW - 24);
+  const height = Math.min(400, chatPop.offsetHeight || 400);
+  // in the frame's coordinates, what shows of it: above the footer, below the bar
+  const viewTop = Number(msg.view?.top) || 0;
+  const viewBottom = Math.min(
+    Number(msg.view?.bottom) || frameBox.height || 0,
+    (window.innerHeight || 0) - 48 - frameBox.top,
+  );
+  const point = msg.point && Number.isFinite(msg.point.x) ? msg.point : null;
+  const active = threads.find((candidate) => candidate.key === activeChat);
+  const onWholePage = wholePageSelector(active?.anchor?.selector || "");
+  let at;
+  if (onWholePage && point) {
+    // beside its marker, never over it (driver, 10 Dec 2026)
+    const marker = { left: point.x - 7, top: point.y - 7, right: point.x + 7, bottom: point.y + 7 };
+    at = annotationBoxPlace(marker, point, { width, height, viewTop, viewBottom, viewWidth: frameBox.width || viewW });
+  } else if (msg.center && Number.isFinite(msg.center.x)) {
+    // the card takes the place of the annotation box it was started from: centred where that box's
+    // centre was, kept inside what shows, and, being larger than the box, moved off the content it
+    // is about by the box's own 12px gap (driver, 10 Dec 2026)
+    const frameW = frameBox.width || viewW;
+    at = {
+      left: Math.max(12, Math.min(msg.center.x - width / 2, frameW - width - 12)),
+      top: Math.max(viewTop + 12, Math.min(msg.center.y - height / 2, viewBottom - height - 12)),
+    };
+    // the element's markers sit on its top right corner: keep clear of them as well
+    const withMarkers = { left: rect.left, top: rect.top - 12, right: rect.right + 14, bottom: rect.bottom };
+    at = clearOfContent(at, withMarkers, { width, height, viewTop, viewBottom, viewWidth: frameW });
+  } else {
+    at = annotationBoxPlace(rect, point, { width, height, viewTop, viewBottom, viewWidth: frameBox.width || viewW });
+  }
+  // and clear of the content section the element is in, 12px out, where the card fits beside it
+  // (driver, round 20: a card opened "a little too close to the element")
+  // ...or, where the section leaves no room, clear of the element itself (the whole paragraph,
+  // not only the words the thread was started on)
+  if (!onWholePage) {
+    const box = { width, height, viewTop, viewBottom, viewWidth: frameBox.width || viewW };
+    /** @param {any} r */
+    const over = (r, p) =>
+      p.left < r.right + 12 && p.left + width > r.left - 12 && p.top < r.bottom + 12 && p.top + height > r.top - 12;
+    for (const area of [msg.section, msg.element]) {
+      if (!area || !Number.isFinite(area.left)) continue;
+      const withMarkers = { left: area.left, top: area.top - 12, right: area.right + 14, bottom: area.bottom };
+      if (!over(withMarkers, at)) break;
+      const moved = clearOfContent(at, withMarkers, box);
+      if (!over(withMarkers, moved)) {
+        at = moved;
+        break;
+      }
+    }
+  }
+  style.left = Math.round(frameBox.left + at.left) + "px";
+  style.top = Math.round(frameBox.top + at.top) + "px";
+  style.height = Math.round(Math.min(height, Math.max(220, viewBottom - at.top - 8))) + "px";
+  style.right = "auto";
+  style.bottom = "auto";
+  chatPop.classList.remove("placing");
+}
+chatPopInput.addEventListener("focus", () => {
+  if ((window.innerWidth || 0) > 860) return;
+  chatTyping = true;
+  syncVisualViewport();
+  resyncVisibleAreaSoon();
+});
+chatPopInput.addEventListener("blur", () => {
+  if (!chatTyping) return;
+  chatTyping = false;
+  syncVisualViewport();
+});
+chatPopBack.onclick = () => {
+  closeChat();
+  setThreadsMenuOpen(true);
+};
+
+// Any chat window, and the Threads list, moves by its title bar; it stays where it was put until
+// it closes.
+/** @param {HTMLElement} win @param {HTMLElement} handle */
+const DRAG_EDGE = 12;
+const DRAG_BOTTOM = 4;
+/** The highest a window may be dragged: 12px under the top of the page frame, below the bar. */
+function dragTop() {
+  const frameTop = Number(frame.getBoundingClientRect?.().top) || 0;
+  return Math.max(0, frameTop) + DRAG_EDGE;
+}
+function makeDraggable(win, handle) {
+  if (!handle?.addEventListener) return;
+  // The handle takes the pointer for the drag (as the annotation box's heading does): moves and
+  // the release reach it wherever the pointer goes, and nothing else on the page reacts meanwhile.
+  /** @type {{ id: number, dx: number, dy: number } | null} */
+  let drag = null;
+  handle.addEventListener("pointerdown", (event) => {
+    const target = /** @type {Element | null} */ (event.target);
+    if (drag || event.button !== 0 || target?.closest?.("button, input, textarea, a")) return;
+    // This page's chat stays in its corner by design; only thread windows move
+    if (win === chatPop && chatPlacement === "page") return;
+    const start = win.getBoundingClientRect();
+    drag = { id: event.pointerId, dx: event.clientX - start.left, dy: event.clientY - start.top };
+    handle.setPointerCapture?.(event.pointerId);
+    event.preventDefault();
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    // The annotation box's drag rules, for every window (driver, round 16): 12px from the sides and
+    // the top, and down to 4px above what shows - here the footer, so no window covers its tabs.
+    const box = win.getBoundingClientRect();
+    const footer = threadsWrap && !threadsWrap.hidden ? threadsWrap.getBoundingClientRect().top : 0;
+    const bottom = footer > 0 ? footer : window.innerHeight || 0;
+    const left = Math.max(
+      DRAG_EDGE,
+      Math.min(event.clientX - drag.dx, (window.innerWidth || 0) - box.width - DRAG_EDGE),
+    );
+    // and never over the bar above the page, as the annotation box stays inside the page (round 17)
+    const top = Math.max(dragTop(), Math.min(event.clientY - drag.dy, bottom - box.height - DRAG_BOTTOM));
+    win.style.left = Math.round(left) + "px";
+    win.style.top = Math.round(top) + "px";
+    win.style.right = "auto";
+    win.style.bottom = "auto";
+    win.classList.add("moved");
+  });
+  const end = (/** @type {PointerEvent} */ event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    drag = null;
+    handle.releasePointerCapture?.(event.pointerId);
+    if (win.classList.contains("moved")) saveWindowPosition(win);
+  };
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+}
+makeDraggable(chatPop, chatPopHead);
+
+// The page frame keeps its own panels (annotation box, previews) clear of the chrome's windows over
+// it: a thread's window and the annotation editor, in the frame's coordinates (driver, round 16).
+let lastChromeBoxesJson = "[]";
+function postChromeBoxes() {
+  const area = frame.getBoundingClientRect?.() || { left: 0, top: 0 };
+  const boxes = [];
+  for (const win of [chatPopOpen() ? chatPop : null, noteEditorOpen() ? noteEditor : null]) {
+    const r = win?.getBoundingClientRect?.();
+    if (!r || !(r.width > 0)) continue;
+    boxes.push({
+      left: Math.round(r.left - area.left),
+      top: Math.round(r.top - area.top),
+      right: Math.round(r.right - area.left),
+      bottom: Math.round(r.bottom - area.top),
+    });
+  }
+  const json = JSON.stringify(boxes);
+  if (json === lastChromeBoxesJson) return;
+  lastChromeBoxesJson = json;
+  postToFrame({ type: "review-surface:chromeBoxes", boxes });
+}
+// the window moves, opens, closes, resizes and goes full screen in many places: watch it instead
+if (typeof window.MutationObserver === "function") {
+  let queuedBoxes = false;
+  new window.MutationObserver(() => {
+    if (queuedBoxes) return;
+    queuedBoxes = true;
+    (window.requestAnimationFrame || ((fn) => setTimeout(fn, 16)))(() => {
+      queuedBoxes = false;
+      postChromeBoxes();
+    });
+  }).observe(chatPop, { attributes: true, attributeFilter: ["style", "hidden", "class"] });
+}
+
+// The nearest place for a panel of this size that covers none of the boxes (12px apart) and stays
+// inside the view; where it covers none already, where it is (artifact-sdk.js clearOfBoxes).
+/**
+ * @param {{ left: number, top: number }} at
+ * @param {number} width
+ * @param {number} height
+ * @param {{ left: number, top: number, right: number, bottom: number }[]} boxes
+ * @param {{ left: number, top: number, right: number, bottom: number }} view
+ */
+function clearOfBoxes(at, width, height, boxes, view) {
+  const gap = 12;
+  const hits = (/** @type {{ left: number, top: number }} */ p) =>
+    boxes.some(
+      (b) =>
+        p.left < b.right + gap &&
+        p.left + width > b.left - gap &&
+        p.top < b.bottom + gap &&
+        p.top + height > b.top - gap,
+    );
+  if (!boxes.length || !hits(at)) return at;
+  const inView = (/** @type {{ left: number, top: number }} */ p) =>
+    p.left >= view.left && p.left + width <= view.right && p.top >= view.top && p.top + height <= view.bottom;
+  const keepTop = Math.max(view.top, Math.min(at.top, view.bottom - height));
+  const spots = boxes.flatMap((b) => [
+    { left: b.right + gap, top: keepTop },
+    { left: b.left - gap - width, top: keepTop },
+    { left: at.left, top: b.bottom + gap },
+    { left: at.left, top: b.top - gap - height },
+  ]);
+  /** @type {{ left: number, top: number } | null} */
+  let best = null;
+  for (const p of spots) {
+    if (!inView(p) || hits(p)) continue;
+    if (!best || Math.hypot(p.left - at.left, p.top - at.top) < Math.hypot(best.left - at.left, best.top - at.top))
+      best = p;
+  }
+  return best || at;
+}
+makeDraggable(threadsMenu, /** @type {HTMLElement} */ (document.getElementById("threadsMenuHead")));
+
+// The page highlights the marker of the thread that is open, and holds its preview back meanwhile
+// (driver, 12 Dec 2026).
+/** @param {string} threadKey */
+function tellActiveThread(threadKey) {
+  postToFrame({ type: "review-surface:activeThread", key: threadKey || "" });
 }
 
 function closeChat() {
   if (chatPop.hidden) return;
+  tellActiveThread("");
+  if (chatPlacement === "anchored") clearAnchorOutline();
   chatPop.hidden = true;
+  chatPop.classList.remove("moved");
+  // the explanation closes with its window, so it opens again without it (driver, round 23)
+  setChatInfoOpen(false);
   syncFooterPanel();
   setChatFull(false);
   stashChatDraft();
   activeChat = "";
   renderThreads();
+}
+
+// ---- The chat window's transcript ----
+// Who said what reads at a glance: each message carries a small label, and yours sits behind the
+// thin bar the queue uses for a quote. The agent's thinking never piles up in the transcript:
+// while it works, one live line shows its latest thought beside a working mark (the earlier ones
+// fold under it); once it answers, that thinking folds into one closed "Thought" line above the
+// answer, there to open and never in the way.
+
+/** Whether the reader is at the newest message, so a refresh keeps them there (and only then). */
+function chatLogAtBottom() {
+  const log = chatPopLog;
+  if (!log.children || log.children.length === 0) return true;
+  return log.scrollHeight - log.scrollTop - (log.clientHeight || 0) < 48;
+}
+
+// Twice: now, and once the browser has laid the new lines out, so the window opens on the newest
+// message and the reply box below it, never at the top of a long conversation.
+function scrollChatToBottom() {
+  chatPopLog.scrollTop = chatPopLog.scrollHeight;
+  if (typeof window.requestAnimationFrame === "function") {
+    window.requestAnimationFrame(() => {
+      chatPopLog.scrollTop = chatPopLog.scrollHeight;
+    });
+  }
+}
+
+// Under the last message of a thread you put away, a quiet line by "You": it was you, not an error
+// or a timeout (driver, round 24).
+/** @param {string} threadKey @param {any} conversation */
+function threadStateNodes(threadKey, conversation) {
+  if (threadKey === pageChatKey || threadKey.startsWith("feed:")) return [];
+  const thread = threads.find((candidate) => candidate.key === threadKey);
+  const ended = conversation?.status === "ended";
+  const archived = !ended && (thread?.archived || conversation?.archived);
+  if (!ended && !archived) return [];
+  const line = chatMessageNode("you", ended ? "Ended this thread." : "Archived this thread.");
+  line.classList.add("chat-pop-state");
+  return [line];
+}
+
+/** @param {string} role @param {string} text */
+function chatMessageNode(role, text) {
+  const line = document.createElement("div");
+  line.className = "chat-pop-line " + (role === "agent" ? "from-agent" : "from-you");
+  const who = document.createElement("span");
+  who.className = "chat-pop-who";
+  who.textContent = role === "agent" ? "Agent" : "You";
+  const body = document.createElement("span");
+  body.className = "chat-pop-text";
+  body.textContent = text;
+  line.appendChild(who);
+  line.appendChild(body);
+  line.dataset.text = text;
+  return line;
+}
+
+/**
+ * @param {string[]} thoughts
+ * @param {boolean} open
+ * @param {number} [seconds] how long it thought, when the conversation's times say
+ */
+function thoughtFold(thoughts, open, seconds) {
+  const fold = document.createElement("details");
+  fold.className = "chat-pop-thought";
+  if (open) fold.setAttribute("open", "");
+  const summary = document.createElement("summary");
+  // "Thought for Ns", as Claude, ChatGPT and Cursor label it; a step count told the reader nothing
+  // (driver, 5 Dec 2026).
+  summary.textContent = open
+    ? "Earlier thinking"
+    : seconds !== undefined && seconds >= 1 && seconds <= THOUGHT_TIMED_MAX_S
+      ? `Thought for ${seconds < 60 ? Math.round(seconds) + "s" : Math.round(seconds / 60) + " min"}`
+      : "Show thinking";
+  fold.appendChild(summary);
+  for (const thought of thoughts) {
+    const line = document.createElement("div");
+    line.className = "chat-pop-line from-thinking";
+    line.textContent = thought;
+    fold.appendChild(line);
+  }
+  return fold;
+}
+
+// While it works: one short phrase for the step it is on, beside the working mark, and its thinking
+// behind "Show thinking", closed unless the reader opens it (driver, 6 Dec 2026, after Slack's
+// "one short phrase per step"; a thought-by-thought ticker came and went too fast to read). Tool
+// steps arrive as short lines ending in "…" ("Reading clinics.md…"); the phrase is the latest one.
+let liveThinkingOpen = false;
+/** @param {string[]} thoughts */
+function workingNode(thoughts) {
+  const box = document.createElement("div");
+  box.className = "chat-pop-working";
+  box.setAttribute("role", "status");
+  const mark = document.createElement("span");
+  mark.className = "chat-pop-working-mark";
+  mark.setAttribute("aria-hidden", "true");
+  const step = document.createElement("span");
+  step.className = "chat-pop-step";
+  step.textContent = [...thoughts].reverse().find((line) => /…$/.test(line.trim())) || "Thinking…";
+  box.appendChild(mark);
+  box.appendChild(step);
+  if (thoughts.length) {
+    const fold = thoughtFold(thoughts, false);
+    if (liveThinkingOpen) fold.setAttribute("open", "");
+    fold.addEventListener?.("toggle", () => {
+      liveThinkingOpen = Boolean(/** @type {HTMLDetailsElement} */ (fold).open);
+    });
+    box.appendChild(fold);
+  }
+  return box;
+}
+
+// Thinking left from a turn that never answered here would be timed to a much later answer; past
+// this, the fold says "Show thinking" instead of a meaningless duration.
+const THOUGHT_TIMED_MAX_S = 30 * 60;
+/** Seconds between two conversation times, or undefined. @param {any} from @param {any} to */
+function secondsBetween(from, to) {
+  const a = Date.parse(String(from?.at || ""));
+  const b = Date.parse(String(to?.at || ""));
+  return Number.isFinite(a) && Number.isFinite(b) && b >= a ? (b - a) / 1000 : undefined;
+}
+
+/**
+ * The conversation as the window shows it. `working`: the agent is answering now, so thinking at
+ * the end of the conversation is live rather than folded.
+ * @param {{ role: string, text: string, at?: string }[]} chat
+ * @param {boolean} working
+ * @param {string} [presence] the agent's presence, for what a message of yours waits on
+ */
+function chatEntryNodes(chat, working, presence = "") {
+  /** @type {any[]} */
+  const nodes = [];
+  /** @type {string[]} */
+  let thoughts = [];
+  /** @type {any} */
+  let firstThought = null;
+  for (const entry of chat) {
+    if (entry.role === "thinking") {
+      if (!thoughts.length) firstThought = entry;
+      thoughts.push(String(entry.text || ""));
+      continue;
+    }
+    if (thoughts.length) nodes.push(thoughtFold(thoughts, false, secondsBetween(firstThought, entry)));
+    thoughts = [];
+    nodes.push(chatMessageNode(entry.role, String(entry.text || "")));
+  }
+  const last = chat[chat.length - 1];
+  if (working || thoughts.length) {
+    // thinking after your last message with no answer yet is the agent still at it
+    if (working || last?.role === "thinking") nodes.push(workingNode(thoughts));
+    else nodes.push(thoughtFold(thoughts, false));
+  } else if (last && last.role !== "agent") {
+    // Your message, not yet answered and not yet being worked on: say what it waits on.
+    const status = document.createElement("div");
+    status.className = "chat-pop-status";
+    status.textContent =
+      presence === "listening"
+        ? "Delivered · the agent has it"
+        : "Sent · waiting for the agent to pick it up (it may be busy or waking up)";
+    nodes.push(status);
+  }
+  return nodes;
+}
+
+// What "This page" is, set against a side thread (whose own line its page gives): the page's own
+// agent, which the page's round goes to (driver, 4 Dec 2026: "communicate the functional
+// differences between the two").
+// the driver's own words, verbatim (round 17)
+const PAGE_CHAT_ABOUT =
+  "Send a message in this chat to talk to the agent driving your session without ending the current round, request adjustments to the content and layout on this page, or ask questions about the context of the ongoing work.";
+
+// A side thread's page says what its agent can do; one that says nothing gets this.
+const THREAD_ABOUT =
+  "Start a side conversation in a forked session to explore a separate idea or clarify something within the context of your ongoing work. The agent can read files, search the web, and explain, but it does not edit the page or any files it has access to. If something from this side conversation needs to be communicated back to the main session, ask the thread to add an annotation to the page's queue.";
+
+// The (i) hovers in the window's top right corner, just under the title bar; the conversation's
+// text stops short of it (the log's right padding), so nothing scrolls under it (driver, round 22).
+function placeInfoButton() {
+  const head = chatPopHead?.offsetHeight || 0;
+  if (chatPopInfo.style && head > 0) chatPopInfo.style.top = head + 10 + "px";
+}
+/** @param {boolean} open */
+function setChatInfoOpen(open) {
+  chatPopInfoText.hidden = !open;
+  chatPopInfo.setAttribute("aria-expanded", String(open));
+  chatPopInfo.setAttribute("aria-label", open ? "Hide what this chat is" : "About this chat");
+  chatPopInfo.classList.toggle("is-open", open);
+}
+chatPopInfo.onclick = () => setChatInfoOpen(chatPopInfoText.hidden);
+const threadsInfo = /** @type {HTMLButtonElement | null} */ (document.getElementById("threadsInfo"));
+const threadsInfoText = /** @type {HTMLParagraphElement | null} */ (document.getElementById("threadsInfoText"));
+if (threadsInfo && threadsInfoText) {
+  threadsInfoText.textContent = THREAD_ABOUT;
+  threadsInfo.onclick = (event) => {
+    event.stopPropagation();
+    const open = threadsInfoText.hidden;
+    threadsInfoText.hidden = !open;
+    threadsInfo.setAttribute("aria-expanded", String(open));
+    threadsInfo.classList.toggle("is-open", open);
+  };
+}
+
+/** The notes this thread sent to the page's queue, each opening the queue. @param {string} threadKey */
+function threadNoteNodes(threadKey) {
+  if (threadKey === pageChatKey) return [];
+  return queued
+    .filter((prompt) => prompt.tag === "thread-note" && prompt.thread === threadKey)
+    .map((prompt) => {
+      const note = document.createElement("button");
+      note.type = "button";
+      note.className = "chat-pop-sent-note";
+      const label = document.createElement("span");
+      label.className = "chat-pop-who";
+      label.textContent = "In this page's queue";
+      const body = document.createElement("span");
+      body.className = "chat-pop-text";
+      body.textContent = String(prompt.prompt || "");
+      note.appendChild(label);
+      note.appendChild(body);
+      note.title = "Open the queue to edit or remove it. It is sent with your review.";
+      note.onclick = () => openQueueFromChat();
+      return note;
+    });
+}
+
+function openQueueFromChat() {
+  closeChat();
+  setMenuOpen(queueOpen, queueMenu, true);
+  syncFooterPanel();
+}
+
+// ---- Notes a side thread sends to this page ----
+// The page server holds each until one tab claims it, so it lands in exactly one queue, and a note
+// sent while no tab was open is there when one opens.
+/** @type {Set<string>} */
+const claimingNotes = new Set();
+/** @param {{ id: string }[]} notes */
+async function claimPushedNotes(notes) {
+  const ids = notes.map((note) => note?.id).filter((id) => typeof id === "string" && !claimingNotes.has(id));
+  if (ids.length === 0 || ended) return;
+  for (const id of ids) claimingNotes.add(id);
+  try {
+    const response = await fetch("/api/" + key + "/queued-notes/claim", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ids }),
+    });
+    if (!response.ok) return;
+    const data = await response.json();
+    for (const note of Array.isArray(data?.notes) ? data.notes : []) {
+      if (note?.prompt && typeof note.prompt === "object") enqueuePrompt(note.prompt);
+    }
+    if (activeChat && activeChat !== pageChatKey && !chatPop.hidden) void refreshChat();
+  } catch {
+    // the next push, or the next page load, offers them again
+  } finally {
+    for (const id of ids) claimingNotes.delete(id);
+  }
 }
 
 async function refreshChat() {
@@ -5047,27 +6436,40 @@ async function refreshChat() {
   if (threadKey === pageChatKey) chatPopPresence.textContent = threadPresenceLabel(pageChatThread());
   const thread = threads.find((candidate) => candidate.key === threadKey);
   chatSeenUpdate = thread?.updated_at || "";
+  chatSeenPresence = thread?.presence || "";
   chatPopTitle.textContent = conversation.title || thread?.title || "";
-  chatPopLog.replaceChildren(
-    ...(conversation.chat || []).map((/** @type {{ role: string, text: string }} */ entry) => {
-      const line = document.createElement("div");
-      // Thinking shows as the agent works, dimmed, so you can see where it is going.
-      line.className =
-        "chat-pop-line " +
-        (entry.role === "thinking" ? "from-thinking" : entry.role === "agent" ? "from-agent" : "from-you");
-      line.textContent = entry.text;
-      return line;
-    }),
+  // After you send, the window follows the conversation down to your message and its answer.
+  const stick = chatLogAtBottom() || chatFollowNext;
+  chatFollowNext = false;
+  // A redraw keeps where the reader was and which thinking they opened: replacing the lines
+  // otherwise drops a reader scrolled up to read back onto the top of the conversation.
+  const keptScroll = chatPopLog.scrollTop;
+  const openFolds = new Set(
+    (chatPopLog.children ? [...chatPopLog.children] : [])
+      .map((node, index) =>
+        node.className === "chat-pop-thought" && /** @type {HTMLDetailsElement} */ (node).open ? index : -1,
+      )
+      .filter((index) => index >= 0),
   );
-  chatPopLog.scrollTop = chatPopLog.scrollHeight;
+  const working = threadKey === pageChatKey ? agentPresence === "working" : (thread?.presence || "") === "working";
+  const presence = threadKey === pageChatKey ? agentPresence : thread?.presence || "";
+  chatPopLog.replaceChildren(
+    ...chatEntryNodes(conversation.chat || [], working, presence),
+    ...threadStateNodes(threadKey, conversation),
+    ...threadNoteNodes(threadKey),
+  );
+  [...chatPopLog.children].forEach((node, index) => {
+    if (openFolds.has(index) && node.className === "chat-pop-thought") node.setAttribute("open", "");
+  });
   showKeptNotesInPageChat();
+  if (stick) scrollChatToBottom();
+  else chatPopLog.scrollTop = keptScroll;
   const ended = conversation.status === "ended";
   chatPopInput.disabled = ended;
   chatPopSend.disabled = ended;
-  chatPopSendPage.disabled = ended;
   chatPopAttach.disabled = ended;
-  syncSendPageLabel();
-  if (ended) chatPopHint.textContent = "This thread has ended.";
+  // the box itself says so, rather than inviting a message (driver, round 23)
+  if (ended && threadKey !== pageChatKey) chatPopInput.placeholder = "This thread has ended.";
 }
 
 async function sendChat() {
@@ -5078,11 +6480,18 @@ async function sendChat() {
     await sendFeedChat(threadKey, text);
     return;
   }
-  /** @type {Record<string, string>} */
+  /** @type {Record<string, any>} */
   const prompt = { uid: "", prompt: text, selector: "", tag: "message", text: "Freeform message" };
-  if (chatPopQuick.checked) prompt.speed = "quick";
-  // Enter in "This page" talks to the agent without handing it the page; Send page does that.
+  // Send in This session talks to the agent without handing it the page; the queue's Send does that.
   if (threadKey === pageChatKey) prompt.channel = "chat";
+  // the window's files go with its message
+  const windowFiles = chatPopFiles();
+  if (windowFiles.blocksSend()) {
+    windowFiles.noteSendBlocked();
+    return;
+  }
+  const files = windowFiles.collectReady();
+  if (files.length) prompt.attachments = files;
   chatPopSend.disabled = true;
   try {
     const response = await fetch("/api/" + chatSessionKey(threadKey) + "/prompts", {
@@ -5092,13 +6501,15 @@ async function sendChat() {
     });
     if (!response.ok) throw new Error("refused");
   } catch {
-    chatPopHint.textContent = "That didn't send. Your text is still here.";
+    chatPopHint.textContent = "The message could not be sent. Your text has been kept; please try again.";
     chatPopSend.disabled = false;
     return;
   }
   chatPopSend.disabled = false;
   clearChatDraft(threadKey);
-  chatPopHint.textContent = chatPopQuick.checked ? "Sent - asked for a quick answer." : "Sent.";
+  if (files.length) windowFiles.reset();
+  chatPopHint.textContent = "Sent.";
+  chatFollowNext = true;
   if (threadKey === pageChatKey) {
     // The sidebar shows the same conversation; keep its transcript in step.
     addChat("user", text);
@@ -5136,7 +6547,7 @@ function pageChatThread() {
   return {
     key: pageChatKey,
     pageChat: true,
-    title: "This page",
+    title: "This session",
     here: true,
     pages: [],
     status: ended ? "ended" : "open",
@@ -5210,7 +6621,7 @@ async function refreshFeedChat(threadKey) {
   // A reply answers the oldest open question; with none open it is a message in the conversation.
   chatOpenQuestion = asks[0]?.ticket || "";
   chatPopTitle.textContent = conversation.title || conv;
-  chatPopPresence.textContent = asks.length ? "Asks you" : "Your turn";
+  chatPopPresence.textContent = asks.length ? "Needs you" : "Ready";
   chatPopLog.replaceChildren(
     ...lines.map((/** @type {any} */ entry) => {
       const line = document.createElement("div");
@@ -5221,7 +6632,7 @@ async function refreshFeedChat(threadKey) {
       return line;
     }),
   );
-  chatPopLog.scrollTop = chatPopLog.scrollHeight;
+  scrollChatToBottom();
   chatPopInput.disabled = false;
   chatPopSend.disabled = false;
   chatPopHint.textContent = chatOpenQuestion ? "Your reply answers the question." : "";
@@ -5250,7 +6661,7 @@ async function sendFeedChat(threadKey, text) {
     });
     if (!response.ok) throw new Error("refused");
   } catch {
-    chatPopHint.textContent = "That didn't send. Your text is still here.";
+    chatPopHint.textContent = "The message could not be sent. Your text has been kept; please try again.";
     chatPopSend.disabled = false;
     return;
   }
@@ -5288,15 +6699,10 @@ chatPopClose.onclick = closeChat;
 function setChatFull(full) {
   chatPop.classList.toggle("full", full);
   chatPopFull.setAttribute("aria-pressed", String(full));
-  chatPopFull.title = full ? "Back to the small window" : "Full screen, like a terminal";
+  chatPopFull.setAttribute("aria-label", full ? "Back to the small window" : "Full screen");
   chatPopLog.scrollTop = chatPopLog.scrollHeight;
 }
 chatPopFull.onclick = () => setChatFull(!chatPop.classList.contains("full"));
-chatPopInput.addEventListener("input", syncSendPageLabel);
-chatPopSendPage.onclick = () => {
-  const held = chatPopAttachmentController.blocksSend();
-  if (sendQueued(false, pageChatComposer) && !held) chatPopHint.textContent = "Page review sent.";
-};
 // The sidebar's Send & End, from the ⋮ menu beside End session, with This page's message and images.
 if (usable(sendPageAndEndButton))
   sendPageAndEndButton.onclick = () => {
@@ -5342,7 +6748,8 @@ function syncFooterPanel(force = false) {
   postToFrame({ type: "review-surface:footerPanel", open });
 }
 // Every floating window behaves the same: a click anywhere outside it closes it, and a click in
-// the page that closes one does nothing else. That is This page's chat, Queued, and the bar's
+// the page that closes one does nothing else. That is every chat window (This page's and a side
+// thread's, since 4 Dec 2026), Queued, and the bar's
 // menus (More, the threads list) and the layout-issues drawer. Looked up by id,
 // so this works whichever of them is declared further down the file.
 const POPOVER_MENUS = [
@@ -5358,7 +6765,7 @@ function popoverMenuOpen() {
 function footerPanelOpen() {
   return (
     footerReady &&
-    ((activeChat === pageChatKey && !chatPop.hidden) ||
+    ((!chatPop.hidden && !chatPop.classList.contains("full")) ||
       !queueMenu.hidden ||
       popoverMenuOpen() ||
       warningsDrawerOpen ||
@@ -5368,16 +6775,24 @@ function footerPanelOpen() {
 function closePageChat() {
   if (activeChat === pageChatKey) closeChat();
 }
+/** Any chat window but a full-screen one, which has no outside to click. */
+function closeChatWindow() {
+  if (!chatPop.hidden && !chatPop.classList.contains("full")) closeChat();
+}
 function closeFooterPanels() {
   closeNoteEditor(true);
-  closePageChat();
+  closeChatWindow();
   if (!queueMenu.hidden) setMenuOpen(queueOpen, queueMenu, false);
   for (const [buttonId, menuId] of POPOVER_MENUS) {
     const button = document.getElementById(buttonId);
     const menu = document.getElementById(menuId);
     if (!button || !menu || menu.hidden) continue;
-    setMenuOpen(button, menu, false);
+    // A click away closes a window exactly as its own button does (driver, round 25: clicking out
+    // of the Threads panel kept its place and its explanation; pressing Threads did not)
+    if (menu === threadsMenu) setThreadsMenuOpen(false);
+    else setMenuOpen(button, menu, false);
   }
+  if (!threadsMenu.hidden) setThreadsMenuOpen(false);
   closeWarningsDrawer();
   syncFooterPanel();
 }
@@ -5386,7 +6801,9 @@ document.addEventListener("mousedown", (event) => {
   if (!target || chatPop.contains(target)) return;
   // its own tab toggles it, and the threads list, a thread window and the queue open their own
   if (target.closest?.(".thread-tab, #threadsButton, #threadsMenu, #queueDock, .thread-modal")) return;
-  closePageChat();
+  // Every chat window folds on a click outside it, like the other panels (driver, 4 Dec 2026: "an
+  // open thread can't be clicked out of"). It keeps its unsent text; its tab opens it again.
+  closeChatWindow();
 });
 
 document.addEventListener("mousedown", (event) => {

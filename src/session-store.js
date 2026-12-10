@@ -18,6 +18,9 @@ import { AsyncMutex } from "./async-mutex.js";
 import { normalizeMermaidNodeTarget } from "./mermaid-node.js";
 import { EXCALIDRAW_SCENE_TARGET_TYPE, normalizeExcalidrawSceneTarget } from "./whiteboard-core.js";
 
+// Notes a side thread sent to a page that no tab has claimed yet; the oldest go past this.
+const MAX_PUSHED_NOTES = 50;
+
 export const LAYOUT_WARNINGS_TARGET_TYPE = "layout-warnings";
 const MAX_ARTIFACT_FAILURES = 20;
 // How long a just-delivered attachment stays referenced after `takeFeedback`
@@ -131,6 +134,8 @@ export class SessionStore {
       // When a browser last loaded this page: the home page's "unopened" filter compares it
       // with the file's last write, so a reopen by the agent must not reset it.
       ...(existing.viewed_at ? { viewed_at: existing.viewed_at } : {}),
+      // A thread put away by the reader: kept across a reopen, cleared by a new message
+      ...(existing.archived ? { archived: true } : {}),
       delivery: normalizeDelivery(options.delivery) || normalizeDelivery(existing.delivery) || "poll",
       updated_at: new Date().toISOString(),
     };
@@ -206,6 +211,8 @@ export class SessionStore {
       };
     }
 
+    // a message to an archived thread brings it back (driver, round 24)
+    if (!restoring && normalizedPrompts.length > 0) delete session.archived;
     const revision = normalizeRevision(session.artifact_revision);
     const at = new Date().toISOString();
     let warnings = normalizeStoredWarnings(session.layout_warnings);
@@ -616,7 +623,9 @@ export class SessionStore {
       const artifactFailures = Array.isArray(session.artifact_failures) ? session.artifact_failures : [];
       const alreadyEnded = session.status === "ended";
       if (prompts.length === 0 && artifactFailures.length === 0) {
-        return alreadyEnded ? { status: "ended", ended_by: session.ended_by } : { status: "waiting" };
+        if (alreadyEnded) return { status: "ended", ended_by: session.ended_by };
+        // an archived thread's agent may stop; a new message clears the flag and wakes it
+        return session.archived ? { status: "archived" } : { status: "waiting" };
       }
       const result = {
         status: "feedback",
@@ -663,6 +672,26 @@ export class SessionStore {
   // `endedBy` distinguishes a human ending review from the browser chrome ("user") from an
   // agent explicitly closing the loop via `review-surface end` ("agent"). Only a user-initiated end
   // blocks a plain reopen - see `SessionStore` callers in server.js.
+  /**
+   * Put a thread away, or bring it back (driver, round 24: archive rather than end for good).
+   * Archived, its agent's poll returns "archived" so the agent can stop; nothing is ended, and a
+   * new message clears the flag (`queuePrompts`).
+   * @param {string} key
+   * @param {boolean} archived
+   */
+  async setArchived(key, archived) {
+    return this.runExclusive(async () => {
+      const state = await this.readState();
+      const session = state.sessions[key];
+      if (!session) return null;
+      if (archived) session.archived = true;
+      else delete session.archived;
+      session.updated_at = new Date().toISOString();
+      await this.writeState(state);
+      return session;
+    });
+  }
+
   async endSession(key, endedBy = "agent") {
     return this.runExclusive(async () => {
       const state = await this.readState();
@@ -698,6 +727,56 @@ export class SessionStore {
       session.updated_at = new Date().toISOString();
       await this.writeState(state);
       return session;
+    });
+  }
+
+  /**
+   * A note an agent sent to this page's queue from a side thread. It waits here until a tab of the
+   * page claims it (`claimPushedNotes`) and puts it in that tab's queue, where the reader edits,
+   * removes or sends it like a note of their own. Returns the note, or null for no such session.
+   * @param {string} key
+   * @param {Record<string, unknown>} prompt
+   */
+  async pushQueuedNote(key, prompt) {
+    return this.runExclusive(async () => {
+      const state = await this.readState();
+      const session = state.sessions[key];
+      if (!session) return null;
+      const note = {
+        id: "n" + crypto.randomUUID().replaceAll("-", "").slice(0, 20),
+        prompt,
+        at: new Date().toISOString(),
+      };
+      session.pushed_notes = [...(session.pushed_notes || []), note].slice(-MAX_PUSHED_NOTES);
+      session.updated_at = new Date().toISOString();
+      await this.writeState(state);
+      return note;
+    });
+  }
+
+  /** The notes waiting for a tab of this page to claim them. @param {string} key */
+  async pendingPushedNotes(key) {
+    const session = await this.findByKey(key);
+    return session?.pushed_notes || [];
+  }
+
+  /**
+   * Hand the waiting notes named by `ids` to one tab: each is claimed once, so two open tabs never
+   * both queue it. Returns the notes this call claimed.
+   * @param {string} key
+   * @param {string[]} ids
+   */
+  async claimPushedNotes(key, ids) {
+    return this.runExclusive(async () => {
+      const state = await this.readState();
+      const session = state.sessions[key];
+      if (!session || !Array.isArray(session.pushed_notes)) return [];
+      const wanted = new Set(ids);
+      const claimed = session.pushed_notes.filter((note) => wanted.has(note.id));
+      if (claimed.length === 0) return [];
+      session.pushed_notes = session.pushed_notes.filter((note) => !wanted.has(note.id));
+      await this.writeState(state);
+      return claimed;
     });
   }
 
@@ -827,6 +906,23 @@ function normalizePrompt(prompt) {
   // Enter in the page's own chat: a direct conversation with the agent, not a page round. The host
   // decides what that means; only the one non-default value is carried.
   if (prompt.channel === "chat") normalized.channel = "chat";
+  // Which of the host's annotation actions sent it (the Thread button, say): the host acts on that,
+  // so a note never has to start with a typed command.
+  if (typeof prompt.action === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(prompt.action)) {
+    normalized.action = prompt.action;
+  }
+  // Where on the page the reader clicked (page coordinates), for what an action opens there.
+  const px = Number(prompt.point?.x);
+  const py = Number(prompt.point?.y);
+  if (Number.isFinite(px) && Number.isFinite(py) && px >= 0 && py >= 0 && px < 1e6 && py < 1e7) {
+    normalized.point = { x: Math.round(px), y: Math.round(py) };
+  }
+  // and the centre of the box it was sent from, where a thread's card opens in its place
+  const cx = Number(prompt.center?.x);
+  const cy = Number(prompt.center?.y);
+  if (Number.isFinite(cx) && Number.isFinite(cy) && cx >= 0 && cy >= 0 && cx < 1e6 && cy < 1e7) {
+    normalized.center = { x: Math.round(cx), y: Math.round(cy) };
+  }
   const target = normalizeTarget(prompt.target);
   if (target) normalized.target = target;
   const { refs, malformed } = normalizeAttachmentRefs(prompt.attachments);

@@ -159,7 +159,7 @@ test("writeAttachment persists a dims sidecar that resolveAttachment reads witho
 test("statAttachmentForServe returns file + mime without reading the image, and 404-safe otherwise", async () => {
   await withTempDir(async (dir) => {
     const { id, path: file } = await writeAttachment(dir, KEY, PNG_2x1, {});
-    assert.deepEqual(await statAttachmentForServe(dir, KEY, id), { file, mime: "image/png" });
+    assert.deepEqual(await statAttachmentForServe(dir, KEY, id), { file, mime: "image/png", image: true, name: "" });
     assert.equal(await statAttachmentForServe(dir, KEY, "f".repeat(64) + ".png"), null);
     assert.equal(await statAttachmentForServe(dir, KEY, "not-a-valid-id"), null);
     assert.equal(await statAttachmentForServe(dir, "../etc", id), null);
@@ -178,7 +178,6 @@ test("writeAttachment rejects oversized, empty, and non-image uploads", async ()
   await withTempDir(async (dir) => {
     await assert.rejects(() => writeAttachment(dir, KEY, PNG_2x1, { maxBytes: 4 }), /exceeds/);
     await assert.rejects(() => writeAttachment(dir, KEY, Buffer.alloc(0), {}), /empty/);
-    await assert.rejects(() => writeAttachment(dir, KEY, Buffer.from("<svg/>"), {}), /unsupported/);
     await assert.rejects(() => writeAttachment(dir, "../etc", PNG_2x1, {}), /invalid/);
   });
 });
@@ -200,7 +199,11 @@ test("id validation rejects traversal and wrong extensions", () => {
   assert.equal(isValidAttachmentKey(KEY), true);
   assert.equal(isValidAttachmentKey("ZZZ"), false);
   assert.equal(isValidAttachmentId("a".repeat(64) + ".png"), true);
-  assert.equal(isValidAttachmentId("a".repeat(64) + ".gif"), false);
+  // any file may be attached (round 23): a short lowercase extension is a valid id
+  assert.equal(isValidAttachmentId("a".repeat(64) + ".pdf"), true);
+  assert.equal(isValidAttachmentId("a".repeat(64) + ".PDF"), false);
+  assert.equal(isValidAttachmentId("a".repeat(64) + ".png.meta"), false);
+  assert.equal(isValidAttachmentId("a".repeat(64) + ".toolongext"), false);
   assert.equal(isValidAttachmentId("../" + "a".repeat(62) + ".png"), false);
   assert.equal(isValidAttachmentId("a".repeat(63) + ".png"), false);
   assert.equal(attachmentPath("bad key", "a".repeat(64) + ".png"), null);
@@ -687,5 +690,24 @@ test("removeAttachment removes the sidecar before the image (ATTACH-002)", async
     assert.equal(await removeAttachment(dir, KEY, stored.id), true);
     assert.equal(await fileExists(stored.path), false);
     assert.equal(await fileExists(stored.path + ".meta"), false);
+  });
+});
+
+test("a file that is not an image is kept under its name's extension, typed as a file, and named", async () => {
+  await withTempDir(async (dir) => {
+    const pdf = Buffer.from("%PDF-1.4 a tiny test document");
+    const stored = await writeAttachment(dir, KEY, pdf, { name: "notes/Q4 plan.PDF" });
+    assert.match(stored.id, /^[0-9a-f]{64}\.pdf$/);
+    assert.equal(stored.type, "file");
+    assert.equal(stored.mime, "application/pdf");
+    assert.equal(stored.name, "Q4 plan.PDF");
+    const resolved = await resolveAttachment(dir, KEY, stored.id);
+    assert.equal(resolved.type, "file");
+    assert.equal(resolved.name, "Q4 plan.PDF");
+    const serve = await statAttachmentForServe(dir, KEY, stored.id);
+    assert.equal(serve.image, false);
+    // a name claiming an image the bytes are not, or no name at all, is stored as "bin"
+    assert.match((await writeAttachment(dir, KEY, Buffer.from("not really a png!"), { name: "x.png" })).id, /\.bin$/);
+    assert.match((await writeAttachment(dir, KEY, Buffer.from("no name given here"), {})).id, /\.bin$/);
   });
 });

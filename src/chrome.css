@@ -1874,16 +1874,6 @@ body.has-threads-footer .layout {
   cursor: pointer;
   font: inherit;
 }
-.threads-button svg {
-  width: 13px;
-  height: 13px;
-}
-.threads-button:hover,
-.threads-button[aria-expanded="true"] {
-  border-color: var(--border-strong);
-  background: var(--steel-700);
-  color: var(--fg);
-}
 .threads-button.has-unread {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
@@ -1895,7 +1885,75 @@ body.has-threads-footer .layout {
   display: flex;
   align-items: center;
   gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+  position: relative;
+  scroll-padding-inline: 30px;
+}
+/* Paged (round 27): equal tabs, a whole number in view, snapped to a tab's edge; no faded edges */
+.threads-tabs.paged {
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: 0;
+}
+.threads-tabs.paged .thread-tab {
+  flex: 0 0 var(--tab-w);
+  width: var(--tab-w);
+  max-width: none;
+  min-width: 0;
+  scroll-snap-align: start;
+}
+.threads-tabs::-webkit-scrollbar {
+  display: none;
+}
+/* The arrows show only while the tabs do not fit, and keep their places while they show (round
+   27); the -4px margins tuck each against the tabs. */
+.threads-scroll {
+  width: 18px;
   overflow: hidden;
+  outline-offset: -2px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-faint);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+.threads-scroll {
+  transition:
+    opacity 160ms ease,
+    color 120ms ease;
+}
+#threadsPrev {
+  margin-right: -4px;
+}
+#threadsNext {
+  margin-left: -4px;
+}
+.threads-scroll:hover:not(:disabled) {
+  color: var(--fg);
+}
+/* an arrow with nothing on its side dims but keeps its place (round 27), so the tabs that fit
+   never change as the row moves */
+.threads-scroll.is-off {
+  opacity: 0.3;
+  cursor: default;
+}
+/* no ring left behind by a mouse press; the keyboard's focus still shows */
+.threads-scroll:focus:not(:focus-visible) {
+  outline: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .threads-scroll {
+    transition: none;
+  }
+}
+.threads-scroll[hidden] {
+  display: none;
 }
 .thread-tab {
   flex: 0 0 auto;
@@ -1912,12 +1970,12 @@ body.has-threads-footer .layout {
   font: inherit;
   cursor: pointer;
 }
-.thread-tab[hidden] {
-  display: none;
-}
+/* Hovered, or the open chat's tab: it reads as selected, an accent edge and a tinted face (driver,
+   7 Dec 2026). */
 .thread-tab:hover,
 .thread-tab.active {
-  border-color: var(--border-strong);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--fg);
 }
 .thread-tab.unread {
@@ -1936,19 +1994,33 @@ body.has-threads-footer .layout {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* "+N" sits just right of the right arrow, shown with the arrows; it fades out when none of this
+   page's threads is out of view (round 26-27) */
 .threads-more {
   flex: 0 0 auto;
-  height: 24px;
-  padding: 0 8px;
+  margin-left: 2px;
+  height: 20px;
+  padding: 0 6px;
   border: 1px solid var(--border-subtle);
   border-radius: 7px;
   background: transparent;
   color: var(--fg-dim);
   font: inherit;
+  font-size: var(--text-xs);
+  line-height: 18px;
   cursor: pointer;
+  transition: opacity 160ms ease;
 }
 .threads-more[hidden] {
   display: none;
+}
+.threads-more:hover:not(:disabled) {
+  color: var(--fg);
+  border-color: var(--border);
+}
+.threads-more.is-off {
+  opacity: 0;
+  pointer-events: none;
 }
 .threads-footer.has-tabs .threads-summary {
   display: none;
@@ -2330,15 +2402,8 @@ body.host-page #annotation {
   gap: 8px;
   margin-top: 6px;
 }
-.chat-pop-speed {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: var(--text-xs);
-  color: var(--fg-dim);
-}
-/* A runner conversation carries no speed and has no page of its own: both controls hide. */
-.chat-pop-speed[hidden],
+
+/* An empty hint, and a header button with nothing to do, take no room. */
 .chat-pop-hint:empty,
 .chat-pop-head .thread-action[hidden] {
   display: none;
@@ -2357,17 +2422,6 @@ body.host-page #annotation {
   font-weight: var(--w-semi);
   box-shadow: inset 3px 0 0 var(--accent);
 }
-.chat-pop.page-chat .chat-pop-head {
-  box-shadow: inset 0 -2px 0 var(--accent);
-}
-.chat-pop-send-page {
-  background: transparent;
-  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
-  color: var(--accent);
-}
-.chat-pop-send-page[hidden] {
-  display: none;
-}
 /* This page's images: the composer's own chips, shorter here so the transcript keeps the room. */
 .chat-pop-attachments {
   max-height: 96px;
@@ -2375,7 +2429,10 @@ body.host-page #annotation {
 }
 .chat-pop-attach-bar {
   margin-top: 4px;
+  flex-wrap: wrap;
+  row-gap: 2px;
 }
+
 .chat-pop-attach-bar .chat-attach {
   flex: 0 0 auto;
   font-size: var(--text-xs);
@@ -2383,10 +2440,7 @@ body.host-page #annotation {
 .chat-pop-attach-bar .chat-attachment-notice {
   flex: 1;
 }
-/* Quick answer sits at the right end of this row, leaving the button row to the two sends. */
-.chat-pop-attach-bar .chat-pop-speed {
-  margin-left: auto;
-}
+
 .chat-pop-attachments[hidden],
 .chat-pop-attach-bar[hidden],
 .chat-pop-attach-bar .chat-attach[hidden] {
@@ -2395,20 +2449,157 @@ body.host-page #annotation {
 .chat-pop-compose.is-dropping {
   background: var(--bg-elevated);
 }
-/* The agent's thinking: there to watch, quieter than what it says. */
+/* Who said it: a small label over each message. Yours sits behind the thin bar the queue uses for
+   a quote, so the two voices never blur in a long exchange. */
+.chat-pop-who {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 9px;
+  font-style: normal;
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--fg-faint);
+}
+.chat-pop-line.from-you {
+  /* left, like the agent's: right-aligned, it sat at a different place for every length
+     (driver, 5 Dec 2026) */
+  align-self: stretch;
+  max-width: 100%;
+  padding: 2px 0 2px 8px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  text-align: left;
+  color: var(--fg);
+}
+.chat-pop-line.from-you .chat-pop-who {
+  color: var(--accent);
+}
+.chat-pop-line.from-agent {
+  max-width: 100%;
+}
+/* The agent's thinking: there to watch, quieter than what it says, and never piling up. */
 .chat-pop-line.from-thinking {
   align-self: flex-start;
+  max-width: 100%;
   color: var(--fg-faint);
   font-style: italic;
   font-size: var(--text-xs);
 }
-.chat-pop-line.from-thinking::before {
-  content: "thinking  ";
-  font-style: normal;
-  letter-spacing: var(--track-label);
-  text-transform: uppercase;
-  font-size: 9px;
+/* Once answered, its thinking is one closed line above the answer. */
+.chat-pop-thought {
+  align-self: flex-start;
+  max-width: 100%;
+  font-size: var(--text-xs);
+  color: var(--fg-faint);
 }
+.chat-pop-thought > summary {
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--text-xs);
+}
+.chat-pop-thought > summary::-webkit-details-marker {
+  display: none;
+}
+.chat-pop-thought > summary::before {
+  content: "\25B8  ";
+}
+.chat-pop-thought[open] > summary::before {
+  content: "\25BE  ";
+}
+.chat-pop-thought > .chat-pop-line {
+  margin: 4px 0 0 10px;
+}
+/* While it works: a pulsing mark and only its latest thought; the earlier ones fold below it. */
+.chat-pop-working {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: 2px 8px;
+  align-self: stretch;
+}
+.chat-pop-working > .chat-pop-thought {
+  grid-column: 2;
+}
+.chat-pop-step {
+  font-size: var(--text-sm);
+  color: var(--fg-dim);
+}
+.chat-pop-working-mark {
+  width: 22px;
+  height: 1em;
+  margin-top: 2px;
+  background: radial-gradient(circle, var(--accent) 2.5px, transparent 3px) 0 50% / 7px 7px repeat-x;
+  animation: chat-pop-working 1.2s ease-in-out infinite;
+}
+@keyframes chat-pop-working {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-pop-working-mark {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+
+.chat-pop-kind {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.chat-pop-info-toggle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  line-height: 0;
+  opacity: 0.75;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.chat-pop-info-toggle:hover,
+.chat-pop-info-toggle.is-open {
+  opacity: 1;
+}
+.chat-pop-info-toggle[hidden],
+.chat-pop-info[hidden] {
+  display: none;
+}
+.chat-pop-info {
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: var(--hairline-subtle);
+  font-size: var(--text-xs);
+  color: var(--fg-dim);
+}
+
+/* A note this thread sent to the page: it is in the queue, and a click opens the queue. */
+.chat-pop-sent-note {
+  align-self: stretch;
+  padding: 6px 8px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.chat-pop-sent-note .chat-pop-who {
+  color: var(--accent);
+}
+.chat-pop-text {
+  white-space: pre-wrap;
+}
+
 /* Full screen: the chat as a terminal session. Every line reads top to bottom in one column, in a
    monospace face; your lines carry a prompt mark instead of sitting on the right. */
 .chat-pop.full {
@@ -2470,12 +2661,103 @@ body.host-page #annotation {
 .threads-count[hidden] {
   display: none;
 }
+/* Threads is one window: the list and each thread open in the same place and size, at the left of
+   the footer (driver, 7-8 Dec 2026). The list scrolls between its title and the new-thread box. */
 .threads-menu {
+  position: fixed;
   left: var(--bar-pad);
-  bottom: calc(var(--foot-h) + 4px);
+  bottom: calc(var(--foot-h) + 6px);
   width: min(380px, calc(100vw - 24px));
-  max-height: min(70vh, 520px, calc(var(--vv-height, 100vh) - var(--bar-h) - var(--foot-h) - 16px));
+  height: min(520px, calc(var(--vv-height, 100vh) - var(--bar-h) - var(--foot-h) - 24px));
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg-panel);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-floating);
+}
+.threads-menu[hidden] {
+  display: none;
+}
+/* A quiet heading rather than a bar: the panel's name, small, as the drag handle (driver, round 20) */
+.threads-menu-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 12px 2px;
+  cursor: grab;
+}
+.threads-menu-title {
+  font-size: 10px;
+  font-weight: var(--w-bold);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--fg-faint);
+}
+
+.threads-menu-body {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
+  padding: 4px 6px;
+}
+.threads-menu .threads-new {
+  border-top: var(--hairline-subtle);
+  padding: 6px 6px 5px;
+}
+/* The rule above "Notify me" goes when the button does; alone it was a strip under Send (round 26). */
+.threads-menu .menu-rule:has(+ #threadsNotify[hidden]) {
+  display: none;
+}
+/* A side thread opens where the Threads list was, the same size: one window, two views. */
+.chat-pop.side {
+  left: var(--bar-pad);
+  right: auto;
+  width: min(380px, calc(100vw - 24px));
+  height: min(520px, calc(var(--vv-height, 100vh) - var(--bar-h) - var(--foot-h) - 24px));
+}
+/* A thread started on a passage: a card at the passage, edged in the accent. */
+.chat-pop.anchored {
+  width: min(360px, calc(100vw - 24px));
+  height: min(400px, calc(var(--vv-height, 100vh) - var(--bar-h) - var(--foot-h) - 24px));
+  border-color: var(--accent);
+}
+.chat-pop-head {
+  cursor: grab;
+}
+.chat-pop-head:active,
+.threads-menu-head:active {
+  cursor: grabbing;
+}
+/* With the back link and the window's buttons beside it, the title keeps a readable minimum. */
+.chat-pop.side .chat-pop-title,
+.chat-pop.anchored .chat-pop-title {
+  min-width: 6em;
+}
+.chat-pop.side .thread-presence,
+.chat-pop.anchored .thread-presence {
+  font-size: var(--text-xs);
+}
+.chat-pop-back {
+  flex: 0 0 auto;
+  padding: 0 4px 0 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.chat-pop-back[hidden] {
+  display: none;
+}
+/* an anchored card is drawn only once it knows its place */
+.chat-pop.placing {
+  visibility: hidden;
+}
+.chat-pop.page-chat .chat-pop-head {
+  cursor: default;
 }
 .threads-menu .menu-label {
   padding: 7px 10px 0;
@@ -2665,13 +2947,43 @@ body.embedded-thread .threads-footer {
     padding-right: calc(var(--bar-pad) + env(safe-area-inset-right, 0px));
     padding-left: calc(var(--bar-pad) + env(safe-area-inset-left, 0px));
   }
-  /* On a phone the chat window spans the width above the footer. */
-  .chat-pop {
+  /* On a phone the chat window, the Threads list and an anchored card all span the width above
+     the footer; a card is not placed at its passage there. */
+  .chat-pop,
+  .chat-pop.side,
+  .chat-pop.anchored,
+  .threads-menu {
+    top: auto !important;
     left: 8px;
     right: 8px;
     width: auto;
     bottom: calc(var(--dock-h) + var(--foot-h) + env(safe-area-inset-bottom, 0px) + 6px);
     height: min(440px, calc(100dvh - var(--bar-h) - var(--dock-h) - var(--foot-h) - 24px));
+  }
+  .chat-pop.anchored,
+  .chat-pop.side {
+    left: 8px !important;
+  }
+  /* With the keyboard up: from the top of what shows down to the footer that rides on the keyboard. */
+  /* While typing on a phone the chat takes all that shows: the footer steps aside, and the window
+     drops its subtitle and image row, so the conversation keeps real room above the text box
+     (driver, 10 Dec 2026: on an iPhone it "collapsed down to a single line"). */
+  body.keyboard-open .chat-pop,
+  body.keyboard-open .threads-menu {
+    top: var(--vv-typing-top, calc(var(--vv-top, 0px) + 4px)) !important;
+    bottom: auto !important;
+    margin-bottom: 0;
+    height: var(--vv-typing-height, calc(var(--vv-height, 100dvh) - 8px)) !important;
+    max-height: none;
+    left: 10px !important;
+    right: 10px !important;
+    width: auto !important;
+  }
+  body.keyboard-open .threads-footer,
+  body.keyboard-open .chat-pop-info,
+  body.keyboard-open .chat-pop-attach-bar,
+  body.keyboard-open .chat-pop-hint {
+    display: none !important;
   }
   /* A host page has no conversation dock, so the footer takes the bottom edge itself. */
   body.host-page .layout,
@@ -2686,6 +2998,7 @@ body.embedded-thread .threads-footer {
   }
   /* No room for tabs on a phone: the count and the full list stay. */
   .threads-tabs,
+  .threads-scroll,
   .threads-more {
     display: none;
   }
@@ -2877,4 +3190,453 @@ body.embedded-thread .threads-footer {
 }
 .menu-item[aria-disabled="true"]:hover {
   background: transparent;
+}
+
+/* Why "Notify me" is not offered here, or that it is on: one quiet line in the threads menu. */
+.threads-notify-hint {
+  margin: 4px 12px 8px;
+  font-size: var(--text-xs);
+  color: var(--fg-faint);
+}
+.threads-notify-hint[hidden],
+/* .menu-item's display: flex beat the hidden attribute, so "Notify me" showed where the browser
+   had already refused, and a click did nothing. */
+#threadsNotify[hidden] {
+  display: none;
+}
+
+/* What your unanswered message waits on, under it, until the agent starts on it. */
+.chat-pop-status {
+  align-self: flex-end;
+  font-size: var(--text-xs);
+  color: var(--fg-faint);
+}
+
+/* An annotation on the whole page, chosen in the queue: the page's edges light up for a moment. */
+.page-edge-flash {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  border-radius: 4px;
+  box-shadow:
+    inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent),
+    inset 0 0 12px color-mix(in srgb, var(--accent) 12%, transparent);
+  opacity: 0;
+}
+.page-edge-flash.on {
+  animation: page-edge-flash 0.6s ease-out forwards;
+}
+@keyframes page-edge-flash {
+  0% {
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.7;
+  }
+  45% {
+    opacity: 0.7;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-edge-flash.on {
+    animation-duration: 0.55s;
+  }
+}
+.thread-action.chat-pop-info-toggle {
+  opacity: 1;
+}
+.thread-action.chat-pop-info-toggle.is-open {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-subtle));
+}
+.chat-pop-info strong {
+  color: var(--fg);
+  font-weight: var(--w-semibold, 600);
+}
+
+.threads-info {
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border: var(--hairline-subtle);
+  border-radius: 8px;
+}
+.threads-info[hidden] {
+  display: none;
+}
+
+/* A thread added: the Threads button bumps once, and its count with it (driver, round 19). */
+.threads-button.bump {
+  animation: threads-bump 600ms ease-out;
+}
+.threads-button.bump .threads-count {
+  animation: threads-count-bump 600ms ease-out;
+}
+@keyframes threads-bump {
+  0% {
+    transform: scale(1);
+  }
+  30% {
+    transform: scale(1.08);
+    border-color: var(--accent);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes threads-count-bump {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.3);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .threads-button.bump,
+  .threads-button.bump .threads-count {
+    animation: none;
+  }
+}
+
+/* Under the text box, as the annotation box's tip: what this chat is, and the (i) at its end for
+   the rest. No line under the title any more (driver, round 20). */
+.chat-pop-tip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--fg-faint);
+}
+.chat-pop-tip > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.chat-pop-tip .chat-pop-info-toggle {
+  flex: 0 0 auto;
+  height: 16px;
+  margin: 0;
+}
+.chat-pop-compose .chat-pop-info,
+.threads-new .chat-pop-info {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border: var(--hairline-subtle);
+  border-radius: 8px;
+}
+.chat-pop-compose .chat-pop-info[hidden],
+.threads-new .chat-pop-info[hidden] {
+  display: none;
+}
+body.keyboard-open .chat-pop-tip,
+body.keyboard-open .chat-pop-compose .chat-pop-info {
+  display: none;
+}
+
+.chat-pop-info-top {
+  margin: 2px 12px 6px;
+  padding: 6px 8px;
+  border: var(--hairline-subtle);
+  border-radius: 8px;
+}
+.chat-pop-info-top[hidden] {
+  display: none;
+}
+.threads-menu-head {
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 8px 4px 12px;
+}
+.threads-menu-head .threads-menu-title {
+  font-size: 10.5px;
+  line-height: 16px;
+}
+body.keyboard-open .chat-pop-info-top {
+  display: none;
+}
+
+/* End in the Threads list: the Queued list's icon button, inside the thread's card in its bottom
+   right corner, shown on hover (driver, round 22) */
+.thread-row {
+  position: relative;
+}
+.thread-row .thread-item {
+  padding-right: 30px;
+}
+.thread-row .thread-end {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  margin: 0;
+}
+.thread-row:hover .thread-end,
+.thread-row:focus-within .thread-end {
+  opacity: 1;
+}
+.thread-ending {
+  grid-template-columns: 1fr auto;
+}
+
+/* Round 22: the (i) hovers in the top right corner, under the title bar, at the Threads panel's
+   size; the conversation's text stops short of it, so nothing scrolls under it. */
+.chat-pop-info-float {
+  position: absolute;
+  top: 53px;
+  right: 12px;
+  z-index: 2;
+}
+.chat-pop-log {
+  padding-right: 36px;
+}
+.chat-pop-info-top {
+  margin: 8px 38px 4px 12px;
+}
+.threads-info.chat-pop-info-top {
+  margin: 0 10px 8px 14px;
+}
+body.keyboard-open .chat-pop-info-float {
+  display: none;
+}
+/* One line to start with, growing with what is typed: no empty second row under the words */
+.chat-pop-compose textarea {
+  field-sizing: content;
+  min-height: calc(1.5em + 8px);
+  max-height: 160px;
+}
+.chat-pop-attach-bar {
+  margin-top: 0;
+}
+/* The tips start where the typed text starts, and the box's label where the box does */
+.chat-pop-compose .chat-pop-tip {
+  padding-left: 16px;
+}
+.threads-menu .threads-new .menu-label {
+  padding-left: 1px;
+}
+/* The Threads panel's heading: more room above it and a touch more on the left */
+.threads-menu-head {
+  padding: 12px 10px 6px 14px;
+}
+
+.threads-new textarea {
+  field-sizing: content;
+  min-height: calc(1.5em + 14px);
+  max-height: 160px;
+}
+/* A chip for a file other than an image: a file glyph where a picture would be */
+.chat-attachment-file {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: var(--ink-700);
+  color: var(--fg-dim);
+}
+/* Round 23: no tip in the chat windows (the placeholder says it); Attach files back under the box,
+   in words only - This session is a terminal view - starting where the typed text starts. */
+.chat-pop .chat-pop-tip {
+  display: none;
+}
+.chat-pop-attach-bar {
+  padding-left: 12px;
+}
+.chat-attach.chat-pop-attach-text {
+  padding: 2px 4px;
+  font-size: var(--text-xs);
+  color: var(--accent);
+  opacity: 0.85;
+}
+.chat-attach.chat-pop-attach-text:hover {
+  opacity: 1;
+  text-decoration: underline;
+}
+.chat-attach.chat-pop-attach-text[hidden] {
+  display: none;
+}
+.threads-new .chat-pop-tip {
+  padding-left: 5px;
+}
+.threads-archived-label {
+  margin-top: 10px;
+}
+/* "You · Archived this thread.": quieter than a message */
+.chat-pop-line.chat-pop-state .chat-pop-text {
+  color: var(--fg-faint);
+  font-style: italic;
+  font-size: var(--text-xs);
+}
+.threads-archived .thread-item {
+  opacity: 0.55;
+}
+/* Round 24: in the chat windows (a terminal view) and the Threads panel, an attached file is a
+   plain line - its glyph or picture, its name, a cross at the far end - with no card around it. */
+.chat-pop .chat-attachment-chip,
+.threads-new .chat-attachment-chip {
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  gap: 8px;
+  font-size: var(--text-xs);
+}
+.chat-pop .chat-attachment-chip .chat-attachment-file,
+.threads-new .chat-attachment-chip .chat-attachment-file {
+  width: 16px;
+  height: 16px;
+  background: transparent;
+}
+.chat-pop .chat-attachment-chip .chat-attachment-thumb,
+.threads-new .chat-attachment-chip .chat-attachment-thumb {
+  width: 22px;
+  height: 22px;
+}
+.chat-pop .chat-attachment-copy strong,
+.threads-new .chat-attachment-copy strong {
+  font-weight: var(--w-regular, 400);
+  color: var(--fg);
+}
+.chat-pop .chat-attachment-chip [data-chat-attachment-remove],
+.threads-new .chat-attachment-chip [data-chat-attachment-remove] {
+  margin-left: auto;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--fg-faint);
+  padding: 0 4px;
+}
+.chat-pop .chat-attachment-chip [data-chat-attachment-remove]:hover,
+.threads-new .chat-attachment-chip [data-chat-attachment-remove]:hover {
+  color: var(--fg);
+}
+.chat-pop .chat-pop-attachments:not(:empty) {
+  padding-left: 16px;
+}
+/* The Threads panel's box, as the annotation box's: the box, any files, Attach files, the tip,
+   then Send - 10px under the box, 8px between the rest. */
+.threads-new .threads-new-attachments:not(:empty) {
+  margin-top: 8px;
+  padding: 0 2px;
+}
+.threads-new-attach-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.threads-new-attach {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: var(--radius-md, 10px);
+  background: var(--steel-700);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  font-weight: var(--w-bold);
+  cursor: pointer;
+}
+.threads-new-attach:hover {
+  background: var(--steel-600);
+}
+.threads-new .chat-pop-tip {
+  margin-top: 8px;
+}
+.threads-new .threads-new-agents {
+  margin-top: 8px;
+}
+/* The Threads button (round 24 proposal): the count is plain while nothing waits; the accent pill
+   and edge only when a thread has a reply you have not seen. */
+.threads-button:not(.has-unread) .threads-count {
+  min-width: 0;
+  padding: 0 1px;
+  background: transparent;
+  color: var(--fg-dim);
+  font-weight: var(--w-semi, 600);
+}
+.threads-new .threads-new-attachments:empty {
+  display: none;
+}
+.threads-new textarea {
+  display: block;
+}
+/* archiving and bringing back destroy nothing: no red on hover */
+.thread-row .thread-end:hover,
+.thread-row .thread-end:focus-visible {
+  color: var(--fg);
+}
+.thread-row .thread-restore:hover,
+.thread-row .thread-restore:focus-visible {
+  color: var(--accent);
+}
+/* Round 25: the Threads button always wears the accent, its signature; a reply you have not seen
+   shows as a badge at its corner, like the bell's, with how many threads have one. The number is
+   centred on a line of its own height, so it sits in the middle of the circle. */
+.threads-button {
+  position: relative;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+/* hovered or open, it stays in the accent, a shade stronger - whether or not any thread exists yet
+   (round 26: before the first thread it fell back to the old grey highlight) */
+.threads-button:hover,
+.threads-button[aria-expanded="true"] {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.threads-button svg {
+  width: 14px;
+  height: 14px;
+}
+.threads-button .threads-count,
+.threads-button:not(.has-unread) .threads-count {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  display: block;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 10.5px;
+  font-weight: var(--w-bold);
+  line-height: 17px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.threads-button .threads-count[hidden] {
+  display: none;
+}
+/* Round 25 spacing: a little room between a file and Attach files under it; Attach files in the
+   Threads panel set in from the box's edge */
+.chat-pop .chat-pop-attachments:not(:empty) + .chat-pop-attach-bar {
+  margin-top: 6px;
+}
+.threads-new-attach {
+  margin-left: 4px;
+}
+.threads-button .threads-count,
+.threads-button:not(.has-unread) .threads-count {
+  top: -5px;
+  right: -6px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  font-size: 10px;
+  line-height: 15px;
+}
+/* the file glyph's drawing starts 2px inside its box: pull it back so it lines up with the text */
+.chat-pop .chat-attachment-chip .chat-attachment-file {
+  margin-left: -2px;
 }

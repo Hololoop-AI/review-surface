@@ -229,10 +229,23 @@ test("attachment routes reject a rebound (forged-Host) request even when Origin 
   });
 });
 
-test("upload rejects non-image bytes with 415", async () => {
+test("a file other than an image is stored and only ever served as a download (round 23)", async () => {
   await withSession(async ({ base, key }) => {
-    const res = await uploadImage(base, key, Buffer.from("<svg/>"), { contentType: "image/svg+xml" });
-    assert.equal(res.status, 415);
+    const res = await fetch(`${base}/api/${key}/attachments`, {
+      method: "POST",
+      headers: { "content-type": "image/svg+xml", origin: base, "x-attachment-name": encodeURIComponent("evil.svg") },
+      body: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
+    });
+    assert.equal(res.status, 200);
+    const { attachment } = await res.json();
+    assert.equal(attachment.type, "file");
+    assert.match(attachment.id, /\.svg$/);
+    const served = await fetch(`${base}/api/${key}/attachments/${attachment.id}`);
+    assert.equal(served.status, 200);
+    assert.equal(served.headers.get("content-type"), "application/octet-stream");
+    assert.match(served.headers.get("content-disposition") || "", /^attachment/);
+    assert.equal(served.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(served.headers.get("content-security-policy"), "sandbox");
   });
 });
 

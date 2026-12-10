@@ -102,7 +102,7 @@ test("the SDK bundle intercepts every drop so a non-image can't navigate the fra
 });
 
 test("the SDK bundle renders a visible, titled remove control on each chip", () => {
-  assert.match(sdk, /aria-label="Remove image" title="Remove"/);
+  assert.match(sdk, /aria-label="Remove ' \+\s*name \+\s*'" title="Remove ' \+/);
   assert.match(sdk, /review-surface-attachment-remove/);
 });
 
@@ -111,7 +111,7 @@ test("the SDK bundle gates queuing until in-flight uploads settle (R2.4)", () =>
   // in-flight image is never silently dropped by collectReady/closeCard.
   assert.match(sdk, /function hasPending\(\)\s*\{\s*return items\.some\(\(item\) => item\.status === "uploading"\)/);
   assert.match(sdk, /if \(attachments\.hasPending\(\)\)/);
-  assert.match(sdk, /Waiting for an image to finish uploading/);
+  assert.match(sdk, /to finish uploading/);
   // "Send now" only fires when the queue actually happened.
   assert.match(sdk, /const queued = tryQueue\(\);\s*\n?\s*[\s\S]*?if \(queued && sendNow\) sendQueuedPrompts\(\)/);
 });
@@ -340,7 +340,7 @@ test("the SDK bundle checks the size limit before reading or cloning the file (r
   assert.match(sdk, /const attachmentSizeError=/);
   assert.match(sdk, /const classifyAttachmentBatch=/);
   // The classifier is the size gate, and it does its check on file.size.
-  assert.match(sdk, /attachmentSizeError\(file\.size, maxBytes\)/);
+  assert.match(sdk, /attachmentSizeError\(file\.size, maxBytes/);
   // addFiles runs the classifier with the real limit, and createObjectURL only ever
   // runs afterwards (for an "accept" decision), so nothing is read before the gate.
   const gateAt = sdk.indexOf("classifyAttachmentBatch(files, {");

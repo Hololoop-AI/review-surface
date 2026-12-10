@@ -628,6 +628,15 @@ export function createPollOutput({ file, response, agent = "generic" }) {
       dom_snapshot: response.dom_snapshot || "",
     };
   }
+  // An archived thread: the reader put it away, so there is nothing to wait for until they write
+  // in it again, which reopens it (review, round 28: the default next step said "poll again", and
+  // an archived poll answers at once, so an agent following it would spin).
+  if (response.status === "archived") {
+    return {
+      session: { file, status: "archived" },
+      next_step: `The reader archived this thread. Stop polling ${file}: a new message from them reopens it, and the host that runs this thread wakes you then.`,
+    };
+  }
   if (response.status === "ended") {
     return {
       session: { file, status: "ended", ...(response.ended_by ? { ended_by: response.ended_by } : {}) },

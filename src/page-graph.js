@@ -170,7 +170,7 @@ export function checkLink(graph, type, from, to) {
   if (type === "supersedes") {
     if (graph.replacedBy.get(to) === from) return "unchanged";
     const seen = new Set();
-    for (let node = from; graph.replacedBy.has(node) && !seen.has(node); ) {
+    for (let node = from; graph.replacedBy.has(node) && !seen.has(node);) {
       seen.add(node);
       node = graph.replacedBy.get(node);
       if (node === to) throw new LinkError("Supersede cycle: the older page already replaces this one", "REFUSED");
@@ -287,9 +287,28 @@ export async function readPageTitle(file) {
     const buffer = Buffer.alloc(TITLE_READ_BYTES);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     const { mtimeMs } = await handle.stat();
-    const match = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(buffer.toString("utf8", 0, bytesRead));
+    const head = buffer.toString("utf8", 0, bytesRead);
+    const match = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(head);
     const title = match ? decodeEntities(match[1]).replace(/\s+/g, " ").trim() : "";
-    return { title: title || path.basename(file, path.extname(file)), exists: true, modifiedMs: mtimeMs };
+    // A thread's page may say in one line what its agent can do (`<meta name="review-surface:about"
+    // content="…">`); the chat window shows it at the top, for a reader who never built the thread.
+    const about = /<meta\s+name=["']review-surface:about["']\s+content=["']([^"']*)["']/i.exec(head);
+    // A thread started on a passage names its element and the passage, so the chrome can show it
+    // as a card there.
+    const anchor = /<meta\s+name=["']review-surface:anchor["']\s+content=["']([^"']*)["']/i.exec(head);
+    const anchorText = /<meta\s+name=["']review-surface:anchor-text["']\s+content=["']([^"']*)["']/i.exec(head);
+    const anchorPoint = /<meta\s+name=["']review-surface:anchor-point["']\s+content=["'](\d+),(\d+)["']/i.exec(head);
+    const anchorCenter = /<meta\s+name=["']review-surface:anchor-center["']\s+content=["'](\d+),(\d+)["']/i.exec(head);
+    return {
+      title: title || path.basename(file, path.extname(file)),
+      exists: true,
+      modifiedMs: mtimeMs,
+      about: about ? decodeEntities(about[1]).replace(/\s+/g, " ").trim().slice(0, 300) : "",
+      anchor: anchor ? decodeEntities(anchor[1]).trim().slice(0, 500) : "",
+      anchorText: anchorText ? decodeEntities(anchorText[1]).replace(/\s+/g, " ").trim().slice(0, 300) : "",
+      anchorPoint: anchorPoint ? { x: Number(anchorPoint[1]), y: Number(anchorPoint[2]) } : null,
+      anchorCenter: anchorCenter ? { x: Number(anchorCenter[1]), y: Number(anchorCenter[2]) } : null,
+    };
   } catch {
     return { title: path.basename(file, path.extname(file)), exists: false, modifiedMs: null };
   } finally {
@@ -298,9 +317,18 @@ export async function readPageTitle(file) {
 }
 
 function decodeEntities(text) {
-  return text.replace(/&(amp|lt|gt|quot|#39|apos);/g, (entity) => ENTITIES[entity]);
+  return text.replace(/&(amp|lt|gt|quot|#39|apos|#x27|#x22);/gi, (entity) => ENTITIES[entity.toLowerCase()]);
 }
-const ENTITIES = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&apos;": "'" };
+const ENTITIES = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&apos;": "'",
+  "&#x27;": "'",
+  "&#x22;": '"',
+};
 
 /**
  * Validate raw query options (CLI flags or URL params) into queryPages options.

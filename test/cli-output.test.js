@@ -2466,3 +2466,10 @@ test("a direct chat batch asks for a reply in the conversation, not a rewrite of
   assert.match(output.next_step, /--agent-reply/);
   assertObservablePollWakePath(output.next_step);
 });
+
+test("an archived thread's poll says to stop polling, not to poll again (round 28)", () => {
+  const output = createPollOutput({ file: "/tmp/thread.html", response: { status: "archived" } });
+  assert.equal(output.session.status, "archived");
+  assert.match(output.next_step, /Stop polling/);
+  assert.doesNotMatch(output.next_step, /re-running the poll/);
+});
