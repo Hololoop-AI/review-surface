@@ -1272,12 +1272,16 @@ test("image-attachment feedback tells agents to open the local image paths", () 
     },
   });
 
-  assert.match(output.next_step, /image attachments/);
+  assert.match(output.next_step, /file attachments/);
   assert.match(output.next_step, /`attachments` array/);
   assert.match(output.next_step, /absolute local `path`/);
+  // any file can be attached: the agent is told how to tell a picture from another file
+  assert.match(output.next_step, /`type` \("image" or "file"\)/);
+  assert.match(output.next_step, /`name`/);
+  assert.doesNotMatch(output.next_step, /Open those image files/);
 });
 
-test("feedback without attachments does not mention image attachments", () => {
+test("feedback without attachments does not mention file attachments", () => {
   const output = createPollOutput({
     file: "/tmp/report.html",
     response: {
@@ -1286,7 +1290,7 @@ test("feedback without attachments does not mention image attachments", () => {
       prompts: [{ uid: "1", prompt: "Tweak this", selector: "h1", tag: "h1", text: "" }],
     },
   });
-  assert.doesNotMatch(output.next_step, /image attachments/);
+  assert.doesNotMatch(output.next_step, /file attachments/);
 });
 
 test("non-whiteboard feedback does not mention whiteboard guidance", () => {
@@ -2428,7 +2432,7 @@ test("opening an artifact names that session as the one to reload across a versi
 
 // Round 3 (2026-11-03): a message thread's placeholder page is not an artifact to change, and an
 // agent mid-run must not be told to block on a poll to answer a quick message.
-test("an answer in a message thread says to use it, not to edit the placeholder, and passes on quick", () => {
+test("an answer in a message thread says to use it, not to edit the placeholder", () => {
   const previous = process.env.REVIEW_SURFACE_STATE_DIR;
   process.env.REVIEW_SURFACE_STATE_DIR = "/tmp/rs-state-for-message-test";
   try {
@@ -2438,13 +2442,12 @@ test("an answer in a message thread says to use it, not to edit the placeholder,
       response: {
         status: "feedback",
         dom_snapshot: "",
-        prompts: [{ prompt: "Files.", tag: "message", text: "Freeform message", speed: "quick" }],
+        prompts: [{ prompt: "Files.", tag: "message", text: "Freeform message" }],
       },
     });
     assert.match(output.next_step, /answered your message/);
     assert.doesNotMatch(output.next_step, /Apply the requested changes/);
     assert.match(output.next_step, /review-surface message --thread/);
-    assert.match(output.next_step, /quick answer/);
   } finally {
     if (previous === undefined) delete process.env.REVIEW_SURFACE_STATE_DIR;
     else process.env.REVIEW_SURFACE_STATE_DIR = previous;
@@ -2465,4 +2468,14 @@ test("a direct chat batch asks for a reply in the conversation, not a rewrite of
   assert.doesNotMatch(output.next_step, /Apply the requested changes/);
   assert.match(output.next_step, /--agent-reply/);
   assertObservablePollWakePath(output.next_step);
+});
+
+test("an archived thread's poll says to stop polling, not to poll again (round 28)", () => {
+  const output = createPollOutput({ file: "/tmp/thread.html", response: { status: "archived" } });
+  assert.equal(output.session.status, "archived");
+  assert.match(output.next_step, /Stop polling/);
+  assert.doesNotMatch(output.next_step, /re-running the poll/);
+  // an agent-started message thread has no host: the step must not promise one will wake it
+  assert.match(output.next_step, /if a host runs this thread/);
+  assert.doesNotMatch(output.next_step, /the host that runs this thread wakes you/);
 });

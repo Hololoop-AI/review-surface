@@ -2168,3 +2168,66 @@ test("a browser loading the page stamps viewed_at, and reopening the session kee
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("an archived thread's poll answers archived, survives a reopen, and a new message brings it back", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "review-surface-store-"));
+  try {
+    const stateFile = path.join(dir, "state.json");
+    const artifact = path.join(dir, "thread.html");
+    await writeFile(artifact, "<h1>Thread</h1>");
+    const store = new SessionStore(stateFile);
+    const session = await store.upsertSession(artifact, "http://localhost:4387/session/test");
+    await store.setArchived(session.key, true);
+    assert.equal((await store.takeFeedback(session.key)).status, "archived");
+    // opening the page again keeps it put away
+    await store.upsertSession(artifact, "http://localhost:4387/session/test");
+    assert.equal((await store.takeFeedback(session.key)).status, "archived");
+    // a message brings it back, and is delivered
+    await store.queuePrompts(session.key, { prompts: [{ prompt: "one more question", tag: "message" }] });
+    assert.equal((await store.takeFeedback(session.key)).status, "feedback");
+    assert.equal((await store.takeFeedback(session.key)).status, "waiting");
+    // and bringing it back by hand works too
+    await store.setArchived(session.key, true);
+    await store.setArchived(session.key, false);
+    assert.equal((await store.takeFeedback(session.key)).status, "waiting");
+    // the agent's own reply is a new message too: it brings the thread back for the reader to see
+    await store.setArchived(session.key, true);
+    const replied = await store.addAgentReply(session.key, "Here is the answer.");
+    assert.equal(replied.archived, undefined);
+    assert.equal((await store.takeFeedback(session.key)).status, "waiting");
+    // its thinking is not a reply and leaves the thread put away
+    await store.setArchived(session.key, true);
+    await store.addAgentThinking(session.key, "Reading the file…");
+    assert.equal((await store.takeFeedback(session.key)).status, "archived");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a note pushed while no tab is open is still there to claim after the page is reopened", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "review-surface-store-"));
+  try {
+    const artifact = path.join(dir, "page.html");
+    await writeFile(artifact, "<h1>Page</h1>");
+    const store = new SessionStore(path.join(dir, "state.json"));
+    const session = await store.upsertSession(artifact, "http://localhost:4387/session/test");
+    const note = await store.pushQueuedNote(session.key, { prompt: "from the thread", tag: "message" });
+    assert.ok(note?.id);
+    // `review-surface page.html` again, before any tab has claimed the note
+    await store.upsertSession(artifact, "http://localhost:4387/session/test");
+    assert.deepEqual(
+      (await store.pendingPushedNotes(session.key)).map((pending) => pending.id),
+      [note.id],
+    );
+    const claimed = await store.claimPushedNotes(session.key, [note.id]);
+    assert.deepEqual(
+      claimed.map((entry) => entry.prompt.prompt),
+      ["from the thread"],
+    );
+    // claimed once: a reopen does not bring it back
+    await store.upsertSession(artifact, "http://localhost:4387/session/test");
+    assert.deepEqual(await store.pendingPushedNotes(session.key), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

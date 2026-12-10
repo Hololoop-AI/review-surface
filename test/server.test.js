@@ -18,6 +18,7 @@ import {
   computePresence,
   createChromeHtml,
   createSdkJs,
+  decodeAttachmentName,
   displayPathParts,
   exportContentDisposition,
   extractArtifactHead,
@@ -418,19 +419,27 @@ test("createChromeHtml exposes attachment limits and Conversation attachment con
   assert.match(html, /"attachmentMaxCount":7/);
   assert.match(html, /id="chatAttachments"/);
   assert.match(html, /id="chatAttach"/);
-  assert.match(html, /id="chatAttachInput"[^>]+accept="image\/png,image\/jpeg,image\/webp"/);
+  // any file can be attached (round 23): the picker takes any type
+  assert.doesNotMatch(html, /id="chatAttachInput"[^>]+accept=/);
   assert.match(html, /"attachmentAcceptedMime":\["image\/png","image\/jpeg","image\/webp"\]/);
 });
 
-test("the accepted image types the chrome enforces and offers come from one value", () => {
-  // The file picker's accept attribute and the list the composer filters pastes
-  // and drops against must never be able to disagree.
+test("the image types whose chips get a picture reach the chrome, and never narrow the picker", () => {
   const html = createChromeHtml(
     { key: "abc", file: "/tmp/artifact.html" },
     { attachmentAcceptedMime: ["image/png", "image/avif"] },
   );
-  assert.match(html, /id="chatAttachInput"[^>]+accept="image\/png,image\/avif"/);
+  assert.doesNotMatch(html, /type="file"[^>]+accept=/);
   assert.match(html, /"attachmentAcceptedMime":\["image\/png","image\/avif"\]/);
+});
+
+test("decodeAttachmentName cuts a long name on a whole character", () => {
+  // 239 letters, then an emoji (two UTF-16 units) straddling the 240th
+  const name = "a".repeat(239) + "\u{1F600}" + "rest.pdf";
+  const decoded = decodeAttachmentName(encodeURIComponent(name));
+  assert.equal(decoded, "a".repeat(239) + "\u{1F600}");
+  assert.equal(decoded.isWellFormed(), true);
+  assert.equal(decodeAttachmentName("%E0%A4%A"), "", "a malformed header is no name");
 });
 
 test("readAttachmentUploadBody buffers under the cap and drains the stream when over it", async () => {

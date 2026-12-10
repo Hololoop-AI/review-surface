@@ -266,33 +266,34 @@ export function attachmentSizeError(size, maxBytes) {
   // Inlined formatter: a serialized SDK helper may reference only its own args and
   // browser globals, never a non-exported sibling.
   const limit = cap >= 1024 * 1024 ? Math.round(cap / (1024 * 1024)) + " MB" : Math.round(cap / 1024) + " KB";
-  return "Image is larger than the " + limit + " limit";
+  return "File is larger than the " + limit + " limit";
 }
 
 /**
  * Decide the fate of a whole batch of picked/dropped files in ONE pass, so the card
  * can apply them and render once instead of re-rendering the entire chip DOM per file
- * (O(N²) on a large multi-drop, D7). Each decision is `skip` (wrong mime), `error`
+ * (O(N²) on a large multi-drop, D7). Each decision is `skip` (no file), `error`
  * (over the size limit, with the message), `cap` (would exceed the per-prompt count),
  * or `accept` (carry the file forward to upload). The count cap is honored ACROSS the
  * batch, not reset per file.
  *
  * @param {ArrayLike<any>} files
- * @param {{ currentCount?: number, maxCount?: number, maxBytes?: number, accepted?: Record<string, boolean> }} options
+ * @param {{ currentCount?: number, maxCount?: number, maxBytes?: number }} options
  * @returns {Array<{ kind: string, file?: any, error?: string }>}
  */
 export function classifyAttachmentBatch(files, options = {}) {
-  const { currentCount = 0, maxCount = Infinity, maxBytes = 0, accepted = {} } = options;
+  const { currentCount = 0, maxCount = Infinity, maxBytes = 0 } = options;
   const decisions = [];
   let count = currentCount;
   for (const file of Array.from(files || [])) {
-    if (!file || !accepted[file.type]) {
+    if (!file) {
       decisions.push({ kind: "skip" });
       continue;
     }
     const error = attachmentSizeError(file.size, maxBytes);
     if (error) {
-      decisions.push({ kind: "error", error });
+      // the chip that says so is named after the file it refused
+      decisions.push({ kind: "error", error, file });
       continue;
     }
     if (count >= maxCount) {
@@ -306,55 +307,30 @@ export function classifyAttachmentBatch(files, options = {}) {
 }
 
 /**
- * Split a drop/paste into the images the card can attach and the names of the
- * files it cannot.
- *
- * Both halves are always reported. A mixed drop (a screenshot alongside a PDF)
- * used to accept the images and say nothing about the rest, because the
- * unsupported branch only ran when NO image was found - so the companion files
- * vanished with no feedback. The card attaches what it can and raises a visible
- * error chip for each file it cannot, rather than silently dropping either half.
+ * The files a drop or paste carries. Pasted screenshots arrive as items, not files, in some
+ * browsers, so `.files` alone would attach nothing there.
  *
  * @param {{ files?: ArrayLike<any>, items?: ArrayLike<any> }|null|undefined} dataTransfer
- * @param {Record<string, boolean>} acceptedMime
- * @returns {{ images: any[], unsupported: string[] }}
+ * @returns {any[]}
  */
-export function partitionDroppedFiles(dataTransfer, acceptedMime) {
-  const accepted = acceptedMime || {};
-  const images = [];
-  const unsupported = [];
-  if (!dataTransfer) return { images, unsupported };
+export function transferredFiles(dataTransfer) {
+  if (!dataTransfer) return [];
   const files = Array.from(dataTransfer.files || []).filter(Boolean);
-  for (const file of files) {
-    if (accepted[file.type]) images.push(file);
-    else unsupported.push(file.name || "file");
-  }
-  if (!files.length) {
-    // Pasted screenshots arrive as items, not files, in some browsers.
-    for (const item of Array.from(dataTransfer.items || [])) {
-      if (!item || item.kind !== "file") continue;
-      if (accepted[item.type]) {
-        const file = item.getAsFile();
-        if (file) images.push(file);
-      } else {
-        unsupported.push("file");
-      }
-    }
-  }
-  return { images, unsupported };
+  if (files.length) return files;
+  return Array.from(dataTransfer.items || [])
+    .filter((item) => item && item.kind === "file")
+    .map((item) => item.getAsFile())
+    .filter(Boolean);
 }
 
 /**
- * Build the accepted-image lookups the annotation card needs from the server's
- * `ACCEPTED_IMAGE_MIME` list, threaded in by `createSdkJs`.
- *
- * The card's paste/drop filter and its file picker's `accept` attribute both come
- * from the returned value, so no surface can offer a format another one refuses.
- * The literal is only the unwired fallback (a direct `createArtifactSdk` call in a
- * unit test), matching how the count and byte caps behave.
+ * Build the image lookup the annotation card needs from the server's `ACCEPTED_IMAGE_MIME` list,
+ * threaded in by `createSdkJs`: any file can be attached, and these are the types whose chip
+ * shows a picture. The literal is only the unwired fallback (a direct `createArtifactSdk` call
+ * in a unit test), matching how the count and byte caps behave.
  *
  * @param {string[]|null|undefined} list
- * @returns {{ mimes: string[], accepted: Record<string, boolean>, accept: string }}
+ * @returns {{ mimes: string[], accepted: Record<string, boolean> }}
  */
 export function acceptedImageTypes(list) {
   const named = (Array.isArray(list) ? list : []).map(String).filter(Boolean);
@@ -362,11 +338,11 @@ export function acceptedImageTypes(list) {
   /** @type {Record<string, boolean>} */
   const accepted = {};
   for (const mime of mimes) accepted[mime] = true;
-  return { mimes, accepted, accept: mimes.join(",") };
+  return { mimes, accepted };
 }
 
 /**
- * Split a paste over the annotation textarea into the images it can attach and
+ * Split a paste over the annotation textarea into the files it can attach and
  * whether the browser's own text paste must be preserved.
  *
  * A screenshot pasted alone should not also drop its (usually empty or
@@ -376,21 +352,20 @@ export function acceptedImageTypes(list) {
  *
  * Placeholder text includes the pasted files' own names: Finder/Explorer file
  * copies put the file's name or full path in text/plain, and keeping it would
- * silently paste a filesystem path beside the attached image. Text is kept
- * only when at least one line is not a pasted image's name or path.
+ * silently paste a filesystem path beside the attached file. Text is kept
+ * only when at least one line is not a pasted file's name or path.
  *
  * @param {{ files?: ArrayLike<any>, items?: ArrayLike<any>, getData?: (type: string) => string }|null|undefined} clipboardData
- * @param {Record<string, boolean>} acceptedMime
- * @returns {{ images: any[], keepTextPaste: boolean }}
+ * @returns {{ files: any[], keepTextPaste: boolean }}
  */
-export function planClipboardPaste(clipboardData, acceptedMime) {
-  const { images } = partitionDroppedFiles(clipboardData, acceptedMime);
+export function planClipboardPaste(clipboardData) {
+  const files = transferredFiles(clipboardData);
   const text = clipboardData && clipboardData.getData ? clipboardData.getData("text/plain") : "";
   const lines = String(text)
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  const names = images.map((file) => String((file && file.name) || "")).filter(Boolean);
+  const names = files.map((file) => String((file && file.name) || "")).filter(Boolean);
   const keepTextPaste =
     lines.length > 0 &&
     !(
@@ -399,7 +374,7 @@ export function planClipboardPaste(clipboardData, acceptedMime) {
         names.some((name) => line === name || line.endsWith("/" + name) || line.endsWith("\\" + name)),
       )
     );
-  return { images, keepTextPaste };
+  return { files, keepTextPaste };
 }
 
 /**
@@ -437,10 +412,10 @@ export function isTrustedAttachmentResult(event, context = {}) {
 export function deriveAttachmentNoticeState(state = {}) {
   const itemCount = Number(state.itemCount) || 0;
   const maxCount = Number(state.maxCount) || 0;
-  if (state.queueBlocked && state.hasPending) return "Waiting for an image to finish uploading…";
-  if (state.queueBlocked && state.hasErrors) return "An image couldn't be attached. Retry or remove it before queuing.";
+  if (state.queueBlocked && state.hasPending) return "Waiting for a file to finish uploading…";
+  if (state.queueBlocked && state.hasErrors) return "A file couldn't be attached. Retry or remove it before queuing.";
   if (state.capRejected && maxCount > 0 && itemCount >= maxCount)
-    return "You can attach up to " + maxCount + " image" + (maxCount === 1 ? "" : "s") + ".";
+    return "You can attach up to " + maxCount + " file" + (maxCount === 1 ? "" : "s") + ".";
   return "";
 }
 
@@ -546,7 +521,9 @@ export function createArtifactSdk(
   const ATTACHMENT_MAX_BYTES =
     Number.isFinite(options.maxAttachmentBytes) && options.maxAttachmentBytes > 0 ? options.maxAttachmentBytes : 0;
   const ATTACHMENT_IMAGE_TYPES = acceptedImageTypes(options.acceptedImageMime);
-  const ATTACHMENT_ACCEPTED_MIME = ATTACHMENT_IMAGE_TYPES.accepted;
+  // Any file may be attached (driver, round 23); only images get a picture on their chip.
+  const FILE_GLYPH =
+    '<span class="review-surface-attachment-thumb review-surface-attachment-file" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg></span>';
   // Minted once per document load and stamped on every upload, so a result the
   // chrome posts back can be tied to the exact document that asked for it. Chip
   // ids restart at att-1 on each load, so they cannot do this on their own: an
@@ -572,10 +549,10 @@ export function createArtifactSdk(
     '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
 
   function attachmentChipHtml(item, index) {
-    const name = escapeAnnotationText(item.name || "image");
+    const name = escapeAnnotationText(item.name || "file");
     const thumb = item.url
       ? '<img class="review-surface-attachment-thumb" src="' + escapeAnnotationText(item.url) + '" alt="">'
-      : '<span class="review-surface-attachment-thumb review-surface-attachment-thumb-empty" aria-hidden="true"></span>';
+      : FILE_GLYPH;
     let status = "";
     if (item.status === "uploading") status = '<span class="review-surface-attachment-status">Uploading…</span>';
     else if (item.status === "error")
@@ -605,7 +582,11 @@ export function createArtifactSdk(
       retry +
       '<button type="button" class="review-surface-attachment-remove" data-attachment-remove="' +
       index +
-      '" aria-label="Remove image" title="Remove">' +
+      '" aria-label="Remove ' +
+      name +
+      '" title="Remove ' +
+      name +
+      '">' +
       REMOVE_ICON +
       "</button></div>"
     );
@@ -672,7 +653,7 @@ export function createArtifactSdk(
         .catch(() => {
           if (!items.includes(item)) return;
           item.status = "error";
-          item.error = "Could not read image";
+          item.error = "Could not read file";
           render();
         });
     }
@@ -689,7 +670,6 @@ export function createArtifactSdk(
         currentCount: items.length,
         maxCount: ATTACHMENT_MAX_COUNT,
         maxBytes: ATTACHMENT_MAX_BYTES,
-        accepted: ATTACHMENT_ACCEPTED_MIME,
       });
       const toUpload = [];
       let added = false;
@@ -700,7 +680,7 @@ export function createArtifactSdk(
           items.push({
             localId: "att-" + ++attachmentLocalCounter,
             file: null,
-            name: decision.file?.name || "image",
+            name: decision.file?.name || "file",
             mime: "",
             status: "error",
             id: "",
@@ -711,12 +691,13 @@ export function createArtifactSdk(
           const item = {
             localId: "att-" + ++attachmentLocalCounter,
             file: decision.file,
-            name: decision.file.name || "image",
-            mime: decision.file.type,
+            name: decision.file.name || "file",
+            mime: decision.file.type || "application/octet-stream",
             status: "uploading",
             id: "",
             error: "",
-            url: URL.createObjectURL(decision.file),
+            // a picture only for an image; another file shows its name beside a file glyph
+            url: ATTACHMENT_IMAGE_TYPES.accepted[decision.file.type] ? URL.createObjectURL(decision.file) : "",
           };
           items.push(item);
           toUpload.push(item);
@@ -740,28 +721,20 @@ export function createArtifactSdk(
       if (items[index] && items[index].file) upload(items[index]);
     }
 
-    // Surface dropped non-images as dismissible UNSUPPORTED_TYPE error chips (no file,
-    // so no thumbnail and no retry) instead of letting the browser open them. Batched:
-    // a mixed drop of many unsupported files pushes all chips, then renders ONCE, so N
-    // rejections cost one DOM rebuild rather than N (D7).
-    function rejectUnsupportedBatch(names) {
-      for (const name of names || []) {
-        items.push({
-          localId: "att-" + ++attachmentLocalCounter,
-          file: null,
-          name: name || "file",
-          mime: "",
-          status: "error",
-          id: "",
-          error: "UNSUPPORTED_TYPE",
-          url: "",
-        });
-      }
-      render();
-    }
-
+    // A drop the card could read nothing from becomes a dismissible UNSUPPORTED_TYPE error chip
+    // (no file, so no thumbnail and no retry) instead of vanishing.
     function rejectUnsupported(name) {
-      rejectUnsupportedBatch([name]);
+      items.push({
+        localId: "att-" + ++attachmentLocalCounter,
+        file: null,
+        name: name || "file",
+        mime: "",
+        status: "error",
+        id: "",
+        error: "UNSUPPORTED_TYPE",
+        url: "",
+      });
+      render();
     }
 
     function handleResult(localId, ok, id, error) {
@@ -818,7 +791,6 @@ export function createArtifactSdk(
     return {
       addFiles,
       rejectUnsupported,
-      rejectUnsupportedBatch,
       handleResult,
       collectReady,
       hasReady,
@@ -1323,12 +1295,91 @@ export function createArtifactSdk(
   // while the note was written. One at a time; null clears it.
   /** @type {Element | null} */
   let noteOutlined = null;
-  function outlineNoteTarget(el) {
-    if (noteOutlined === el) return;
+  // A note on a text selection lights up that passage, as while it was written, not only the
+  // element around it (driver, 6 Dec 2026: "highlight on existing annotation doesn't work on
+  // annotated text"). Redrawn on scroll, since the marks sit at the passage's screen position.
+  /** @type {Range | null} */
+  let noteRange = null;
+  function outlineNoteTarget(el, textTarget = null) {
+    const range = rangeFromTarget(textTarget);
+    if (noteOutlined === el && !range && !noteRange) return;
     const was = noteOutlined;
-    noteOutlined = el instanceof Element ? el : null;
+    // With its passage found, only the words light up, not the box around them (driver, 8 Dec
+    // 2026); a note on an element, or a passage that cannot be found, outlines the element.
+    noteOutlined = el instanceof Element && !range ? el : null;
     clearHighlight(was);
     highlightElement(noteOutlined);
+    noteRange = range;
+    drawNoteRange();
+  }
+
+  // The passage's marks sit in the page's own marker layer, placed in page coordinates, so they
+  // move with the page as it scrolls instead of being redrawn after it (driver, 8 Dec 2026: the
+  // highlight "scrolls with the screen"). A scroll inside a scrolling box redraws them.
+  function drawNoteRange() {
+    const layer = ensureMarkerRoot();
+    for (const el of [...layer.querySelectorAll(".review-surface-note-range")]) el.remove();
+    if (!noteRange) return;
+    const dx = window.scrollX || 0;
+    const dy = window.scrollY || 0;
+    for (const rect of [...noteRange.getClientRects()]) {
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      const mark = document.createElement("div");
+      mark.className = "review-surface-text-highlight review-surface-note-range";
+      mark.style.position = "absolute";
+      mark.style.left = rect.left + dx + "px";
+      mark.style.top = rect.top + dy + "px";
+      mark.style.width = rect.width + "px";
+      mark.style.height = rect.height + "px";
+      layer.appendChild(mark);
+    }
+  }
+
+  /** The passage a text note was written on, as a Range, or null when it cannot be found. */
+  function rangeFromTarget(target) {
+    if (!target || target.type !== "text-range") return null;
+    try {
+      const at = (boundary) => {
+        const root = boundary && boundary.selector ? safeQuerySelector(boundary.selector) : null;
+        if (!(root instanceof Element)) return null;
+        /** @type {Node | null} */
+        let node = root;
+        for (const index of Array.isArray(boundary.path) ? boundary.path : []) {
+          node = node && node.childNodes ? node.childNodes[index] : null;
+        }
+        if (!node) return null;
+        const max = node.nodeType === 3 ? node.textContent.length : node.childNodes.length;
+        return { node, offset: Math.min(Math.max(0, Number(boundary.offset) || 0), max) };
+      };
+      const start = at(target.start);
+      const end = at(target.end);
+      if (start && end) {
+        const range = document.createRange();
+        range.setStart(start.node, start.offset);
+        range.setEnd(end.node, end.offset);
+        const said = range.toString().trim().replace(/\s+/g, " ");
+        if (!range.collapsed && (!target.text || said === target.text)) return range;
+      }
+      // The page changed since: find the words again inside the element they were in.
+      return findTextRange(safeQuerySelector(target.commonAncestorSelector || target.selector), target.text);
+    } catch {
+      return null;
+    }
+  }
+
+  /** The first place `text` appears inside one text node of `root`. */
+  function findTextRange(root, text) {
+    if (!(root instanceof Element) || !text) return null;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = node.textContent.indexOf(text);
+      if (at === -1) continue;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + text.length);
+      return range;
+    }
+    return null;
   }
 
   function clearTextHighlight() {
@@ -1383,7 +1434,7 @@ export function createArtifactSdk(
 
   function promptItem(prompt, options = {}) {
     const originElement = options.element || document.activeElement || document.body;
-    /** @type {{ uid: string, prompt: string, selector: string, tag: string, text: string, target?: unknown, attachments?: Array<{ id: string, name?: string }>, _reviewSurfaceQueueKey?: string }} */
+    /** @type {{ uid: string, prompt: string, selector: string, tag: string, text: string, target?: unknown, attachments?: Array<{ id: string, name?: string }>, _reviewSurfaceQueueKey?: string, action?: string, point?: { x: number, y: number }, center?: { x: number, y: number } }} */
     const item = {
       ...context(originElement),
       prompt: String(prompt || ""),
@@ -1396,6 +1447,9 @@ export function createArtifactSdk(
     if (options.tag) item.tag = String(options.tag);
     if (options.text) item.text = String(options.text);
     if (options.target) item.target = options.target;
+    if (options.action) item.action = String(options.action);
+    if (options.point) item.point = options.point;
+    if (options.center) item.center = options.center;
     if (options.data) item.prompt += "\n\nContext data:\n" + JSON.stringify(options.data, null, 2);
     // Attach only the client-controllable fields (server-vetted id + display name);
     // the chrome forwards these and the server re-resolves each id (see queuePrompts).
@@ -2571,7 +2625,7 @@ export function createArtifactSdk(
 
     shadow = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
-    style.textContent = `:host{all:initial;position:fixed;z-index:2147483647;left:0;top:0;color-scheme:dark;--ink-900:#0f1115;--ink-800:#11141a;--ink-700:#171a21;--ink-600:#1c212b;--steel-700:#2a2f3a;--steel-600:#303745;--steel-500:#3c4557;--steel-400:#8c96aa;--steel-300:#aeb6c6;--steel-200:#b9c0cf;--steel-100:#d8deea;--cream-50:#fffbf3;--cream-100:#f7f3ea;--cream-200:#e8e1cf;--brass-500:#f4c95d;--brass-400:#ffd877;--brass-ink:#17130a;--bg:var(--ink-900);--bg-panel:var(--ink-800);--bg-elevated:var(--ink-600);--fg:var(--cream-100);--fg-faint:var(--steel-300);--border:var(--steel-600);--accent:#f4c95d;--accent-hover:#ffd877;--font-sans:Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--font-mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--radius-md:10px;--radius-xl:14px;--shadow-floating:0 20px 70px rgba(0,0,0,.35);font-family:var(--font-sans)}*{box-sizing:border-box}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.review-surface-text-highlight{position:fixed;pointer-events:none;background:color-mix(in srgb,var(--accent) 28%,transparent);border-radius:2px;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}.review-surface-annotation-card{position:fixed;display:flex;flex-direction:column;width:min(320px,calc(100vw - 24px));padding:12px;border-radius:var(--radius-xl);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:14px/1.4 var(--font-sans)}.review-surface-annotation-card>*,.review-surface-card-fields>*{flex:0 0 auto}.review-surface-heading{font-weight:700;margin-bottom:6px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}.review-surface-annotation-card.is-dragging,.review-surface-annotation-card.is-dragging .review-surface-heading{cursor:grabbing}.review-surface-card-fields{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:-4px;padding:4px}.review-surface-report-body,.review-surface-report-done{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}.review-surface-report-notice{min-height:0;overflow-y:auto}.review-surface-annotation-card textarea{width:100%;height:86px;min-height:44px;max-height:min(40vh,260px);resize:vertical;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--fg) 28%,transparent) transparent;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg);color:var(--fg);padding:9px;font:inherit;font-family:var(--font-sans)}.review-surface-card-fields textarea{flex:0 1000 auto}.review-surface-annotation-card textarea::-webkit-scrollbar{width:6px}.review-surface-annotation-card textarea::-webkit-scrollbar-thumb{border-radius:3px;background:color-mix(in srgb,var(--fg) 28%,transparent)}.review-surface-annotation-card textarea::placeholder{color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint{margin-top:6px;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint-alert{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-row{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}.review-surface-annotation-card button{border:0;border-radius:var(--radius-md);padding:8px 10px;font-family:var(--font-sans);font-size:13px;font-weight:700;cursor:pointer}.review-surface-annotation-card button:active{opacity:.85}.review-surface-annotation-card .review-surface-send{background:var(--accent);color:var(--brass-ink)}.review-surface-annotation-card .review-surface-send:hover{background:var(--accent-hover)}.review-surface-annotation-card .review-surface-cancel{background:var(--steel-700);color:var(--fg)}.review-surface-annotation-card .review-surface-action{background:var(--steel-700);color:var(--accent)}.review-surface-annotation-card .review-surface-action:hover{background:var(--steel-600)}.review-surface-annotation-card.is-dropping{outline:2px dashed var(--accent);outline-offset:3px}.review-surface-attachments{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:176px;overflow-y:auto}.review-surface-card-fields .review-surface-attachments{flex:0 1 auto;min-height:46px}.review-surface-attachments[hidden]{display:none}.review-surface-attachment-chip{display:flex;align-items:center;gap:8px;padding:6px;border-radius:var(--radius-md);background:var(--bg);border:1px solid var(--border)}.review-surface-attachment-chip.is-error{border-color:var(--danger,#e0623d)}.review-surface-attachment-thumb{width:32px;height:32px;border-radius:6px;object-fit:cover;background:var(--ink-700);flex:0 0 auto}.review-surface-attachment-thumb-empty{display:inline-block}.review-surface-attachment-body{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}.review-surface-attachment-name{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-attachment-status{font-size:11px;color:var(--fg-faint)}.review-surface-attachment-status-error{color:var(--danger-fg,#ff9d7a)}.review-surface-attachment-retry{flex:0 0 auto;padding:4px 8px;font-size:11px;font-weight:700;border-radius:8px;background:var(--steel-700);color:var(--fg);cursor:pointer;border:0}.review-surface-attachment-remove{flex:0 0 auto;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0!important;border-radius:50%;background:transparent;color:color-mix(in srgb,var(--fg) 85%,transparent);cursor:pointer;border:0}.review-surface-attachment-remove:hover{background:color-mix(in srgb,var(--fg) 14%,transparent);color:var(--fg)}.review-surface-attach-row{margin-top:8px}.review-surface-attachments[hidden]+.review-surface-attach-row{margin-top:16px}.review-surface-attach{display:inline-flex;align-items:center;gap:6px;padding:6px 9px!important;background:var(--steel-700)!important;color:var(--fg)!important;font-size:12px!important}.review-surface-attach:hover{background:var(--steel-600)!important}.review-surface-reveal-marker{position:fixed;pointer-events:none;border:2px solid var(--accent);border-radius:4px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 22%,transparent);animation:review-surface-reveal-pulse 2.4s var(--ease,ease-out) forwards}@keyframes review-surface-reveal-pulse{0%{opacity:0}12%{opacity:1}70%{opacity:1}100%{opacity:0}}.review-surface-image-expand{position:fixed;width:32px;height:32px;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--bg-panel) 88%,transparent);color:var(--fg);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)}.review-surface-image-expand:hover{color:var(--accent);border-color:var(--accent)}.review-surface-image-expand[hidden],.review-surface-lightbox[hidden]{display:none}.review-surface-lightbox{position:fixed;left:0;top:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;padding:2vmin;background:rgba(0,0,0,.86);cursor:zoom-out;overscroll-behavior:contain;touch-action:pinch-zoom}.review-surface-lightbox img{width:100%;height:100%;object-fit:contain;border-radius:4px;box-shadow:var(--shadow-floating)}.review-surface-annotation-card.is-nudged{animation:review-surface-nudge .32s ease-out}@keyframes review-surface-nudge{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}.review-surface-note-marker{position:absolute;width:14px;height:14px;padding:0;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--accent);cursor:pointer;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));opacity:.9}.review-surface-note-marker:hover,.review-surface-note-marker[aria-expanded=true]{opacity:1;transform:scale(1.15)}.review-surface-note-preview{position:fixed;width:min(300px,calc(100vw - 24px));max-height:min(320px,calc(100vh - 24px));overflow:auto;padding:8px;border-radius:var(--radius-md);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:13px/1.4 var(--font-sans)}.review-surface-note-preview[hidden],.review-surface-note-marker[hidden]{display:none}.review-surface-note-row{display:block;padding:4px 2px}.review-surface-note-row+.review-surface-note-row{border-top:1px solid var(--border)}.review-surface-note-text{white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-note-row{position:relative;padding-right:22px;cursor:pointer;border-radius:6px}.review-surface-note-row:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-note-row .review-surface-note-edit{position:absolute;top:3px;right:0;width:20px;height:20px;display:grid;place-items:center;border:0;border-radius:5px;padding:0;background:transparent;color:var(--fg-faint);cursor:pointer}.review-surface-note-row .review-surface-note-edit:hover,.review-surface-note-row .review-surface-note-edit:focus-visible{color:var(--accent)}.review-surface-report-card{--accent:var(--report);--accent-hover:var(--report);border-color:var(--report);overflow:hidden}.review-surface-report-card :focus-visible{outline:2px solid var(--report);outline-offset:2px}.review-surface-report-card textarea:focus{outline:none;border-color:color-mix(in srgb,var(--report) 60%,var(--border))}.review-surface-report-heading{display:flex;align-items:center;gap:7px;min-width:0}.review-surface-report-icon{display:flex;flex:0 0 auto;color:var(--report)}.review-surface-report-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.review-surface-report-question{margin-top:10px;font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--fg-faint)}.review-surface-report-choices{display:inline-flex;align-self:flex-start;max-width:100%;margin-top:5px;border:1px solid var(--border);border-radius:8px;overflow:hidden}.review-surface-annotation-card .review-surface-report-choice{flex:0 1 auto;min-width:0;margin:0;padding:5px 12px;border:0;border-radius:0;background:transparent;color:var(--fg);font-size:12.5px;font-weight:400;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-annotation-card .review-surface-report-choice+.review-surface-report-choice{border-left:1px solid var(--border)}.review-surface-annotation-card .review-surface-report-choice:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-annotation-card .review-surface-report-choice[aria-checked=true]{background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report);font-weight:600}.review-surface-annotation-card .review-surface-report-choice:focus-visible{outline:2px solid var(--report);outline-offset:-2px}.review-surface-report-says{margin-top:4px;font-size:11px;color:var(--fg-faint)}.review-surface-report-says[hidden]{display:none}.review-surface-report-picture{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:12px;cursor:pointer}.review-surface-report-picture input{margin:0;accent-color:var(--report)}.review-surface-report-foot,.review-surface-report-row{display:flex;align-items:center;gap:8px;margin-top:10px}.review-surface-report-foot{flex-wrap:wrap;row-gap:6px}.review-surface-report-row{justify-content:flex-end}.review-surface-report-hint{flex:1 1 auto;min-width:0;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-report-foot .review-surface-report-plain{margin-left:auto}.review-surface-report-hint.is-error{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main,.review-surface-annotation-card .review-surface-report-plain{flex:0 0 auto;display:inline-block;margin:0;border-radius:8px;padding:6px 12px;font-family:var(--font-sans);font-size:13px;line-height:1.4;text-decoration:none;cursor:pointer}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main{padding:6px 14px;font-weight:600;border:1px solid var(--report);background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report)}.review-surface-annotation-card .review-surface-report-send:hover:not(:disabled),.review-surface-annotation-card .review-surface-report-main:hover{background:color-mix(in srgb,var(--report) 22%,transparent)}.review-surface-annotation-card .review-surface-report-send:disabled{opacity:.45;cursor:not-allowed}.review-surface-annotation-card .review-surface-report-plain{font-weight:400;border:1px solid var(--border);background:transparent;color:var(--fg)}.review-surface-annotation-card .review-surface-report-plain:hover{border-color:var(--fg-faint)}.review-surface-report-notice{margin-top:2px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-report-countdown{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--report);transform-origin:left center;animation:review-surface-report-countdown var(--report-countdown,8s) linear forwards;transition:translate .18s ease}.review-surface-report-countdown.is-held{animation-play-state:paused;translate:0 100%}@media (prefers-reduced-motion:reduce){.review-surface-report-countdown{transition:none}.review-surface-report-countdown.is-held{translate:none}}@keyframes review-surface-report-countdown{from{transform:scaleX(1)}to{transform:scaleX(0)}}`;
+    style.textContent = `:host{all:initial;position:fixed;z-index:2147483647;left:0;top:0;color-scheme:dark;--ink-900:#0f1115;--ink-800:#11141a;--ink-700:#171a21;--ink-600:#1c212b;--steel-700:#2a2f3a;--steel-600:#303745;--steel-500:#3c4557;--steel-400:#8c96aa;--steel-300:#aeb6c6;--steel-200:#b9c0cf;--steel-100:#d8deea;--cream-50:#fffbf3;--cream-100:#f7f3ea;--cream-200:#e8e1cf;--brass-500:#f4c95d;--brass-400:#ffd877;--brass-ink:#17130a;--bg:var(--ink-900);--bg-panel:var(--ink-800);--bg-elevated:var(--ink-600);--fg:var(--cream-100);--fg-faint:var(--steel-300);--border:var(--steel-600);--accent:#f4c95d;--accent-hover:#ffd877;--font-sans:Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--font-mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--radius-md:10px;--radius-xl:14px;--shadow-floating:0 20px 70px rgba(0,0,0,.35);font-family:var(--font-sans)}*{box-sizing:border-box}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.review-surface-text-highlight{position:fixed;pointer-events:none;background:color-mix(in srgb,var(--accent) 28%,transparent);border-radius:2px;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}.review-surface-annotation-card{position:fixed;display:flex;flex-direction:column;width:min(320px,calc(100vw - 24px));padding:12px;border-radius:var(--radius-xl);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:14px/1.4 var(--font-sans)}.review-surface-annotation-card>*,.review-surface-card-fields>*{flex:0 0 auto}.review-surface-heading{font-weight:700;margin-bottom:6px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}.review-surface-annotation-card.is-dragging,.review-surface-annotation-card.is-dragging .review-surface-heading{cursor:grabbing}.review-surface-card-fields{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:-4px;padding:4px}.review-surface-report-body,.review-surface-report-done{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}.review-surface-report-notice{min-height:0;overflow-y:auto}.review-surface-annotation-card textarea{width:100%;height:86px;min-height:44px;max-height:min(40vh,260px);resize:vertical;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--fg) 28%,transparent) transparent;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg);color:var(--fg);padding:9px;font:inherit;font-family:var(--font-sans)}.review-surface-card-fields textarea{flex:0 1000 auto}.review-surface-annotation-card textarea::-webkit-scrollbar{width:6px}.review-surface-annotation-card textarea::-webkit-scrollbar-thumb{border-radius:3px;background:color-mix(in srgb,var(--fg) 28%,transparent)}.review-surface-annotation-card textarea::placeholder{color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint{margin-top:8px;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint-alert{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-row{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}.review-surface-annotation-card button{border:0;border-radius:var(--radius-md);padding:8px 10px;font-family:var(--font-sans);font-size:13px;font-weight:700;cursor:pointer}.review-surface-annotation-card button:active{opacity:.85}.review-surface-annotation-card .review-surface-send{background:var(--accent);color:var(--brass-ink)}.review-surface-annotation-card .review-surface-send:hover{background:var(--accent-hover)}.review-surface-annotation-card .review-surface-cancel{background:var(--steel-700);color:var(--fg)}.review-surface-annotation-card .review-surface-action{background:var(--steel-700);color:var(--accent)}.review-surface-annotation-card .review-surface-action:hover{background:var(--steel-600)}.review-surface-annotation-card.is-dropping{outline:2px dashed var(--accent);outline-offset:3px}.review-surface-attachments{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:176px;overflow-y:auto}.review-surface-card-fields .review-surface-attachments{flex:0 1 auto;min-height:26px}.review-surface-attachments[hidden]{display:none}.review-surface-attachment-chip{display:flex;align-items:center;gap:8px;padding:2px 0;font-size:12px}.review-surface-attachment-thumb{width:22px;height:22px;border-radius:5px;object-fit:cover;flex:0 0 auto}.review-surface-attachment-file{width:16px;height:16px;margin-left:-2px;display:grid;place-items:center;color:var(--fg-faint)}.review-surface-attachment-body{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}.review-surface-attachment-name{font-size:12px;font-weight:400;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-attachment-status{font-size:11px;color:var(--fg-faint)}.review-surface-attachment-status-error{color:var(--danger-fg,#ff9d7a)}.review-surface-attachment-retry{flex:0 0 auto;padding:4px 8px;font-size:11px;font-weight:700;border-radius:8px;background:var(--steel-700);color:var(--fg);cursor:pointer;border:0}.review-surface-attachment-remove{flex:0 0 auto;margin-left:auto;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0!important;background:transparent!important;color:var(--fg-faint);cursor:pointer;border:0}.review-surface-attachment-remove:hover{color:var(--fg)}.review-surface-attach-row{margin-top:8px}.review-surface-attachments[hidden]+.review-surface-attach-row{margin-top:14px}.review-surface-attach{display:inline-flex;align-items:center;gap:6px;padding:6px 9px!important;background:var(--steel-700)!important;color:var(--fg)!important;font-size:12px!important}.review-surface-attach:hover{background:var(--steel-600)!important}.review-surface-reveal-marker{position:fixed;pointer-events:none;border:2px solid var(--accent);border-radius:4px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 22%,transparent);animation:review-surface-reveal-pulse 2.4s var(--ease,ease-out) forwards}@keyframes review-surface-reveal-pulse{0%{opacity:0}12%{opacity:1}70%{opacity:1}100%{opacity:0}}.review-surface-image-expand{position:fixed;width:32px;height:32px;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--bg-panel) 88%,transparent);color:var(--fg);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)}.review-surface-image-expand:hover{color:var(--accent);border-color:var(--accent)}.review-surface-image-expand[hidden],.review-surface-lightbox[hidden]{display:none}.review-surface-lightbox{position:fixed;left:0;top:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;padding:2vmin;background:rgba(0,0,0,.86);cursor:zoom-out;overscroll-behavior:contain;touch-action:pinch-zoom}.review-surface-lightbox img{width:100%;height:100%;object-fit:contain;border-radius:4px;box-shadow:var(--shadow-floating)}.review-surface-annotation-card.is-nudged{animation:review-surface-nudge .32s ease-out}@keyframes review-surface-nudge{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}.review-surface-note-marker{position:absolute;width:14px;height:14px;padding:0;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--accent);cursor:pointer;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));opacity:.9}.review-surface-note-marker:hover,.review-surface-note-marker[aria-expanded=true],.review-surface-note-marker.is-active{opacity:1;transform:scale(1.15)}.review-surface-note-preview{position:fixed;width:min(300px,calc(100vw - 24px));max-height:min(320px,calc(100vh - 24px));overflow:auto;padding:8px;border-radius:var(--radius-md);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:13px/1.4 var(--font-sans)}.review-surface-note-preview[hidden],.review-surface-note-marker[hidden]{display:none}.review-surface-note-row{display:block;padding:4px 2px}.review-surface-note-row+.review-surface-note-row{border-top:1px solid var(--border)}.review-surface-note-text{white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-note-row{position:relative;padding-right:22px;cursor:pointer;border-radius:6px}.review-surface-note-row:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-note-row .review-surface-note-edit{position:absolute;top:3px;right:0;width:20px;height:20px;display:grid;place-items:center;border:0;border-radius:5px;padding:0;background:transparent;color:var(--fg-faint);cursor:pointer}.review-surface-note-row .review-surface-note-edit:hover,.review-surface-note-row .review-surface-note-edit:focus-visible{color:var(--accent)}.review-surface-report-card{--accent:var(--report);--accent-hover:var(--report);border-color:var(--report);overflow:hidden}.review-surface-report-card :focus-visible{outline:2px solid var(--report);outline-offset:2px}.review-surface-report-card textarea:focus{outline:none;border-color:color-mix(in srgb,var(--report) 60%,var(--border))}.review-surface-report-heading{display:flex;align-items:center;gap:7px;min-width:0}.review-surface-report-icon{display:flex;flex:0 0 auto;color:var(--report)}.review-surface-report-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.review-surface-report-question{margin-top:10px;font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--fg-faint)}.review-surface-report-choices{display:inline-flex;align-self:flex-start;max-width:100%;margin-top:5px;border:1px solid var(--border);border-radius:8px;overflow:hidden}.review-surface-annotation-card .review-surface-report-choice{flex:0 1 auto;min-width:0;margin:0;padding:5px 12px;border:0;border-radius:0;background:transparent;color:var(--fg);font-size:12.5px;font-weight:400;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-annotation-card .review-surface-report-choice+.review-surface-report-choice{border-left:1px solid var(--border)}.review-surface-annotation-card .review-surface-report-choice:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-annotation-card .review-surface-report-choice[aria-checked=true]{background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report);font-weight:600}.review-surface-annotation-card .review-surface-report-choice:focus-visible{outline:2px solid var(--report);outline-offset:-2px}.review-surface-report-says{margin-top:4px;font-size:11px;color:var(--fg-faint)}.review-surface-report-says[hidden]{display:none}.review-surface-report-picture{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:12px;cursor:pointer}.review-surface-report-picture input{margin:0;accent-color:var(--report)}.review-surface-report-foot,.review-surface-report-row{display:flex;align-items:center;gap:8px;margin-top:10px}.review-surface-report-foot{flex-wrap:wrap;row-gap:6px}.review-surface-report-row{justify-content:flex-end}.review-surface-report-hint{flex:1 1 auto;min-width:0;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-report-foot .review-surface-report-plain{margin-left:auto}.review-surface-report-hint.is-error{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main,.review-surface-annotation-card .review-surface-report-plain{flex:0 0 auto;display:inline-block;margin:0;border-radius:8px;padding:6px 12px;font-family:var(--font-sans);font-size:13px;line-height:1.4;text-decoration:none;cursor:pointer}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main{padding:6px 14px;font-weight:600;border:1px solid var(--report);background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report)}.review-surface-annotation-card .review-surface-report-send:hover:not(:disabled),.review-surface-annotation-card .review-surface-report-main:hover{background:color-mix(in srgb,var(--report) 22%,transparent)}.review-surface-annotation-card .review-surface-report-send:disabled{opacity:.45;cursor:not-allowed}.review-surface-annotation-card .review-surface-report-plain{font-weight:400;border:1px solid var(--border);background:transparent;color:var(--fg)}.review-surface-annotation-card .review-surface-report-plain:hover{border-color:var(--fg-faint)}.review-surface-report-notice{margin-top:2px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-report-countdown{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--report);transform-origin:left center;animation:review-surface-report-countdown var(--report-countdown,8s) linear forwards;transition:translate .18s ease}.review-surface-report-countdown.is-held{animation-play-state:paused;translate:0 100%}@media (prefers-reduced-motion:reduce){.review-surface-report-countdown{transition:none}.review-surface-report-countdown.is-held{translate:none}}@keyframes review-surface-report-countdown{from{transform:scaleX(1)}to{transform:scaleX(0)}}`;
     // The host's theme (createSdkJs's hostThemeCss) comes last so its custom properties win.
     style.textContent += String(options.hostThemeCss || "");
     shadow.appendChild(style);
@@ -2846,10 +2900,91 @@ export function createArtifactSdk(
               : clampTop(rect.top - gap - height);
         }
       }
+      if (!draggedTo && viewWidth >= 640) {
+        const clear = clearOfBoxes({ left, top }, width, height, chromeBoxes, {
+          left: 12,
+          top: viewTop + 12,
+          right: viewWidth - 12,
+          bottom: viewBottom - bottomMargin,
+        });
+        left = clear.left;
+        top = clear.top;
+      }
       card.style.left = left + "px";
       card.style.top = top + "px";
       replaceOpenNotePreview();
     }
+  }
+
+  // The content section an element sits in: its nearest ancestor drawn as a box of its own (a
+  // border, a background, or a section, article, aside, figure, table or details) that is not the
+  // whole page. A thread's card keeps clear of it, as the annotation box keeps clear of its content
+  // (driver, round 20). Null when there is none.
+  function sectionRectOf(el) {
+    const pageWidth = document.documentElement.clientWidth || window.innerWidth;
+    for (
+      let node = el.parentElement;
+      node && node !== document.body && node !== document.documentElement;
+      node = node.parentElement
+    ) {
+      const r = node.getBoundingClientRect();
+      if (r.width >= pageWidth * 0.9) break;
+      const cs = window.getComputedStyle(node);
+      const boxed =
+        /^(SECTION|ARTICLE|ASIDE|FIGURE|TABLE|DETAILS)$/.test(node.tagName) ||
+        parseFloat(cs.borderTopWidth) > 0 ||
+        parseFloat(cs.borderLeftWidth) > 0 ||
+        (cs.backgroundColor && !/rgba\(0, 0, 0, 0\)|transparent/.test(cs.backgroundColor));
+      if (boxed) return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    }
+    return null;
+  }
+
+  // Text panels never cover one another (driver, round 16). The chrome's own windows over this
+  // frame - a thread's window, the annotation editor - in this frame's coordinates, as the chrome
+  // last reported them.
+  /** @type {{ left: number, top: number, right: number, bottom: number }[]} */
+  let chromeBoxes = [];
+  function setChromeBoxes(list) {
+    chromeBoxes = (Array.isArray(list) ? list : [])
+      .map((b) => ({ left: Number(b?.left), top: Number(b?.top), right: Number(b?.right), bottom: Number(b?.bottom) }))
+      .filter((b) => [b.left, b.top, b.right, b.bottom].every(Number.isFinite) && b.right > b.left && b.bottom > b.top)
+      .slice(0, 8);
+    repositionActiveCard?.();
+    replaceOpenNotePreview();
+    replaceOpenThreadPreview();
+  }
+  // The nearest place for a panel of this size that covers none of the boxes (12px apart) and
+  // stays inside the view; where it already covers none, where it is. With no such place, it
+  // stays where it was.
+  function clearOfBoxes(at, width, height, boxes, view) {
+    const gap = 12;
+    const hits = (/** @type {{ left: number, top: number }} */ p) =>
+      boxes.some(
+        (b) =>
+          p.left < b.right + gap &&
+          p.left + width > b.left - gap &&
+          p.top < b.bottom + gap &&
+          p.top + height > b.top - gap,
+      );
+    if (!boxes.length || !hits(at)) return at;
+    const inView = (/** @type {{ left: number, top: number }} */ p) =>
+      p.left >= view.left && p.left + width <= view.right && p.top >= view.top && p.top + height <= view.bottom;
+    const spots = boxes.flatMap((b) => [
+      { left: b.right + gap, top: at.top },
+      { left: b.left - gap - width, top: at.top },
+      { left: at.left, top: b.bottom + gap },
+      { left: at.left, top: b.top - gap - height },
+      { left: b.right + gap, top: Math.max(view.top, Math.min(at.top, view.bottom - height)) },
+      { left: b.left - gap - width, top: Math.max(view.top, Math.min(at.top, view.bottom - height)) },
+    ]);
+    let best = null;
+    for (const p of spots) {
+      if (!inView(p) || hits(p)) continue;
+      if (!best || Math.hypot(p.left - at.left, p.top - at.top) < Math.hypot(best.left - at.left, best.top - at.top))
+        best = p;
+    }
+    return best || at;
   }
 
   // What a card calls the thing it is about: "<p>", "text", "cell: Row → Column", "node: Label".
@@ -2922,11 +3057,10 @@ export function createArtifactSdk(
       placeholder +
       '"></textarea><div class="review-surface-attachments" data-attachments hidden></div>' +
       '<div class="review-surface-attach-row"><button class="review-surface-attach" type="button">' +
-      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>' +
-      "<span>Attach image</span></button>" +
-      '<input class="review-surface-attach-input" type="file" accept="' +
-      ATTACHMENT_IMAGE_TYPES.accept +
-      '" multiple hidden></div></div>' +
+      // the fleet's New work paperclip, and words that say any file goes (driver, round 23)
+      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg><span>Attach files</span>' +
+      "</button>" +
+      '<input class="review-surface-attach-input" type="file" multiple hidden></div></div>' +
       '<div class="review-surface-hint"></div><div class="review-surface-row"><button class="review-surface-cancel" type="button">Cancel</button>' +
       annotationActions
         .map(
@@ -2994,12 +3128,12 @@ export function createArtifactSdk(
       attachInput.value = "";
     });
     textarea.addEventListener("paste", (event) => {
-      const { images, keepTextPaste } = planClipboardPaste(event.clipboardData, ATTACHMENT_ACCEPTED_MIME);
-      if (images.length && attachments.addFiles(images) && !keepTextPaste) event.preventDefault();
+      const { files, keepTextPaste } = planClipboardPaste(event.clipboardData);
+      if (files.length && attachments.addFiles(files) && !keepTextPaste) event.preventDefault();
     });
     card.addEventListener("dragover", (event) => {
       // Accept ANY file drag so the drop lands on the card (and is preventable)
-      // instead of the browser navigating to a dropped non-image.
+      // instead of the browser navigating to the dropped file.
       if (dataTransferHasFiles(event.dataTransfer)) {
         event.preventDefault();
         card.classList.add("is-dropping");
@@ -3009,19 +3143,14 @@ export function createArtifactSdk(
       if (event.target === card) card.classList.remove("is-dropping");
     });
     card.addEventListener("drop", (event) => {
-      // Intercept every drop over the card so a dropped PDF/other file can never
-      // navigate the frame away, then partial-accept: attach the images and raise
-      // one UNSUPPORTED_TYPE chip per file that cannot be attached.
+      // Intercept every drop over the card so a dropped file can never navigate the frame away.
       event.preventDefault();
       card.classList.remove("is-dropping");
-      const { images, unsupported } = partitionDroppedFiles(event.dataTransfer, ATTACHMENT_ACCEPTED_MIME);
-      if (images.length) attachments.addFiles(images);
-      if (unsupported.length) attachments.rejectUnsupportedBatch(unsupported);
+      const files = transferredFiles(event.dataTransfer);
+      if (files.length) attachments.addFiles(files);
       // Some drags expose no enumerable files or items (only a "Files" type hint),
-      // so nothing can be partitioned; still tell the user the drop was refused.
-      if (!images.length && !unsupported.length && dataTransferHasFiles(event.dataTransfer)) {
-        attachments.rejectUnsupported("file");
-      }
+      // so there is nothing to attach; still tell the user the drop was refused.
+      else if (dataTransferHasFiles(event.dataTransfer)) attachments.rejectUnsupported("file");
     });
 
     // Try to queue the card. Returns true only if a prompt was actually queued, so
@@ -3075,7 +3204,30 @@ export function createArtifactSdk(
       }
       attachments.setQueueBlocked(false);
       const ready = attachments.collectReady();
-      const targetOptions = { ...c, queueKey: "", attachments: ready };
+      // where the reader clicked, in page coordinates: a thread started here opens at that spot,
+      // as this box did (driver, 8 Dec 2026)
+      const clicked =
+        options.point && Number.isFinite(options.point.x)
+          ? {
+              x: Math.round(options.point.x + (window.scrollX || 0)),
+              y: Math.round(options.point.y + (window.scrollY || 0)),
+            }
+          : null;
+      // and where this box sits: the thread's card opens centred on it, taking the box's place
+      // (driver, 9 Dec 2026)
+      const own = card.getBoundingClientRect();
+      const center = {
+        x: Math.round(own.left + own.width / 2 + (window.scrollX || 0)),
+        y: Math.round(own.top + own.height / 2 + (window.scrollY || 0)),
+      };
+      const targetOptions = {
+        ...c,
+        queueKey: "",
+        attachments: ready,
+        action: action.id || "",
+        point: clicked,
+        center,
+      };
       let result;
       try {
         result = action.run({
@@ -3579,8 +3731,63 @@ export function createArtifactSdk(
     if (msg.type === "review-surface:restoreReviewState") restoreReviewState(msg.state);
     if (msg.type === "review-surface:revealElement") revealElement(msg.selector);
     if (msg.type === "review-surface:outlineElement")
-      outlineNoteTarget(msg.selector ? safeQuerySelector(msg.selector) : null);
+      outlineNoteTarget(msg.selector ? safeQuerySelector(msg.selector) : null, msg.target || null);
     if (msg.type === "review-surface:annotationMarkers") setNoteMarkers(msg.markers);
+    if (msg.type === "review-surface:threadMarkers") setThreadMarkers(msg.markers);
+    if (msg.type === "review-surface:activeThread") setActiveThread(String(msg.key || ""));
+    if (msg.type === "review-surface:activeNote") setActiveNote(String(msg.selector || ""));
+    if (msg.type === "review-surface:chromeBoxes") setChromeBoxes(msg.boxes);
+    // A thread started on a passage opens as a card there: bring the passage into view and say
+    // where it is, in this page's viewport; the chrome places the card.
+    if (msg.type === "review-surface:locateAnchor") {
+      const el = msg.selector ? safeQuerySelector(String(msg.selector)) : null;
+      const clicked =
+        msg.point && Number.isFinite(Number(msg.point.x)) && Number.isFinite(Number(msg.point.y))
+          ? { x: Number(msg.point.x), y: Number(msg.point.y) }
+          : null;
+      let rect = null;
+      /** @type {{ left: number, top: number, right: number, bottom: number } | null} */
+      let section = null;
+      /** @type {{ left: number, top: number, right: number, bottom: number } | null} */
+      let element = null;
+      let point = null;
+      /** @type {{ x: number, y: number } | null} */
+      let center = null;
+      if (el instanceof Element) {
+        const range = msg.text ? findTextRange(el, String(msg.text)) : null;
+        const target = range || el;
+        // bring the place into view: the click when there was one, else the passage
+        if (clicked) {
+          const y = clicked.y - (window.scrollY || 0);
+          if (y < 0 || y > window.innerHeight)
+            window.scrollTo({ top: Math.max(0, clicked.y - window.innerHeight * 0.4) });
+        } else {
+          const box = target.getBoundingClientRect();
+          if (box.top < 0 || box.bottom > window.innerHeight) el.scrollIntoView({ block: "center" });
+        }
+        const at = target.getBoundingClientRect();
+        rect = { left: at.left, top: at.top, right: at.right, bottom: at.bottom };
+        section = sectionRectOf(el);
+        const own = el.getBoundingClientRect();
+        element = { left: own.left, top: own.top, right: own.right, bottom: own.bottom };
+        if (clicked) point = { x: clicked.x - (window.scrollX || 0), y: clicked.y - (window.scrollY || 0) };
+        if (Number.isFinite(Number(msg.center?.x)) && Number.isFinite(Number(msg.center?.y))) {
+          center = { x: Number(msg.center.x) - (window.scrollX || 0), y: Number(msg.center.y) - (window.scrollY || 0) };
+        }
+      }
+      // the visible part of this page, as the annotation box measures it
+      const view = { top: visibleFrameTop(), bottom: visibleFrameBottom() };
+      postArtifactMessage("review-surface:anchorLocated", {
+        id: msg.id,
+        rect,
+        section,
+        element,
+        point,
+        center,
+        view,
+        scroll: { x: window.scrollX || 0, y: window.scrollY || 0 },
+      });
+    }
     if (msg.type === "review-surface:footerPanel") footerPanelOpen = msg.open === true;
     if (msg.type === "review-surface:visibleArea") {
       const bottom = Number(msg.bottom);
@@ -3606,11 +3813,313 @@ export function createArtifactSdk(
   let previewFor = null;
   let previewPinned = false;
   let markerFrame = 0;
+  // Threads started on an element (driver, 9-10 Dec 2026): two bubbles, a conversation. One marker
+  // per element, just left of its annotations' marker, whatever the number of threads on it; never
+  // scattered by where each was clicked.
+  // Hovering shows each thread's opening message; a click opens the thread (or, with several, the
+  // preview lists them to pick from).
+  /** @type {{ key: string, selector: string, preview: string }[]} */
+  let threadMarkers = [];
+  /** @type {{ el: HTMLButtonElement, selector: string, threads: typeof threadMarkers }[]} */
+  let threadMarkerEls = [];
+  /** @type {HTMLDivElement | null} */
+  let threadPreview = null;
+  const THREAD_MARKER_ICON =
+    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>';
+  function setThreadMarkers(list) {
+    threadMarkers = (Array.isArray(list) ? list : [])
+      .filter((m) => m && typeof m.key === "string" && /^[0-9a-f]{16}$/.test(m.key) && typeof m.selector === "string")
+      .map((m) => ({
+        key: m.key,
+        selector: m.selector,
+        preview: String(m.preview || m.title || "Thread").slice(0, 200),
+      }));
+    for (const item of threadMarkerEls) item.el.remove();
+    threadMarkerEls = [];
+    hideThreadPreview();
+    if (!threadMarkers.length) return;
+    const root = ensureMarkerRoot();
+    /** @type {Map<string, typeof threadMarkers>} */
+    const onElements = new Map();
+    for (const m of threadMarkers) {
+      if (!onElements.has(m.selector)) onElements.set(m.selector, []);
+      onElements.get(m.selector)?.push(m);
+    }
+    const make = (/** @type {typeof threadMarkers} */ threads, selector) => {
+      const marker = document.createElement("button");
+      marker.type = "button";
+      marker.className = "review-surface-note-marker review-surface-thread-marker";
+      marker.innerHTML = THREAD_MARKER_ICON;
+      marker.setAttribute(
+        "aria-label",
+        threads.length === 1 ? "Thread: " + threads[0].preview : threads.length + " threads here",
+      );
+      const item = { el: marker, selector, threads };
+      marker.addEventListener("mouseenter", () => {
+        if (activeThreadKey && item.threads.some((m) => m.key === activeThreadKey)) return;
+        if (threadPreviewPinned() && threadPreviewItem === item) return;
+        if (somePreviewPinned()) {
+          const m = marker.getBoundingClientRect();
+          return showPeek(marker, threadRows(item), { left: m.left + 20, top: m.top + 20 });
+        }
+        showThreadPreview(item);
+      });
+      marker.addEventListener("mouseleave", () => {
+        hidePeekSoon();
+        window.setTimeout(() => hideThreadPreviewUnlessHovered(), 150);
+      });
+      wireThreadMarker(item);
+      root.appendChild(marker);
+      threadMarkerEls.push(item);
+    };
+    for (const [selector, threads] of onElements) make(threads, selector);
+    placeThreadMarkers();
+    setActiveThread(activeThreadKey);
+  }
+  // A click opens (one thread) or lists (several).
+  function wireThreadMarker(item) {
+    const marker = item.el;
+    marker.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (item.threads.length === 1) {
+        hideThreadPreview();
+        postArtifactMessage("review-surface:openThread", { key: item.threads[0].key });
+      } else showThreadPreview(item, true);
+    });
+  }
+  function showThreadPreview(item, pinned = false) {
+    if (activeThreadKey && item.threads.some((m) => m.key === activeThreadKey)) return;
+    // One preview on screen at a time (driver, round 15): an annotation preview someone opened
+    // stays until they open this one; a passing pointer does not replace it.
+    if (!pinned && previewPinned) return;
+    if (pinned) {
+      closeNotePreview();
+      hidePeek();
+    } else hideNotePreviewNow();
+    const root = ensureMarkerRoot();
+    if (!threadPreview) {
+      threadPreview = document.createElement("div");
+      threadPreview.className = "review-surface-note-preview review-surface-thread-preview";
+      threadPreview.addEventListener("mouseleave", () =>
+        window.setTimeout(() => hideThreadPreviewUnlessHovered(), 150),
+      );
+      root.appendChild(threadPreview);
+    }
+    threadPreview.replaceChildren(...threadRows(item));
+    threadPreview.dataset.pinned = pinned ? "1" : "";
+    threadPreview.hidden = false;
+    // beside the marker, in the page's coordinates, kept on screen
+    const left = parseFloat(item.el.style.left) || 0;
+    const top = parseFloat(item.el.style.top) || 0;
+    const width = Math.min(300, document.documentElement.clientWidth - 24);
+    const maxLeft = window.scrollX + document.documentElement.clientWidth - width - 12;
+    threadPreview.style.position = "absolute";
+    let spot = {
+      left: Math.max(window.scrollX + 12, Math.min(left + 20, maxLeft)) - window.scrollX,
+      top: top + 20 - window.scrollY,
+    };
+    const card = openCardRect();
+    const boxes = [...(card ? [card] : []), ...chromeBoxes];
+    if (window.innerWidth >= 640 && boxes.length) {
+      const height = threadPreview.offsetHeight || 120;
+      spot = clearOfBoxes(spot, width, height, boxes, {
+        left: 12,
+        top: visibleFrameTop() + 12,
+        right: document.documentElement.clientWidth - 12,
+        bottom: visibleFrameBottom() - 12,
+      });
+    }
+    threadPreview.style.left = spot.left + window.scrollX + "px";
+    threadPreview.style.top = spot.top + window.scrollY + "px";
+    threadPreviewItem = item;
+  }
+  /** @type {any} */
+  let threadPreviewItem = null;
+  function threadRows(item) {
+    return item.threads.map((m) => {
+      const row = document.createElement("div");
+      row.className = "review-surface-note-row";
+      const text = document.createElement("span");
+      text.className = "review-surface-note-text";
+      text.textContent = m.preview;
+      row.appendChild(text);
+      row.addEventListener("click", (event) => {
+        event.stopPropagation();
+        hideThreadPreview();
+        hidePeek();
+        postArtifactMessage("review-surface:openThread", { key: m.key });
+      });
+      return row;
+    });
+  }
+
+  // While one preview is pinned (opened by a click), hovering another marker still shows that
+  // marker's preview: a second, hover-only one, kept clear of the pinned one and of every open
+  // panel (driver, round 18: "other previews should still appear on hover, they just need to not
+  // overlap").
+  /** @type {HTMLDivElement | null} */
+  let peekPreview = null;
+  /** @type {Element | null} */
+  let peekFor = null;
+  function pinnedPreviewRect() {
+    if (previewPinned && notePreview && !notePreview.hidden) return notePreview.getBoundingClientRect();
+    if (threadPreviewPinned()) return threadPreview.getBoundingClientRect();
+    return null;
+  }
+  function somePreviewPinned() {
+    return Boolean(pinnedPreviewRect());
+  }
+  function showPeek(markerEl, rows, normalAt = null) {
+    const root = ensureMarkerRoot();
+    if (!peekPreview) {
+      peekPreview = document.createElement("div");
+      peekPreview.className = "review-surface-note-preview review-surface-peek-preview";
+      peekPreview.addEventListener("mouseleave", () => hidePeekSoon());
+      root.appendChild(peekPreview);
+    }
+    peekPreview.replaceChildren(...rows);
+    peekPreview.hidden = false;
+    peekFor = markerEl;
+    const viewW = document.documentElement.clientWidth || window.innerWidth;
+    const width = Math.min(300, viewW - 24);
+    const height = peekPreview.offsetHeight || 120;
+    const m = markerEl.getBoundingClientRect();
+    const view = { left: 12, top: visibleFrameTop() + 12, right: viewW - 12, bottom: visibleFrameBottom() - 12 };
+    const pinned = pinnedPreviewRect();
+    const card = openCardRect();
+    const boxes = [...(pinned ? [pinned] : []), ...(card ? [card] : []), ...chromeBoxes];
+    // Every place it could go, beside the marker or just past a panel; the one nearest the marker
+    // that covers nothing wins (driver, round 19: above the pinned preview was closer than below).
+    const gap = 8;
+    const clampX = (x) => Math.max(view.left, Math.min(x, view.right - width));
+    const clampY = (y) => Math.max(view.top, Math.min(y, view.bottom - height));
+    const spots = [
+      { left: clampX(m.right + gap), top: clampY(m.top) },
+      { left: clampX(m.right - width), top: clampY(m.bottom + gap) },
+      { left: clampX(m.left - gap - width), top: clampY(m.top) },
+      { left: clampX(m.right - width), top: clampY(m.top - gap - height) },
+      ...boxes.flatMap((b) => [
+        { left: clampX(m.right - width), top: clampY(b.top - 12 - height) },
+        { left: clampX(m.right - width), top: clampY(b.bottom + 12) },
+        { left: clampX(b.right + 12), top: clampY(m.top) },
+        { left: clampX(b.left - 12 - width), top: clampY(m.top) },
+      ]),
+    ];
+    const cx = (m.left + m.right) / 2;
+    const cy = (m.top + m.bottom) / 2;
+    const away = (p) => {
+      const dx = Math.max(p.left - cx, 0, cx - (p.left + width));
+      const dy = Math.max(p.top - cy, 0, cy - (p.top + height));
+      return Math.hypot(dx, dy);
+    };
+    const covers = (p) =>
+      boxes.some(
+        (b) =>
+          p.left < b.right + 12 && p.left + width > b.left - 12 && p.top < b.bottom + 12 && p.top + height > b.top - 12,
+      ) ||
+      (p.left < m.right && p.left + width > m.left && p.top < m.bottom && p.top + height > m.top);
+    let spot = spots[0];
+    let best = Infinity;
+    // First the place this kind of preview usually takes beside its marker, moved only up or down,
+    // just past whatever is in the way, nearest the marker (driver, round 20: keep the usual
+    // sideways spacing; above the pinned preview was closer).
+    const usual = normalAt && { left: clampX(normalAt.left), top: clampY(normalAt.top) };
+    const vertical = usual
+      ? [
+          usual,
+          ...boxes.flatMap((b) => [
+            { left: usual.left, top: clampY(b.top - 12 - height) },
+            { left: usual.left, top: clampY(b.bottom + 12) },
+          ]),
+        ]
+      : [];
+    for (const p of vertical) {
+      if (covers(p)) continue;
+      const d = Math.abs(p.top + height / 2 - cy);
+      if (d < best) {
+        best = d;
+        spot = p;
+      }
+    }
+    if (best === Infinity) {
+      for (const p of spots) {
+        if (covers(p)) continue;
+        const d = away(p);
+        if (d < best) {
+          best = d;
+          spot = p;
+        }
+      }
+    }
+    peekPreview.style.position = "absolute";
+    peekPreview.style.left = spot.left + window.scrollX + "px";
+    peekPreview.style.top = spot.top + window.scrollY + "px";
+  }
+  function hidePeek() {
+    if (peekPreview) peekPreview.hidden = true;
+    peekFor = null;
+  }
+  function hidePeekSoon() {
+    window.setTimeout(() => {
+      if (!peekPreview || peekPreview.hidden) return;
+      if (peekPreview.matches(":hover") || (peekFor && peekFor.matches(":hover"))) return;
+      hidePeek();
+    }, 150);
+  }
+  function replaceOpenThreadPreview() {
+    if (threadPreview && !threadPreview.hidden && threadPreviewItem)
+      showThreadPreview(threadPreviewItem, threadPreview.dataset.pinned === "1");
+  }
+  function hideThreadPreview() {
+    if (threadPreview) threadPreview.hidden = true;
+  }
+  function hideThreadPreviewUnlessHovered() {
+    if (!threadPreview || threadPreview.hidden || threadPreview.dataset.pinned === "1") return;
+    if (threadPreview.matches(":hover") || threadMarkerEls.some((item) => item.el.matches(":hover"))) return;
+    hideThreadPreview();
+  }
+  function placeThreadMarkers() {
+    for (const item of threadMarkerEls) {
+      const marker = item.el;
+      const target = safeQuerySelector(item.selector);
+      const rect = target instanceof Element ? target.getBoundingClientRect() : null;
+      marker.hidden = !rect || (rect.width === 0 && rect.height === 0);
+      if (!rect) continue;
+      // just left of the annotations' marker on the same element, at the same height
+      const besideNote = noteMarkers.some((note) => note.selector === item.selector) ? 18 : 0;
+      const right = Math.min(rect.right - 8 - besideNote, document.documentElement.clientWidth - 24 - besideNote);
+      marker.style.left = Math.max(2, right) + window.scrollX + "px";
+      marker.style.top = Math.max(2, rect.top + window.scrollY - 8) + "px";
+    }
+  }
+  // The marker of the thread open in the chrome is highlighted, and shows no preview meanwhile.
+  let activeThreadKey = "";
+  function setActiveThread(key) {
+    activeThreadKey = key;
+    // an open thread's card shares the screen with no preview of either kind
+    if (key) {
+      hideThreadPreview();
+      closeNotePreview();
+      hidePeek();
+    }
+    for (const item of threadMarkerEls) {
+      const active = Boolean(key) && item.threads.some((m) => m.key === key);
+      item.el.classList.toggle("is-active", active);
+      if (active) hideThreadPreview();
+    }
+  }
 
   function setNoteMarkers(list) {
     noteMarkers = (Array.isArray(list) ? list : [])
       .filter((m) => m && typeof m.selector === "string" && m.selector && Number.isInteger(m.index))
-      .map((m) => ({ index: m.index, selector: m.selector, text: String(m.text || "") }));
+      // a text note keeps its passage, so a pinned preview lights up the words, not only their box
+      .map((m) => ({
+        index: m.index,
+        selector: m.selector,
+        text: String(m.text || ""),
+        ...(m.target && m.target.type === "text-range" ? { target: m.target } : {}),
+      }));
     drawNoteMarkers();
   }
 
@@ -3662,24 +4171,39 @@ export function createArtifactSdk(
       marker.setAttribute("aria-expanded", String(previewPinned && previewFor === selectorText));
       markerInfo.set(marker, { target, selector: selectorText });
       marker.addEventListener("mouseenter", () => {
-        if (!previewPinned) showNotePreview(marker, notes);
+        if (selectorText === activeNoteSelector) return;
+        if (previewPinned && previewFor === selectorText) return;
+        if (somePreviewPinned()) {
+          // an annotation's preview goes to the right of its element, at its top
+          const el = target.getBoundingClientRect();
+          return showPeek(
+            marker,
+            notes.map((note) => noteRow(note)),
+            { left: el.right + 8, top: el.top },
+          );
+        }
+        showNotePreview(marker, notes);
       });
       marker.addEventListener("mouseleave", () => {
+        hidePeekSoon();
         if (!previewPinned) window.setTimeout(() => hideNotePreviewUnlessHovered(), 120);
       });
       marker.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
         if (previewPinned && previewFor === selectorText) return closeNotePreview();
+        if (selectorText === activeNoteSelector) return;
+        hidePeek();
         previewPinned = true;
         showNotePreview(marker, notes);
-        outlineNoteTarget(target);
+        outlineNoteTarget(target, notes.find((note) => note.target)?.target || null);
         marker.setAttribute("aria-expanded", "true");
       });
       root.appendChild(marker);
       markerEls.push(marker);
     }
     placeNoteMarkers();
+    markActiveNote();
     if (!previewFor) return;
     const open = markerEls.find((m) => markerInfo.get(m)?.selector === previewFor);
     if (!open) closeNotePreview();
@@ -3687,6 +4211,7 @@ export function createArtifactSdk(
   }
 
   function placeNoteMarkers() {
+    placeThreadMarkers();
     for (const marker of markerEls) {
       const info = markerInfo.get(marker);
       if (!info) continue;
@@ -3704,7 +4229,7 @@ export function createArtifactSdk(
   }
 
   function scheduleMarkerPlacement() {
-    if (markerFrame || !markerEls.length) return;
+    if (markerFrame || (!markerEls.length && !threadMarkerEls.length)) return;
     markerFrame = window.requestAnimationFrame(() => {
       markerFrame = 0;
       placeNoteMarkers();
@@ -3799,6 +4324,13 @@ export function createArtifactSdk(
         spot = nearest(kept.filter((at) => overlap(at) === least)) || spot;
       }
     }
+    if (window.innerWidth >= 640)
+      spot = clearOfBoxes(spot, width, height, chromeBoxes, {
+        left: 12,
+        top: minTop,
+        right: viewW - 12,
+        bottom: viewB - 12,
+      });
     notePreview.style.left = spot.left + "px";
     notePreview.style.top = spot.top + "px";
   }
@@ -3831,6 +4363,7 @@ export function createArtifactSdk(
       root.appendChild(notePreview);
     }
     previewFor = markerInfo.get(marker)?.selector || null;
+    hideThreadPreview();
     notePreview.replaceChildren(...notes.map((note) => noteRow(note)));
     notePreview.hidden = false;
     placeNotePreview(marker);
@@ -3856,7 +4389,9 @@ export function createArtifactSdk(
     // was, so the chrome's editor opens right there, over the page.
     const openEditor = (event) => {
       event.stopPropagation();
-      const box = notePreview?.getBoundingClientRect?.();
+      const panel = row.closest?.(".review-surface-note-preview") || notePreview;
+      const box = panel?.getBoundingClientRect?.();
+      hidePeek();
       const rect = box ? { left: box.left, top: box.top } : null;
       closeNotePreview();
       postArtifactMessage("review-surface:editQueued", { index: note.index, was: note.text, rect });
@@ -3872,6 +4407,33 @@ export function createArtifactSdk(
     });
     row.append(text, edit);
     return row;
+  }
+
+  // The annotation being edited in the chrome: its marker is highlighted, as an open thread's is,
+  // and shows no preview until the editor closes (driver, round 15).
+  let activeNoteSelector = "";
+  function setActiveNote(selector) {
+    activeNoteSelector = selector;
+    if (selector) {
+      hideThreadPreview();
+      if (previewFor === selector) closeNotePreview();
+    }
+    markActiveNote();
+  }
+  function markActiveNote() {
+    for (const marker of markerEls)
+      marker.classList?.toggle?.(
+        "is-active",
+        Boolean(activeNoteSelector) && markerInfo.get(marker)?.selector === activeNoteSelector,
+      );
+  }
+  function threadPreviewPinned() {
+    return Boolean(threadPreview && !threadPreview.hidden && threadPreview.dataset.pinned === "1");
+  }
+  function hideNotePreviewNow() {
+    if (previewPinned || !notePreview) return;
+    notePreview.hidden = true;
+    previewFor = null;
   }
 
   function hideNotePreviewUnlessHovered() {
@@ -3895,7 +4457,9 @@ export function createArtifactSdk(
   // follows its marker. A layout change (a resize) places the markers again.
   window.addEventListener(
     "scroll",
-    () => {
+    (event) => {
+      // the document's own scroll moves the marks with it; a scrolling box inside the page does not
+      if (noteRange && event.target !== document && event.target !== document.documentElement) drawNoteRange();
       if (!notePreview || notePreview.hidden || !previewFor) return;
       if (!previewPinned) {
         notePreview.hidden = true;
@@ -3908,6 +4472,9 @@ export function createArtifactSdk(
     { passive: true, capture: true },
   );
   window.addEventListener("resize", scheduleMarkerPlacement);
+  window.addEventListener("resize", () => {
+    if (noteRange) drawNoteRange();
+  });
   // An element added late (a page that renders itself) gets its marker once the page has loaded.
   window.addEventListener("load", () => {
     if (noteMarkers.length) drawNoteMarkers();
@@ -4108,6 +4675,9 @@ export function createArtifactSdk(
     if (event.key !== "Escape" || event.defaultPrevented) return;
     if (previewPinned) {
       closeNotePreview();
+      event.preventDefault();
+    } else if (threadPreviewPinned()) {
+      hideThreadPreview();
       event.preventDefault();
     } else if (activeCardTextarea || activeReport) {
       closeCard();
@@ -4374,7 +4944,22 @@ export function createArtifactSdk(
         postArtifactMessage("review-surface:closeFooterPanels");
         return;
       }
-      if (previewPinned && !isReviewSurfaceUi(event.target)) closeNotePreview();
+      // A click away from a pinned notes preview only closes it, as for any other panel: it
+      // used to go on and open an annotation card too (driver, 5 Dec 2026).
+      if (previewPinned && !isReviewSurfaceUi(event.target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeNotePreview();
+        return;
+      }
+      // the same for a marker's list of several threads, opened by a click (driver, round 17: a
+      // click outside it left it open)
+      if (threadPreviewPinned() && !isReviewSurfaceUi(event.target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        hideThreadPreview();
+        return;
+      }
       const annotating =
         annotationMode &&
         !isReviewSurfaceUi(event.target) &&

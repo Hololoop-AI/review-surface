@@ -150,7 +150,7 @@ the origin of the first `review-surface-host:` message it sent (an opaque
 
 The host's `top` and `bottom` count only while a text field is being typed in:
 a note or report box's field in the artifact, or one of the page's own (the
-This page chat, a new thread's text, a queued note's editor, a thread window's
+This session chat, a new thread's text, a queued note's editor, a thread window's
 compose box). The moment none
 has focus, the page goes back to its own visual viewport at once (the footer
 drops back to the bottom without waiting for the host's next report, which can

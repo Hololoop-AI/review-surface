@@ -15,12 +15,59 @@ import path from "node:path";
 // payload, so a crafted prompt can't point an attachment at an arbitrary file.
 
 const KEY_RE = /^[0-9a-f]{16}$/;
-const ID_RE = /^[0-9a-f]{64}\.(png|jpg|webp)$/;
+// An image keeps the extension of its detected format; any other file the extension its name
+// gave, lowercase letters and digits only (or "bin"), so an agent's tools can tell a PDF from a
+// text file (driver, round 23: any file can be attached, not only images).
+const ID_RE = /^[0-9a-f]{64}\.([a-z0-9]{1,8})$/;
 
 // Magic-byte detection is authoritative; a lying Content-Type is ignored. Only
 // these three raster formats are accepted for v1 (SVG is an active-content
 // surface; animated GIF is out on size/semantics).
 const MIME_BY_EXT = { png: "image/png", jpg: "image/jpeg", webp: "image/webp" };
+// What a stored non-image is served and described as. Only ever served as a download
+// (`content-disposition: attachment`, nosniff), so a type here never makes a file render.
+const FILE_MIME_BY_EXT = {
+  pdf: "application/pdf",
+  txt: "text/plain",
+  md: "text/markdown",
+  csv: "text/csv",
+  json: "application/json",
+  html: "text/html",
+  xml: "application/xml",
+  zip: "application/zip",
+  gif: "image/gif",
+  svg: "image/svg+xml",
+};
+export function isImageAttachmentId(id) {
+  const ext = String(id || "").slice(String(id || "").lastIndexOf(".") + 1);
+  return Object.hasOwn(MIME_BY_EXT, ext);
+}
+function mimeOfId(id) {
+  const ext = String(id).slice(String(id).lastIndexOf(".") + 1);
+  return MIME_BY_EXT[ext] || FILE_MIME_BY_EXT[ext] || "application/octet-stream";
+}
+// The extension a non-image is stored under, from the name it was uploaded with. A name that
+// claims an image format the bytes are not, or one of the store's own suffixes, is "bin".
+export function fileExtension(name) {
+  const match = /\.([A-Za-z0-9]{1,8})$/.exec(String(name || ""));
+  const ext = match ? match[1].toLowerCase() : "bin";
+  if (Object.hasOwn(MIME_BY_EXT, ext) || ext === "jpeg" || ext === "meta" || ext === "tmp") return "bin";
+  return ext;
+}
+function printableBaseName(name) {
+  const base =
+    String(name || "")
+      .split(/[\\/]/)
+      .pop() || "";
+  return [...base]
+    .filter((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127)
+    .join("")
+    .trim();
+}
+// A display name kept beside the bytes: the base name only, printable, at most 120 code points.
+export function cleanAttachmentName(name) {
+  return [...printableBaseName(name)].slice(0, 120).join("");
+}
 
 export const DEFAULT_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MiB per image
 export const DEFAULT_MAX_ATTACHMENTS_PER_PROMPT = 4;
@@ -77,7 +124,7 @@ const ATTACHMENT_TEMP_GRACE_MS = 5 * 60 * 1000; // 5 minutes
 // gone) can be reaped. A live upload always writes the image BEFORE its sidecar, so a
 // sidecar-without-image is unambiguous crash/failed-delete debris - no grace needed
 // (ATTACH-002).
-const SIDECAR_ORPHAN_RE = /^([0-9a-f]{64}\.(?:png|jpg|webp))\.meta$/;
+const SIDECAR_ORPHAN_RE = /^([0-9a-f]{64}\.[a-z0-9]{1,8})\.meta$/;
 
 let temporaryFileId = 0;
 
@@ -257,16 +304,27 @@ function webpDimensions(b) {
   return null;
 }
 
-function buildMetadata(id, file, mime, bytes, dims) {
+function buildMetadata(id, file, mime, bytes, dims, name = "") {
+  const image = isImageAttachmentId(id);
   return {
     id,
-    type: "image",
+    type: image ? "image" : "file",
     path: file,
     mime,
     bytes,
     width: dims?.width || 0,
     height: dims?.height || 0,
+    ...(name ? { name } : {}),
   };
+}
+
+async function readSidecarName(file) {
+  try {
+    const parsed = JSON.parse(await readFile(sidecarPath(file), "utf8"));
+    return typeof parsed?.name === "string" ? cleanAttachmentName(parsed.name) : "";
+  } catch {
+    return "";
+  }
 }
 
 async function pathExists(file) {
@@ -395,22 +453,27 @@ export async function writeAttachment(
     ttlMs = null,
     referenced = new Set(),
     evictionGraceMs = 0,
+    name = "",
   } = {},
 ) {
   if (!isValidAttachmentKey(key)) throw statusError(`invalid attachment session key: ${key}`, 400);
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw statusError("empty attachment upload", 400);
   if (buffer.length > maxBytes) throw statusError(`attachment exceeds the ${maxBytes} byte limit`, 413);
-  const type = detectImageType(buffer);
-  if (!type) throw statusError("unsupported image type (expected PNG, JPEG, or WebP)", 415);
+  // An image is known by its bytes, as before; anything else is a file, typed by its name
+  const detected = detectImageType(buffer);
+  const displayName = cleanAttachmentName(name);
+  const ext = detected ? detected.ext : fileExtension(printableBaseName(name));
+  const type = detected || { mime: FILE_MIME_BY_EXT[ext] || "application/octet-stream", ext };
   const id = `${crypto.createHash("sha256").update(buffer).digest("hex")}.${type.ext}`;
   const file = attachmentFile(stateDir, key, id);
-  const dims = imageDimensions(buffer, type.mime);
+  const dims = detected ? imageDimensions(buffer, type.mime) : null;
   const sidecarContent = JSON.stringify({
     v: 1,
     mime: type.mime,
     bytes: buffer.length,
     width: dims?.width || 0,
     height: dims?.height || 0,
+    ...(displayName ? { name: displayName } : {}),
   });
   // The admission sweep must never evict the very file this write dedupes into
   // (it may be unreferenced until the prompt referencing it queues), so it is
@@ -460,7 +523,7 @@ export async function writeAttachment(
       }
     }
   }
-  return buildMetadata(id, file, type.mime, buffer.length, dims);
+  return buildMetadata(id, file, type.mime, buffer.length, dims, displayName);
 }
 
 // The trust boundary: resolve a client-supplied id to server-vetted metadata by
@@ -478,10 +541,11 @@ export async function resolveAttachment(stateDir, key, id) {
     throw error;
   }
   if (!info.isFile()) return null;
-  const mime = MIME_BY_EXT[id.slice(id.lastIndexOf(".") + 1)];
+  const mime = mimeOfId(id);
+  const image = isImageAttachmentId(id);
   // D6: prefer the dims sidecar (a few bytes) over re-reading the whole image.
-  const dims = (await readSidecarDims(file)) ?? (await readDimensions(file, mime));
-  return buildMetadata(id, file, mime, info.size, dims);
+  const dims = image ? ((await readSidecarDims(file)) ?? (await readDimensions(file, mime))) : null;
+  return buildMetadata(id, file, mime, info.size, dims, await readSidecarName(file));
 }
 
 // Lightweight serve resolution for the thumbnail GET: confirm the file exists and
@@ -499,7 +563,12 @@ export async function statAttachmentForServe(stateDir, key, id) {
     if (error && error.code === "ENOENT") return null;
     throw error;
   }
-  return { file, mime: MIME_BY_EXT[id.slice(id.lastIndexOf(".") + 1)] };
+  return {
+    file,
+    mime: mimeOfId(id),
+    image: isImageAttachmentId(id),
+    name: isImageAttachmentId(id) ? "" : await readSidecarName(file),
+  };
 }
 
 async function readDimensions(file, mime) {
