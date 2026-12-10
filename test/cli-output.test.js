@@ -2475,4 +2475,7 @@ test("an archived thread's poll says to stop polling, not to poll again (round 2
   assert.equal(output.session.status, "archived");
   assert.match(output.next_step, /Stop polling/);
   assert.doesNotMatch(output.next_step, /re-running the poll/);
+  // an agent-started message thread has no host: the step must not promise one will wake it
+  assert.match(output.next_step, /if a host runs this thread/);
+  assert.doesNotMatch(output.next_step, /the host that runs this thread wakes you/);
 });

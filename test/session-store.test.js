@@ -2190,6 +2190,15 @@ test("an archived thread's poll answers archived, survives a reopen, and a new m
     await store.setArchived(session.key, true);
     await store.setArchived(session.key, false);
     assert.equal((await store.takeFeedback(session.key)).status, "waiting");
+    // the agent's own reply is a new message too: it brings the thread back for the reader to see
+    await store.setArchived(session.key, true);
+    const replied = await store.addAgentReply(session.key, "Here is the answer.");
+    assert.equal(replied.archived, undefined);
+    assert.equal((await store.takeFeedback(session.key)).status, "waiting");
+    // its thinking is not a reply and leaves the thread put away
+    await store.setArchived(session.key, true);
+    await store.addAgentThinking(session.key, "Reading the file…");
+    assert.equal((await store.takeFeedback(session.key)).status, "archived");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -634,7 +634,7 @@ export function createPollOutput({ file, response, agent = "generic" }) {
   if (response.status === "archived") {
     return {
       session: { file, status: "archived" },
-      next_step: `The reader archived this thread. Stop polling ${file}: a new message from them reopens it, and the host that runs this thread wakes you then.`,
+      next_step: `The reader archived this thread: it is put away, and nothing is waiting for you in it. Stop polling ${file}. A new message from the reader reopens it; if a host runs this thread, the host resumes you then, and otherwise poll again only when you next need their answer.`,
     };
   }
   if (response.status === "ended") {

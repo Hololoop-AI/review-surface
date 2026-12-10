@@ -9056,6 +9056,12 @@ test("threads started on the page are marked there, and a marker's click opens t
         status: "ended",
         anchor: { selector: "p#y", text: "" },
       }),
+      footerThread({
+        key: "aaaaaaaaaaaaaaa4",
+        title: "Thread: put away",
+        archived: true,
+        anchor: { selector: "p#z", text: "" },
+      }),
     ],
   });
   await flushPromises();
@@ -9063,7 +9069,7 @@ test("threads started on the page are marked there, and a marker's click opens t
   assert.equal(
     JSON.stringify(posted.markers),
     JSON.stringify([{ key: "aaaaaaaaaaaaaaa1", selector: "p#x", preview: "why" }]),
-    "only a live thread with a place on the page",
+    "only a live thread with a place on the page: not an ended one, nor one the reader archived",
   );
   chrome.sendFrameMessage({ type: "review-surface:openThread", key: "aaaaaaaaaaaaaaa1" });
   assert.equal(chrome.element("chatPop").hidden, false);

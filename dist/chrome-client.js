@@ -460,6 +460,7 @@ function postThreadMarkers(freshPage = false) {
       (thread) =>
         threadHere(thread) &&
         thread.status !== "ended" &&
+        !thread.archived &&
         thread.anchor?.selector &&
         !wholePageSelector(thread.anchor.selector),
     )
@@ -6119,19 +6120,16 @@ function chatMessageNode(role, text) {
 
 /**
  * @param {string[]} thoughts
- * @param {boolean} open
  * @param {number} [seconds] how long it thought, when the conversation's times say
  */
-function thoughtFold(thoughts, open, seconds) {
+function thoughtFold(thoughts, seconds) {
   const fold = document.createElement("details");
   fold.className = "chat-pop-thought";
-  if (open) fold.setAttribute("open", "");
   const summary = document.createElement("summary");
   // "Thought for Ns", as Claude, ChatGPT and Cursor label it; a step count told the reader nothing
   // (driver, 5 Dec 2026).
-  summary.textContent = open
-    ? "Earlier thinking"
-    : seconds !== undefined && seconds >= 1 && seconds <= THOUGHT_TIMED_MAX_S
+  summary.textContent =
+    seconds !== undefined && seconds >= 1 && seconds <= THOUGHT_TIMED_MAX_S
       ? `Thought for ${seconds < 60 ? Math.round(seconds) + "s" : Math.round(seconds / 60) + " min"}`
       : "Show thinking";
   fold.appendChild(summary);
@@ -6163,7 +6161,7 @@ function workingNode(thoughts) {
   box.appendChild(mark);
   box.appendChild(step);
   if (thoughts.length) {
-    const fold = thoughtFold(thoughts, false);
+    const fold = thoughtFold(thoughts);
     if (liveThinkingOpen) fold.setAttribute("open", "");
     fold.addEventListener?.("toggle", () => {
       liveThinkingOpen = Boolean(/** @type {HTMLDetailsElement} */ (fold).open);
@@ -6203,7 +6201,7 @@ function chatEntryNodes(chat, working, presence = "") {
       thoughts.push(String(entry.text || ""));
       continue;
     }
-    if (thoughts.length) nodes.push(thoughtFold(thoughts, false, secondsBetween(firstThought, entry)));
+    if (thoughts.length) nodes.push(thoughtFold(thoughts, secondsBetween(firstThought, entry)));
     thoughts = [];
     nodes.push(chatMessageNode(entry.role, String(entry.text || "")));
   }
@@ -6211,7 +6209,7 @@ function chatEntryNodes(chat, working, presence = "") {
   if (working || thoughts.length) {
     // thinking after your last message with no answer yet is the agent still at it
     if (working || last?.role === "thinking") nodes.push(workingNode(thoughts));
-    else nodes.push(thoughtFold(thoughts, false));
+    else nodes.push(thoughtFold(thoughts));
   } else if (last && last.role !== "agent") {
     // Your message, not yet answered and not yet being worked on: say what it waits on.
     const status = document.createElement("div");
@@ -6697,7 +6695,6 @@ function closeFooterPanels() {
     if (menu === threadsMenu) setThreadsMenuOpen(false);
     else setMenuOpen(button, menu, false);
   }
-  if (!threadsMenu.hidden) setThreadsMenuOpen(false);
   closeWarningsDrawer();
   syncFooterPanel();
 }

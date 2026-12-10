@@ -794,6 +794,7 @@ export class SessionStore {
         ...(session.chat || []),
         { role: "agent", text: String(text || ""), at: new Date().toISOString() },
       ];
+      delete session.archived;
       session.updated_at = new Date().toISOString();
       await this.writeState(state);
       return session;
