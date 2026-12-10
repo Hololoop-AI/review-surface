@@ -4574,7 +4574,6 @@ const threadsCount = /** @type {HTMLSpanElement} */ (document.getElementById("th
 const threadsMenu = /** @type {HTMLDivElement} */ (document.getElementById("threadsMenu"));
 const threadsList = /** @type {HTMLDivElement} */ (document.getElementById("threadsList"));
 const threadsNotify = /** @type {HTMLButtonElement} */ (document.getElementById("threadsNotify"));
-const threadsSummary = /** @type {HTMLSpanElement} */ (document.getElementById("threadsSummary"));
 const threadsArchivedLabel = /** @type {HTMLDivElement} */ (document.getElementById("threadsArchivedLabel"));
 const threadsArchivedList = /** @type {HTMLDivElement | null} */ (document.getElementById("threadsArchivedList"));
 const threadsOtherLabel = /** @type {HTMLDivElement} */ (document.getElementById("threadsOtherLabel"));
@@ -5081,15 +5080,6 @@ function renderThreads() {
   );
   threadsPageTab.replaceChildren(...ordered.filter((thread) => thread.pageChat).map(threadTab));
   layoutThreadTabs();
-  threadsSummary.textContent =
-    hereThreads.length + elsewhere.length === 0
-      ? "No threads yet"
-      : [
-          hereThreads.length ? `${hereThreads.length} on this page` : "",
-          elsewhere.length ? `${elsewhere.length} on other pages` : "",
-        ]
-          .filter(Boolean)
-          .join(" · ");
   threadsNew.hidden = !offerNew;
   if (threadsNewAgents.children.length !== threadAgents.length) {
     threadsNewAgents.replaceChildren(

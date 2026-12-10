@@ -2043,9 +2043,6 @@ body.has-threads-footer .layout {
   opacity: 0;
   pointer-events: none;
 }
-.threads-footer.has-tabs .threads-summary {
-  display: none;
-}
 /* A host page (the host's own live page, such as Cadre's fleet) under the frame: no agent writes
    it, so there is no conversation with its author and nothing to annotate yet. The top bar, the
    threads footer and the chat window are what it keeps. */
@@ -2650,14 +2647,7 @@ body.host-page #annotation {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
 }
-/* The threads footer's summary, count and menu. */
-.threads-summary {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--fg-faint);
-}
+/* The threads footer's count and menu. */
 .threads-count {
   min-width: 16px;
   height: 16px;
@@ -3019,9 +3009,6 @@ body.embedded-thread .threads-footer {
   .threads-scroll,
   .threads-more {
     display: none;
-  }
-  .threads-footer.has-tabs .threads-summary {
-    display: inline;
   }
   body.has-threads-footer .layout {
     height: calc(100dvh - var(--bar-h));
