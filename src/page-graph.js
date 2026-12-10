@@ -170,7 +170,7 @@ export function checkLink(graph, type, from, to) {
   if (type === "supersedes") {
     if (graph.replacedBy.get(to) === from) return "unchanged";
     const seen = new Set();
-    for (let node = from; graph.replacedBy.has(node) && !seen.has(node);) {
+    for (let node = from; graph.replacedBy.has(node) && !seen.has(node); ) {
       seen.add(node);
       node = graph.replacedBy.get(node);
       if (node === to) throw new LinkError("Supersede cycle: the older page already replaces this one", "REFUSED");

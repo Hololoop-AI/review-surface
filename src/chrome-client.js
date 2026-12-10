@@ -6440,9 +6440,10 @@ function listedThreads() {
   return listed;
 }
 
-// "This page": the page's own conversation with its agent - the main thread, whose context lasts
-// across rounds. Always the first tab, marked apart from side threads. Enter there is a direct chat
-// (`channel: "chat"`); only "Send page" hands the agent the full page review.
+// "This session" (`pageChat`): the page's own conversation with its agent - the main thread, whose
+// context lasts across rounds. It has its own button at the right of the footer, apart from the
+// side threads. Send or Enter there is a direct chat (`channel: "chat"`); the full page review goes
+// from the footer's queue Send or the ⋮ menu's Send page and end.
 function pageChatOffered() {
   return !embeddedThread && !sessionData.hostUrl;
 }
