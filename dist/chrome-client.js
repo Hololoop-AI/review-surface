@@ -26,36 +26,20 @@ const initialChat = Array.isArray(sessionData.initialChat) ? sessionData.initial
 const MODE_TOGGLE_HOTKEY_KEY = String(sessionData.modeToggleHotkeyKey || "").toLowerCase();
 const attachmentMaxBytes = Number(sessionData.attachmentMaxBytes) || 0;
 const attachmentMaxCount = Number(sessionData.attachmentMaxCount) || 4;
-// Threaded from the server's single accepted-image list, which also drives the
-// file picker's accept attribute, so the two can never disagree. An unwired
-// list falls back to the same defaults as the SDK's acceptedImageTypes - an
-// empty Set would refuse every image while the card in the same session
-// accepts them, the exact divergence the single list exists to prevent.
+// Threaded from the server's single accepted-image list. An unwired list falls
+// back to the same defaults as the SDK's acceptedImageTypes, so a composer chip
+// and an annotation-card chip show a picture for the same types.
 const CHAT_ATTACHMENT_MIME = new Set(
   (Array.isArray(sessionData.attachmentAcceptedMime) && sessionData.attachmentAcceptedMime.length
     ? sessionData.attachmentAcceptedMime
     : ["image/png", "image/jpeg", "image/webp"]
   ).map(String),
 );
-// Any file may be attached when the server says so (driver, round 23); the image list above then
-// only decides which chips get a picture.
-const ATTACH_ANY_FILE = sessionData.attachmentAcceptsAnyFile === true;
-/** @param {{ type?: string }} file */
-function attachable(file) {
-  return ATTACH_ANY_FILE || CHAT_ATTACHMENT_MIME.has(String(file?.type || ""));
-}
-const ATTACH_NOUN = ATTACH_ANY_FILE ? "file" : "image";
+// Any file may be attached (driver, round 23); the image list above only decides which chips get
+// a picture.
 // A file glyph for a chip whose file has no picture to show.
 const FILE_CHIP_ICON =
   '<span class="chat-attachment-file" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg></span>';
-// Named in the rejection copy, so the message can never tell the user to use a
-// format this build does not accept.
-const CHAT_ATTACHMENT_LABELS = (() => {
-  const labels = [...CHAT_ATTACHMENT_MIME].map((mime) => mime.replace(/^image\//, "").toUpperCase());
-  if (labels.length < 2) return labels.join("");
-  return labels.slice(0, -1).join(", ") + (labels.length > 2 ? ", or " : " or ") + labels[labels.length - 1];
-})();
-
 // The chrome is the only path from the sandboxed (opaque-origin) artifact iframe to
 // the loopback server, so it is the sole place a same-origin confused-deputy can be
 // mediated: the frame's postMessage source check proves a message came from the
@@ -467,27 +451,6 @@ function render(keepRows = false) {
 // A note written in the chat, or on the whole page, has no element to sit on.
 // Posted only when the markers change, and to a freshly loaded page only when there are any.
 let lastMarkersJson = "[]";
-// A thread on the page as a whole sits at a point: where it was started, or where its marker or card
-// was last moved to (kept per browser).
-/** @param {any} thread */
-function threadPoint(thread) {
-  try {
-    const moved = JSON.parse(window.localStorage.getItem("review-surface:thread-point:" + thread.key) || "null");
-    if (moved && Number.isFinite(moved.x) && Number.isFinite(moved.y)) return moved;
-  } catch {
-    // fall back to where it was started
-  }
-  return thread.anchor?.point || null;
-}
-/** @param {string} threadKey @param {{ x: number, y: number }} point */
-function saveThreadPoint(threadKey, point) {
-  try {
-    window.localStorage.setItem("review-surface:thread-point:" + threadKey, JSON.stringify(point));
-  } catch {
-    // it opens at its first place again
-  }
-}
-
 // Threads started on the page are markers where they were started (artifact-sdk.js
 // setThreadMarkers); a click on one opens it there.
 let lastThreadMarkersJson = "[]";
@@ -503,16 +466,12 @@ function postThreadMarkers(freshPage = false) {
         thread.anchor?.selector &&
         !wholePageSelector(thread.anchor.selector),
     )
-    .map((thread) => {
-      const point = threadPoint(thread);
-      return {
-        key: thread.key,
-        selector: thread.anchor.selector,
-        // the opening message, which the marker previews (driver, 10 Dec 2026)
-        preview: String(thread.title || "").replace(/^Thread:\s*/, ""),
-        ...(point ? { point } : {}),
-      };
-    });
+    .map((thread) => ({
+      key: thread.key,
+      selector: thread.anchor.selector,
+      // the opening message, which the marker previews (driver, 10 Dec 2026)
+      preview: String(thread.title || "").replace(/^Thread:\s*/, ""),
+    }));
   const json = JSON.stringify(markers);
   const unchanged = freshPage ? !markers.length : json === lastThreadMarkersJson;
   lastThreadMarkersJson = json;
@@ -1690,14 +1649,14 @@ function requestSnapshot() {
 // Conversation and the footer's This page chat) gets its own instance over its own chip list and
 // notice, so neither can see or send the other's images.
 // `onChange` runs after every render, so something that mirrors the chips (a button label) follows.
-/** @param {{ list: HTMLElement, notice: HTMLElement, onChange?: () => void, sessionKey?: () => string, shows?: () => boolean }} dom */
+/** @param {{ list: HTMLElement, notice: HTMLElement, onChange?: () => void, sessionKey?: string, shows?: () => boolean }} dom */
 // `shows` says whether this controller owns the list right now: two windows share one chips list,
 // and an upload finishing for the hidden one must not draw its chips into the shown one.
 function createChatAttachmentsController({
   list,
   notice,
   onChange = () => {},
-  sessionKey = () => key,
+  sessionKey = key,
   shows = () => true,
 }) {
   const items = [];
@@ -1706,7 +1665,7 @@ function createChatAttachmentsController({
   let sendBlocked = false;
 
   function currentImageCount() {
-    return items.filter((item) => item.file && attachable(item.file)).length;
+    return items.filter((item) => item.file).length;
   }
 
   function renderAttachments() {
@@ -1716,9 +1675,7 @@ function createChatAttachmentsController({
         const status = item.status === "uploading" ? "Uploading…" : item.status === "error" ? item.error : "";
         const preview = item.preview
           ? '<img class="chat-attachment-thumb" src="' + escapeHtml(item.preview) + '" alt="">'
-          : ATTACH_ANY_FILE
-            ? FILE_CHIP_ICON
-            : "";
+          : FILE_CHIP_ICON;
         const retry =
           item.status === "error" && item.file
             ? '<button type="button" aria-label="Retry ' +
@@ -1766,16 +1723,11 @@ function createChatAttachmentsController({
     if (!pending && !errored) sendBlocked = false;
     notice.textContent =
       sendBlocked && pending
-        ? "Waiting for " + (ATTACH_ANY_FILE ? "a file" : "an image") + " to finish uploading…"
+        ? "Waiting for a file to finish uploading…"
         : sendBlocked && errored
-          ? (ATTACH_ANY_FILE ? "A file" : "An image") + " couldn't be attached. Retry or remove it before sending."
+          ? "A file couldn't be attached. Retry or remove it before sending."
           : capRejected
-            ? "You can attach up to " +
-              attachmentMaxCount +
-              " " +
-              ATTACH_NOUN +
-              (attachmentMaxCount === 1 ? "" : "s") +
-              "."
+            ? "You can attach up to " + attachmentMaxCount + " file" + (attachmentMaxCount === 1 ? "" : "s") + "."
             : "";
   }
 
@@ -1802,7 +1754,7 @@ function createChatAttachmentsController({
           renderAttachments();
         },
         abortController.signal,
-        sessionKey(),
+        sessionKey,
       );
     } catch (error) {
       if (!items.includes(item)) return;
@@ -1816,7 +1768,6 @@ function createChatAttachmentsController({
     let added = false;
     let imageCount = currentImageCount();
     for (const file of Array.from(files || [])) {
-      if (!attachable(file)) continue;
       const tooLarge = attachmentMaxBytes > 0 && Number(file.size) > attachmentMaxBytes;
       // The cap counts only chips that can upload, mirroring currentImageCount:
       // if a size-refused chip (file: null) consumed a slot here, syncNotice
@@ -1830,16 +1781,11 @@ function createChatAttachmentsController({
       const item = {
         localId,
         file: tooLarge ? null : file,
-        name: String(file.name || ATTACH_NOUN),
+        name: String(file.name || "file"),
         // a picture only for an image; any other file shows its name beside a file glyph
         preview: tooLarge || !CHAT_ATTACHMENT_MIME.has(String(file.type || "")) ? "" : URL.createObjectURL(file),
         status: tooLarge ? "error" : "uploading",
-        error: tooLarge
-          ? (ATTACH_ANY_FILE ? "File" : "Image") +
-            " is larger than the " +
-            formatByteLimit(attachmentMaxBytes) +
-            " limit"
-          : "",
+        error: tooLarge ? "File is larger than the " + formatByteLimit(attachmentMaxBytes) + " limit" : "",
         errorCode: "",
         id: "",
         abortController: /** @type {AbortController | null} */ (null),
@@ -1853,21 +1799,18 @@ function createChatAttachmentsController({
     return added;
   }
 
-  function rejectUnsupported(files) {
-    for (const file of Array.from(files || [])) {
-      if (attachable(file)) continue;
-      items.push({
-        localId: String(nextId++),
-        file: null,
-        name: String(file.name || "file"),
-        preview: "",
-        status: "error",
-        error: "Unsupported file type. Use " + CHAT_ATTACHMENT_LABELS + ".",
-        errorCode: "UNSUPPORTED_TYPE",
-        id: "",
-        abortController: /** @type {AbortController | null} */ (null),
-      });
-    }
+  function rejectUnreadableDrop() {
+    items.push({
+      localId: String(nextId++),
+      file: null,
+      name: "file",
+      preview: "",
+      status: "error",
+      error: "The dropped file could not be read. Use the attach button instead.",
+      errorCode: "UNSUPPORTED_TYPE",
+      id: "",
+      abortController: /** @type {AbortController | null} */ (null),
+    });
     renderAttachments();
   }
 
@@ -1893,7 +1836,7 @@ function createChatAttachmentsController({
 
   return {
     addFiles,
-    rejectUnsupported,
+    rejectUnreadableDrop,
     remove,
     retry(localId) {
       const item = items.find((candidate) => candidate.localId === localId);
@@ -3768,13 +3711,6 @@ window.addEventListener("message", (event) => {
     navigator.userActivation?.isActive !== false
   )
     openChat(msg.key);
-  if (msg.type === "review-surface:threadMarkerMoved" && typeof msg.key === "string" && msg.point) {
-    // a page marker dragged to a new place: its thread opens beside it from now on
-    saveThreadPoint(msg.key, { x: Math.round(Number(msg.point.x)), y: Math.round(Number(msg.point.y)) });
-    lastThreadMarkersJson = "";
-    postThreadMarkers();
-    if (activeChat === msg.key && chatPlacement === "anchored") openChat(msg.key);
-  }
   if (msg.type === "review-surface:endSession" && usable(endButton)) endSession();
   if (msg.type === "review-surface:toggleAnnotationMode") toggleAnnotationMode();
   // Escape in the page with no box open
@@ -3881,8 +3817,7 @@ async function uploadAttachment(message, reportResult = postToFrame, signal, tar
       nonce,
       localId,
       ok: false,
-      error:
-        (ATTACH_ANY_FILE ? "File" : "Image") + " is larger than the " + formatByteLimit(attachmentMaxBytes) + " limit",
+      error: "File is larger than the " + formatByteLimit(attachmentMaxBytes) + " limit",
     });
     return;
   }
@@ -4318,15 +4253,11 @@ function wireChatAttachments({ controller, textarea, dropZone, list, attachButto
   attachButton.onclick = () => fileInput.click();
   fileInput.addEventListener("change", () => {
     controller.addFiles(fileInput.files);
-    controller.rejectUnsupported(fileInput.files);
     fileInput.value = "";
   });
   textarea.addEventListener("paste", (event) => {
     if (!accepts()) return;
     const files = transferredFiles(event.clipboardData);
-    // Images only: Office and macOS pastes expose stray non-image file flavors
-    // beside their text, so unsupported entries raise no chip here (matching the
-    // annotation card) - a chip would block sending for a perceived text paste.
     const added = controller.addFiles(files);
     if (added && !keepsClipboardText(event.clipboardData?.getData("text/plain") || "", files)) event.preventDefault();
   });
@@ -4345,14 +4276,10 @@ function wireChatAttachments({ controller, textarea, dropZone, list, attachButto
     if (!accepts() || !Array.from(event.dataTransfer?.types || []).includes("Files")) return;
     event.preventDefault();
     const files = transferredFiles(event.dataTransfer);
-    if (!files.length) {
-      // A drag advertising Files with nothing enumerable: the default was already
-      // consumed, so refuse visibly (like the card) instead of swallowing it.
-      controller.rejectUnsupported([{ name: "file", type: "" }]);
-      return;
-    }
-    controller.addFiles(files);
-    controller.rejectUnsupported(files);
+    // A drag advertising Files with nothing enumerable: the default was already
+    // consumed, so refuse visibly (like the card) instead of swallowing it.
+    if (files.length) controller.addFiles(files);
+    else controller.rejectUnreadableDrop();
   });
   list.addEventListener("click", (event) => {
     const target = /** @type {HTMLElement | null} */ (event.target);
@@ -4632,7 +4559,6 @@ const threadsCount = /** @type {HTMLSpanElement} */ (document.getElementById("th
 const threadsMenu = /** @type {HTMLDivElement} */ (document.getElementById("threadsMenu"));
 const threadsList = /** @type {HTMLDivElement} */ (document.getElementById("threadsList"));
 const threadsNotify = /** @type {HTMLButtonElement} */ (document.getElementById("threadsNotify"));
-const threadsNotifyHint = /** @type {HTMLParagraphElement} */ (document.getElementById("threadsNotifyHint"));
 const threadsSummary = /** @type {HTMLSpanElement} */ (document.getElementById("threadsSummary"));
 const threadsHereLabel = /** @type {HTMLDivElement} */ (document.getElementById("threadsHereLabel"));
 const threadsArchivedLabel = /** @type {HTMLDivElement} */ (document.getElementById("threadsArchivedLabel"));
@@ -5443,27 +5369,12 @@ threadsNewText.addEventListener("keydown", (event) => {
 });
 
 // "Notify me" only where the browser can: it never shows on a plain-http address that is not this
-// computer (a browser refuses notifications there without asking), and once answered it says
-// where things stand instead of vanishing (driver, 4 Dec 2026: "does nothing").
+// computer (a browser refuses notifications there without asking), nor once it has been answered.
 function renderNotifyChoice() {
   const supported = "Notification" in window;
   const secure = window.isSecureContext !== false;
   const permission = supported ? Notification.permission : "unsupported";
   threadsNotify.hidden = !supported || !secure || permission !== "default";
-  let hint = "";
-  if (!supported) hint = "This browser cannot show notifications. The count on Threads shows new replies.";
-  else if (!secure)
-    hint =
-      "Notifications need a secure address: open this page over https or on this computer (localhost). " +
-      "Until then, the count on Threads shows new replies.";
-  else if (permission === "denied")
-    hint = "Notifications are blocked for this site. Allow them in your browser's site settings to get them.";
-  else if (permission === "granted")
-    hint = "Notifications are on. You will be notified of replies while you are in another tab.";
-  // the notice under the list is gone (driver, round 21); the button alone offers notifications
-  void hint;
-  threadsNotifyHint.textContent = "";
-  threadsNotifyHint.hidden = true;
 }
 threadMinimize.onclick = minimizeThread;
 threadScrim.onclick = minimizeThread;
@@ -5552,21 +5463,32 @@ function showPageChat() {
   if (activeChat !== pageChatKey || chatPop.hidden) openChat(pageChatKey);
 }
 // Every chat window takes files, sent with its next message: a thread's stored under the thread's
-// own session (driver, round 24), This session's under the page's (round 26). One chips list shows
-// whichever window is open.
-const threadAttachmentController = createChatAttachmentsController({
-  list: chatPopAttachments,
-  notice: chatPopAttachmentNotice,
-  sessionKey: () => chatSessionKey(activeChat),
-  shows: () => activeChat !== pageChatKey,
-});
+// own session (driver, round 24), This session's under the page's (round 26). Each thread keeps
+// its own unsent files, there again when it is reopened; one chips list shows whichever window is
+// open.
+/** @type {Map<string, ReturnType<typeof createChatAttachmentsController>>} */
+const threadAttachmentControllers = new Map();
+/** @param {string} threadKey */
+function threadFiles(threadKey) {
+  let controller = threadAttachmentControllers.get(threadKey);
+  if (!controller) {
+    controller = createChatAttachmentsController({
+      list: chatPopAttachments,
+      notice: chatPopAttachmentNotice,
+      sessionKey: threadKey,
+      shows: () => activeChat === threadKey,
+    });
+    threadAttachmentControllers.set(threadKey, controller);
+  }
+  return controller;
+}
 function chatPopFiles() {
-  return activeChat === pageChatKey ? chatPopAttachmentController : threadAttachmentController;
+  return activeChat === pageChatKey ? chatPopAttachmentController : threadFiles(activeChat);
 }
 wireChatAttachments({
   controller: {
     addFiles: (files) => chatPopFiles().addFiles(files),
-    rejectUnsupported: (files) => chatPopFiles().rejectUnsupported(files),
+    rejectUnreadableDrop: () => chatPopFiles().rejectUnreadableDrop(),
     remove: (id) => chatPopFiles().remove(id),
     retry: (id) => chatPopFiles().retry(id),
     hasItems: () => chatPopFiles().hasItems(),
@@ -5645,10 +5567,8 @@ function openChat(threadKey, _tab = null, options = {}) {
   chatPopAttach.hidden = !takesFiles;
   chatPopAttachments.hidden = !takesFiles;
   chatPopAttachBar.hidden = !takesFiles;
-  // a thread's unsent files are its own: another window starts with none
-  if (!thread.pageChat && activeChat !== thread.key) threadAttachmentController.reset();
-  if (thread.pageChat) chatPopAttachmentController.render();
-  else threadAttachmentController.render();
+  // a thread's unsent files are its own: each window shows only what was attached in it
+  chatPopFiles().render();
   chatPop.classList.toggle("page-chat", Boolean(thread.pageChat));
   chatPopInput.placeholder = thread.pageChat
     ? "Talk to the agent directly..."
@@ -5763,15 +5683,13 @@ function locateAnchor(thread) {
     id: anchorRequest,
     selector,
     text: text || "",
-    ...(threadPoint(thread) ? { point: threadPoint(thread) } : {}),
-    // a whole-page thread opens beside its marker; others where the annotation box was
-    ...(thread.anchor.center && !wholePageSelector(selector) ? { center: thread.anchor.center } : {}),
+    ...(thread.anchor.point ? { point: thread.anchor.point } : {}),
+    ...(thread.anchor.center ? { center: thread.anchor.center } : {}),
   });
-  const wholePage = wholePageSelector(selector);
   postToFrame({
     type: "review-surface:outlineElement",
-    selector: wholePage ? "" : selector,
-    ...(text && !wholePage
+    selector,
+    ...(text
       ? {
           target: {
             type: "text-range",
@@ -5941,14 +5859,8 @@ function placeAnchoredCard(msg) {
     (window.innerHeight || 0) - 48 - frameBox.top,
   );
   const point = msg.point && Number.isFinite(msg.point.x) ? msg.point : null;
-  const active = threads.find((candidate) => candidate.key === activeChat);
-  const onWholePage = wholePageSelector(active?.anchor?.selector || "");
   let at;
-  if (onWholePage && point) {
-    // beside its marker, never over it (driver, 10 Dec 2026)
-    const marker = { left: point.x - 7, top: point.y - 7, right: point.x + 7, bottom: point.y + 7 };
-    at = annotationBoxPlace(marker, point, { width, height, viewTop, viewBottom, viewWidth: frameBox.width || viewW });
-  } else if (msg.center && Number.isFinite(msg.center.x)) {
+  if (msg.center && Number.isFinite(msg.center.x)) {
     // the card takes the place of the annotation box it was started from: centred where that box's
     // centre was, kept inside what shows, and, being larger than the box, moved off the content it
     // is about by the box's own 12px gap (driver, 10 Dec 2026)
@@ -5967,20 +5879,18 @@ function placeAnchoredCard(msg) {
   // (driver, round 20: a card opened "a little too close to the element")
   // ...or, where the section leaves no room, clear of the element itself (the whole paragraph,
   // not only the words the thread was started on)
-  if (!onWholePage) {
-    const box = { width, height, viewTop, viewBottom, viewWidth: frameBox.width || viewW };
-    /** @param {any} r */
-    const over = (r, p) =>
-      p.left < r.right + 12 && p.left + width > r.left - 12 && p.top < r.bottom + 12 && p.top + height > r.top - 12;
-    for (const area of [msg.section, msg.element]) {
-      if (!area || !Number.isFinite(area.left)) continue;
-      const withMarkers = { left: area.left, top: area.top - 12, right: area.right + 14, bottom: area.bottom };
-      if (!over(withMarkers, at)) break;
-      const moved = clearOfContent(at, withMarkers, box);
-      if (!over(withMarkers, moved)) {
-        at = moved;
-        break;
-      }
+  const box = { width, height, viewTop, viewBottom, viewWidth: frameBox.width || viewW };
+  /** @param {any} r */
+  const over = (r, p) =>
+    p.left < r.right + 12 && p.left + width > r.left - 12 && p.top < r.bottom + 12 && p.top + height > r.top - 12;
+  for (const area of [msg.section, msg.element]) {
+    if (!area || !Number.isFinite(area.left)) continue;
+    const withMarkers = { left: area.left, top: area.top - 12, right: area.right + 14, bottom: area.bottom };
+    if (!over(withMarkers, at)) break;
+    const moved = clearOfContent(at, withMarkers, box);
+    if (!over(withMarkers, moved)) {
+      at = moved;
+      break;
     }
   }
   style.left = Math.round(frameBox.left + at.left) + "px";

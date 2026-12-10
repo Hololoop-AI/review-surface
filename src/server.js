@@ -27,8 +27,8 @@ import {
   attachmentSizeError,
   acceptedImageTypes,
   classifyAttachmentBatch,
-  partitionDroppedFiles,
   planClipboardPaste,
+  transferredFiles,
   MODE_TOGGLE_HOTKEY_KEY,
   ANNOTATION_ACTION_LIMIT,
   normalizeAnnotationActions,
@@ -259,7 +259,7 @@ export function isAttachmentUploadApiPath(pathname) {
 export function decodeAttachmentName(raw) {
   if (!raw) return "";
   try {
-    return decodeURIComponent(String(raw)).slice(0, 240);
+    return [...decodeURIComponent(String(raw))].slice(0, 240).join("");
   } catch {
     return "";
   }
@@ -1125,10 +1125,10 @@ export async function serve({
     if (threadPages.length === 0) return [];
     const sessions = await store.listSessions();
     const now = Date.now();
-    const titles = new Map();
-    const titleOf = async (key, file) => {
-      if (!titles.has(key)) titles.set(key, (await readPageTitle(file)).title);
-      return titles.get(key);
+    const heads = new Map();
+    const headOf = async (key, file) => {
+      if (!heads.has(key)) heads.set(key, await readPageTitle(file));
+      return heads.get(key);
     };
     const out = [];
     for (const [threadKey, pageKeys] of threadPages) {
@@ -1139,30 +1139,26 @@ export async function serve({
       const pages = [];
       for (const key of pageKeys) {
         const pageSession = sessions.find((candidate) => candidate.key === key);
-        if (pageSession) pages.push({ key, title: await titleOf(key, pageSession.file) });
+        if (pageSession) pages.push({ key, title: (await headOf(key, pageSession.file)).title });
       }
       const chat = session.chat || [];
       const agentReplies = chat.filter((message) => message.role === "agent");
       const last = agentReplies[agentReplies.length - 1];
+      const meta = await headOf(threadKey, session.file);
       out.push({
         key: threadKey,
-        title: await titleOf(threadKey, session.file),
-        ...(await (async () => {
-          const meta = await readPageTitle(session.file);
-          return {
-            about: meta.about || "",
-            ...(meta.anchor
-              ? {
-                  anchor: {
-                    selector: meta.anchor,
-                    text: meta.anchorText || "",
-                    ...(meta.anchorPoint ? { point: meta.anchorPoint } : {}),
-                    ...(meta.anchorCenter ? { center: meta.anchorCenter } : {}),
-                  },
-                }
-              : {}),
-          };
-        })()),
+        title: meta.title,
+        about: meta.about || "",
+        ...(meta.anchor
+          ? {
+              anchor: {
+                selector: meta.anchor,
+                text: meta.anchorText || "",
+                ...(meta.anchorPoint ? { point: meta.anchorPoint } : {}),
+                ...(meta.anchorCenter ? { center: meta.anchorCenter } : {}),
+              },
+            }
+          : {}),
         url: `/session/${threadKey}`,
         here,
         pages,
@@ -3211,8 +3207,6 @@ export function createChromeHtml(
     attachmentMaxBytes = 0,
     attachmentMaxCount = 0,
     attachmentAcceptedMime = ACCEPTED_IMAGE_MIME,
-    // any file can be attached; the image list then only decides which get a picture
-    attachmentAcceptsAnyFile = true,
     reloadState = null,
     embedded = false,
     newerPage = null,
@@ -3249,7 +3243,6 @@ export function createChromeHtml(
     : "";
   const endedNewerPage = newerPage ? `<p class="ended-newer">Newest page: ${newerPageLink}</p>` : "";
   const acceptedMime = attachmentAcceptedMime.map(String);
-  const acceptAttr = attachmentAcceptsAnyFile ? "" : `accept="${escapeHtml(acceptedMime.join(","))}"`;
   const sessionJson = jsonScript({
     key: session.key,
     file: session.file,
@@ -3275,7 +3268,6 @@ export function createChromeHtml(
     attachmentMaxBytes,
     attachmentMaxCount,
     attachmentAcceptedMime: acceptedMime,
-    attachmentAcceptsAnyFile: attachmentAcceptsAnyFile === true,
     // Shown inside another page's thread window: that page owns the footer.
     embedded,
     // Who can answer a thread started from the footer: the host's declared annotation actions
@@ -3315,9 +3307,9 @@ ${faviconTag}
 </head>
 <body class="${bodyClass}">
 <div class="bar"><div class="brand"><span class="brand-mark">Cadre</span></div><div class="spacer" aria-hidden="true"></div><div class="warnings-wrap" id="warningsWrap" hidden><button class="warnings-button" id="warningsButton" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="warningsDrawer">${chromeIcons.warning}<span class="warnings-count" id="warningsCount">0</span></button><div class="menu warnings-drawer" id="warningsDrawer" role="dialog" aria-labelledby="warningsTitle" aria-describedby="warningsSummary" hidden><div class="warnings-head"><h2 class="warnings-title" id="warningsTitle">Layout issues</h2><p class="warnings-summary" id="warningsSummary"></p></div><div class="warnings-toolbar"><label class="warnings-selectall"><input type="checkbox" id="warningsSelectAll"><span>Select all</span></label><span class="warnings-selected" id="warningsSelected" role="status" aria-live="polite"></span></div><div class="warnings-list" id="warningsList"></div><div class="warnings-foot"><p class="warnings-note">Queueing sends a repair request with your next feedback. An issue is marked resolved only after a newer artifact load and a complete check at the same viewport no longer finds it.</p><button class="button" id="warningsQueueButton" type="button" disabled>Queue selected fixes</button></div></div></div><button class="annotate-toggle report-toggle" id="hostReport" type="button" hidden aria-pressed="false" aria-label="Report">${chromeIcons.bug}</button><button class="more-button host-bell" id="hostBell" type="button" hidden aria-haspopup="menu" aria-expanded="false" aria-label="Notifications" title="Notifications">${chromeIcons.bell}<span class="host-bell-count" id="hostBellCount" hidden></span></button><button class="annotate-toggle" id="annotation" type="button" aria-pressed="true" aria-label="Annotate" title="${escapeHtml(modeToggleHint)}">${chromeIcons.annotate}</button><div class="more-wrap" id="moreWrap"><button class="more-button" id="moreButton" type="button" title="More" aria-haspopup="menu" aria-expanded="false">${chromeIcons.more}</button><div class="menu more-menu" id="moreMenu" hidden><div class="menu-head"><div class="menu-label">Page file location</div><button class="menu-file" id="copyPath" type="button" title="Copy where this page is saved · ${escapeHtml(session.file)}">${chromeIcons.file}<span class="menu-file-text"><span class="path-head">${escapeHtml(pathHead)}</span><span class="path-tail">${escapeHtml(pathTail)}</span></span><span class="copy-hint" id="copyHint"><span class="icon-copy">${chromeIcons.copy}</span><span class="icon-check">${chromeIcons.check}</span><span id="copyHintText">Copy</span></span></button></div><div class="menu-rule"></div><button class="menu-item" id="reloadArtifact" type="button">${chromeIcons.refresh}<span>Reload artifact</span></button><button class="menu-item" id="exportArtifact" type="button">${chromeIcons.download}<span>Download page</span></button>${shown("publish-link", `<button class="menu-item" id="shareArtifact" type="button">${chromeIcons.globe}<span>Publish link</span></button>`)}<div class="menu-rule"></div>${shown("send-page-and-end", `<button class="menu-item danger" id="sendPageAndEnd" type="button" title="Send the page review with the This page chat&#39;s message and images, then end the session">${chromeIcons.exit}<span>Send page and end</span></button>`)}${shown("end-session", `<button class="menu-item danger" id="end" type="button">${chromeIcons.exit}<span>End session</span></button>`)}</div></div></div>
-<div class="layout"><div class="frame"><div class="report-banner" id="reportBanner" role="status" hidden>${chromeIcons.bugSmall}<span class="report-banner-text" id="reportBannerText"></span></div>${newerPageBar}${artifactFrame}<div class="chrome-notices" id="chromeNotices"><div class="presence-banner handoff-banner" id="handoffBanner" hidden><span>This review is open in another Review Surface tab.</span><button class="handoff-takeover" id="handoffTakeover" type="button">Take over here</button></div><div class="presence-banner handoff-banner" id="outdatedBanner" hidden><span id="outdatedText">The Review Surface server this page was connected to is no longer running. Reloading will work once it is running again.</span><span class="outdated-actions"><button class="handoff-takeover" id="outdatedReload" type="button">Check and reload</button><button class="handoff-takeover" id="outdatedDismiss" type="button">Dismiss</button></span></div></div></div><div class="panel-scrim" id="panelScrim"></div><aside class="panel" id="panel"><div class="panel-head" id="panelHead"><span class="panel-handle" aria-hidden="true"></span><div class="panel-head-row"><h2>Conversation</h2><span class="panel-summary" id="panelSummary" role="status" aria-live="polite"></span><button class="panel-toggle" id="panelToggle" type="button" aria-expanded="false" aria-controls="panel" aria-label="Show conversation">${chromeIcons.chevronUp}</button></div></div><div class="panel-scroll" id="panelScroll"><div class="chat" id="chatLog"></div><div class="annotation-pills" id="annotationPills"></div></div><div class="composer" id="chatComposer"><div class="presence-banner" id="presenceBanner" hidden>Your agent is not listening. If this persists, ask your agent to poll for updates from Review Surface.</div><textarea id="chatInput" placeholder="Write a message for the agent..."></textarea><div class="chat-attachments" id="chatAttachments"></div><div class="chat-attachment-toolbar"><button class="chat-attach" id="chatAttach" type="button">Attach images</button><input id="chatAttachInput" type="file" ${acceptAttr} multiple hidden><span class="chat-attachment-notice" id="chatAttachmentNotice" role="status"></span></div><div class="send-hint" id="sendHint" hidden>Write a message or annotate an element first.</div><div class="actions" id="sendActions">${shown("send-page-and-end", `<button class="button button-danger" id="sendAndEnd" type="button">${chromeIcons.exit}<span>Send &amp; End</span></button>`)}<button class="button" id="send">Send to Agent</button></div></div></aside></div>
-<footer class="threads-footer" id="threadsWrap" hidden><button class="threads-button" id="threadsButton" type="button" title="All threads on this page" aria-haspopup="menu" aria-expanded="false" aria-controls="threadsMenu">${chromeIcons.threads}<span>Threads</span><span class="threads-count" id="threadsCount" hidden>0</span></button><button class="threads-scroll" id="threadsPrev" type="button" aria-label="Earlier tabs" hidden>‹</button><div class="threads-tabs" id="threadsTabs"></div><button class="threads-scroll" id="threadsNext" type="button" aria-label="Later tabs" hidden>›</button><button class="threads-more" id="threadsMore" type="button" hidden>+0</button><span class="threads-summary" id="threadsSummary"></span><div class="footer-home" id="footerHome"><div class="threads-page-tab" id="threadsPageTab"></div><div class="queue-dock" id="queueDock" hidden><button class="queue-open" id="queueOpen" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="queueMenu">Queued <span class="queue-count" id="queueCount">0</span></button><button class="queue-send" id="queueSend" type="button" title="Send everything queued to this page&#39;s agent now">Send</button><div class="menu queue-menu" id="queueMenu" role="menu" aria-label="Queued for this page" hidden><div class="menu-label">Queued for this page&#39;s agent</div><div class="queue-list" id="queueList"></div><div class="queue-menu-actions"><button class="button" id="queueMenuSend" type="button" title="Send everything queued to this page&#39;s agent now">Send</button></div></div></div></div><div class="menu threads-menu" id="threadsMenu" role="menu" aria-label="Threads" hidden><div class="threads-menu-head" id="threadsMenuHead"><span class="threads-menu-title">Threads</span><button class="chat-pop-info-toggle" id="threadsInfo" type="button" aria-expanded="false" aria-controls="threadsInfoText" aria-label="About this chat" title="About this chat">${chromeIcons.info}</button></div><p class="chat-pop-info chat-pop-info-top threads-info" id="threadsInfoText" hidden></p><div class="threads-menu-body"><div id="threadsHereLabel" hidden></div><div class="threads-list" id="threadsList"></div><div class="menu-label" id="threadsOtherLabel" hidden>On other pages</div><div class="threads-list" id="threadsOtherList"></div><div class="menu-label threads-archived-label" id="threadsArchivedLabel" hidden>Archived</div><div class="threads-list threads-archived" id="threadsArchivedList"></div></div><form class="threads-new" id="threadsNew" hidden><div class="menu-label">Start a thread on this page</div><textarea id="threadsNewText" rows="1" placeholder="Explore a side idea or clarify something..."></textarea><div class="chat-attachments threads-new-attachments" id="threadsNewAttachments"></div><div class="threads-new-attach-row"><button class="threads-new-attach" id="threadsNewAttach" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg><span>Attach files</span></button><input id="threadsNewAttachInput" type="file" ${acceptAttr} multiple hidden><span class="chat-attachment-notice" id="threadsNewAttachmentNotice" role="status"></span></div><div class="chat-pop-tip"><span>Forks from this session · does not edit the page</span></div><div class="threads-new-agents" id="threadsNewAgents"></div></form><div class="menu-rule"></div><button class="menu-item" id="threadsNotify" type="button" hidden>${chromeIcons.bell}<span>Notify me of replies while I am in another tab</span></button><p class="threads-notify-hint" id="threadsNotifyHint" hidden></p></div></footer>
-<div class="chat-pop" id="chatPop" role="dialog" aria-modal="false" aria-labelledby="chatPopTitle" hidden><div class="chat-pop-head" id="chatPopHead"><button class="chat-pop-back" id="chatPopBack" type="button" hidden>‹ Threads</button><span class="chat-pop-title" id="chatPopTitle"></span><span class="thread-presence" id="chatPopPresence" role="status" aria-live="polite"></span><button class="thread-action" id="chatPopFull" type="button" aria-label="Full screen" aria-pressed="false">${chromeIcons.fullscreen}</button><button class="thread-action" id="chatPopExpand" type="button" aria-label="Open the thread with its page">${chromeIcons.external}</button><button class="thread-action" id="chatPopClose" type="button" aria-label="Minimize">${chromeIcons.minimize}</button></div><button class="chat-pop-info-toggle chat-pop-info-float" id="chatPopInfo" type="button" aria-expanded="false" aria-controls="chatPopInfoText" aria-label="About this chat" title="About this chat">${chromeIcons.info}</button><p class="chat-pop-info chat-pop-info-top" id="chatPopInfoText" hidden></p><div class="chat-pop-log" id="chatPopLog" role="log" aria-live="polite"></div><form class="chat-pop-compose" id="chatPopForm"><textarea id="chatPopInput" rows="1" placeholder="Message this thread..."></textarea><div class="chat-attachments chat-pop-attachments" id="chatPopAttachments"></div><div class="chat-attachment-toolbar chat-pop-attach-bar" id="chatPopAttachBar"><button class="chat-attach chat-pop-attach-text" id="chatPopAttach" type="button">Attach files</button><input id="chatPopAttachInput" type="file" ${acceptAttr} multiple hidden><span class="chat-attachment-notice" id="chatPopAttachmentNotice" role="status"></span></div><div class="chat-pop-tip"><span class="chat-pop-kind" id="chatPopKind"></span></div><div class="chat-pop-actions"><span class="chat-pop-hint" id="chatPopHint" role="status"></span><button class="button" type="submit" id="chatPopSend">Send</button></div></form></div>
+<div class="layout"><div class="frame"><div class="report-banner" id="reportBanner" role="status" hidden>${chromeIcons.bugSmall}<span class="report-banner-text" id="reportBannerText"></span></div>${newerPageBar}${artifactFrame}<div class="chrome-notices" id="chromeNotices"><div class="presence-banner handoff-banner" id="handoffBanner" hidden><span>This review is open in another Review Surface tab.</span><button class="handoff-takeover" id="handoffTakeover" type="button">Take over here</button></div><div class="presence-banner handoff-banner" id="outdatedBanner" hidden><span id="outdatedText">The Review Surface server this page was connected to is no longer running. Reloading will work once it is running again.</span><span class="outdated-actions"><button class="handoff-takeover" id="outdatedReload" type="button">Check and reload</button><button class="handoff-takeover" id="outdatedDismiss" type="button">Dismiss</button></span></div></div></div><div class="panel-scrim" id="panelScrim"></div><aside class="panel" id="panel"><div class="panel-head" id="panelHead"><span class="panel-handle" aria-hidden="true"></span><div class="panel-head-row"><h2>Conversation</h2><span class="panel-summary" id="panelSummary" role="status" aria-live="polite"></span><button class="panel-toggle" id="panelToggle" type="button" aria-expanded="false" aria-controls="panel" aria-label="Show conversation">${chromeIcons.chevronUp}</button></div></div><div class="panel-scroll" id="panelScroll"><div class="chat" id="chatLog"></div><div class="annotation-pills" id="annotationPills"></div></div><div class="composer" id="chatComposer"><div class="presence-banner" id="presenceBanner" hidden>Your agent is not listening. If this persists, ask your agent to poll for updates from Review Surface.</div><textarea id="chatInput" placeholder="Write a message for the agent..."></textarea><div class="chat-attachments" id="chatAttachments"></div><div class="chat-attachment-toolbar"><button class="chat-attach" id="chatAttach" type="button">Attach images</button><input id="chatAttachInput" type="file" multiple hidden><span class="chat-attachment-notice" id="chatAttachmentNotice" role="status"></span></div><div class="send-hint" id="sendHint" hidden>Write a message or annotate an element first.</div><div class="actions" id="sendActions">${shown("send-page-and-end", `<button class="button button-danger" id="sendAndEnd" type="button">${chromeIcons.exit}<span>Send &amp; End</span></button>`)}<button class="button" id="send">Send to Agent</button></div></div></aside></div>
+<footer class="threads-footer" id="threadsWrap" hidden><button class="threads-button" id="threadsButton" type="button" title="All threads on this page" aria-haspopup="menu" aria-expanded="false" aria-controls="threadsMenu">${chromeIcons.threads}<span>Threads</span><span class="threads-count" id="threadsCount" hidden>0</span></button><button class="threads-scroll" id="threadsPrev" type="button" aria-label="Earlier tabs" hidden>‹</button><div class="threads-tabs" id="threadsTabs"></div><button class="threads-scroll" id="threadsNext" type="button" aria-label="Later tabs" hidden>›</button><button class="threads-more" id="threadsMore" type="button" hidden>+0</button><span class="threads-summary" id="threadsSummary"></span><div class="footer-home" id="footerHome"><div class="threads-page-tab" id="threadsPageTab"></div><div class="queue-dock" id="queueDock" hidden><button class="queue-open" id="queueOpen" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="queueMenu">Queued <span class="queue-count" id="queueCount">0</span></button><button class="queue-send" id="queueSend" type="button" title="Send everything queued to this page&#39;s agent now">Send</button><div class="menu queue-menu" id="queueMenu" role="menu" aria-label="Queued for this page" hidden><div class="menu-label">Queued for this page&#39;s agent</div><div class="queue-list" id="queueList"></div><div class="queue-menu-actions"><button class="button" id="queueMenuSend" type="button" title="Send everything queued to this page&#39;s agent now">Send</button></div></div></div></div><div class="menu threads-menu" id="threadsMenu" role="menu" aria-label="Threads" hidden><div class="threads-menu-head" id="threadsMenuHead"><span class="threads-menu-title">Threads</span><button class="chat-pop-info-toggle" id="threadsInfo" type="button" aria-expanded="false" aria-controls="threadsInfoText" aria-label="About this chat" title="About this chat">${chromeIcons.info}</button></div><p class="chat-pop-info chat-pop-info-top threads-info" id="threadsInfoText" hidden></p><div class="threads-menu-body"><div id="threadsHereLabel" hidden></div><div class="threads-list" id="threadsList"></div><div class="menu-label" id="threadsOtherLabel" hidden>On other pages</div><div class="threads-list" id="threadsOtherList"></div><div class="menu-label threads-archived-label" id="threadsArchivedLabel" hidden>Archived</div><div class="threads-list threads-archived" id="threadsArchivedList"></div></div><form class="threads-new" id="threadsNew" hidden><div class="menu-label">Start a thread on this page</div><textarea id="threadsNewText" rows="1" placeholder="Explore a side idea or clarify something..."></textarea><div class="chat-attachments threads-new-attachments" id="threadsNewAttachments"></div><div class="threads-new-attach-row"><button class="threads-new-attach" id="threadsNewAttach" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg><span>Attach files</span></button><input id="threadsNewAttachInput" type="file" multiple hidden><span class="chat-attachment-notice" id="threadsNewAttachmentNotice" role="status"></span></div><div class="chat-pop-tip"><span>Forks from this session · does not edit the page</span></div><div class="threads-new-agents" id="threadsNewAgents"></div></form><div class="menu-rule"></div><button class="menu-item" id="threadsNotify" type="button" hidden>${chromeIcons.bell}<span>Notify me of replies while I am in another tab</span></button></div></footer>
+<div class="chat-pop" id="chatPop" role="dialog" aria-modal="false" aria-labelledby="chatPopTitle" hidden><div class="chat-pop-head" id="chatPopHead"><button class="chat-pop-back" id="chatPopBack" type="button" hidden>‹ Threads</button><span class="chat-pop-title" id="chatPopTitle"></span><span class="thread-presence" id="chatPopPresence" role="status" aria-live="polite"></span><button class="thread-action" id="chatPopFull" type="button" aria-label="Full screen" aria-pressed="false">${chromeIcons.fullscreen}</button><button class="thread-action" id="chatPopExpand" type="button" aria-label="Open the thread with its page">${chromeIcons.external}</button><button class="thread-action" id="chatPopClose" type="button" aria-label="Minimize">${chromeIcons.minimize}</button></div><button class="chat-pop-info-toggle chat-pop-info-float" id="chatPopInfo" type="button" aria-expanded="false" aria-controls="chatPopInfoText" aria-label="About this chat" title="About this chat">${chromeIcons.info}</button><p class="chat-pop-info chat-pop-info-top" id="chatPopInfoText" hidden></p><div class="chat-pop-log" id="chatPopLog" role="log" aria-live="polite"></div><form class="chat-pop-compose" id="chatPopForm"><textarea id="chatPopInput" rows="1" placeholder="Message this thread..."></textarea><div class="chat-attachments chat-pop-attachments" id="chatPopAttachments"></div><div class="chat-attachment-toolbar chat-pop-attach-bar" id="chatPopAttachBar"><button class="chat-attach chat-pop-attach-text" id="chatPopAttach" type="button">Attach files</button><input id="chatPopAttachInput" type="file" multiple hidden><span class="chat-attachment-notice" id="chatPopAttachmentNotice" role="status"></span></div><div class="chat-pop-tip"><span class="chat-pop-kind" id="chatPopKind"></span></div><div class="chat-pop-actions"><span class="chat-pop-hint" id="chatPopHint" role="status"></span><button class="button" type="submit" id="chatPopSend">Send</button></div></form></div>
 <div class="thread-modal" id="threadModal" role="dialog" aria-modal="false" aria-labelledby="threadModalTitle" hidden><div class="thread-scrim" id="threadScrim"></div><div class="thread-window"><div class="thread-head"><h2 class="thread-title" id="threadModalTitle"></h2><span class="thread-presence" id="threadModalPresence" role="status" aria-live="polite"></span><a class="thread-action" id="threadOpenTab" href="#" target="_blank" rel="noopener" title="Open in its own tab">${chromeIcons.external}</a><button class="thread-action" id="threadMinimize" type="button" title="Minimize - it keeps running, and its tab in the footer tells you when it answers" aria-label="Minimize thread">${chromeIcons.minimize}</button></div><div class="thread-frames" id="threadFrames"></div></div></div>
 <div class="share-overlay" id="shareDialog" role="dialog" aria-modal="true" aria-labelledby="shareTitleText" hidden><form class="share-card" id="shareForm"><div class="share-head"><div><div class="share-kicker">Publish to <a class="share-link" href="https://ht-ml.app" target="_blank" rel="noopener noreferrer">ht-ml.app</a></div><h2 id="shareTitleText">Publish artifact</h2></div><button class="share-close" id="shareClose" type="button" aria-label="Close publish dialog"><svg width="14" height="14" viewBox="0 0 10 10" fill="none" aria-hidden="true" focusable="false"><path d="M1 1L9 9M9 1L1 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div><p class="share-note">ht-ml.app is a separate, third-party hosting service, not part of Review Surface. Publishing sends this artifact to its servers.</p><p class="share-copy">This uploads this artifact to ht-ml.app with local assets inlined. Without a password, the page is PUBLIC and anyone with the link can open it. With a password, the page is PRIVATE and viewers must supply the password to view.</p><p class="share-note">Do not publish secrets. The Review Surface annotation SDK is not included.</p><div class="share-grid"><label>Password (optional)<input id="sharePassword" name="password" type="password" autocomplete="new-password" placeholder="Leave blank for a public page"></label></div><div class="share-status" id="shareStatus" role="status"></div><div class="share-result" id="shareResult" hidden><label>Share URL<div class="share-copy-row"><input id="shareUrl" readonly><button class="share-copy-btn" id="copyShareUrl" type="button">Copy URL</button></div></label><label>Update key (secret)<div class="share-copy-row"><input id="shareUpdateKey" readonly><button class="share-copy-btn" id="copyUpdateKey" type="button">Copy key</button></div></label><p class="share-note">Keep the update key private. ht-ml.app returns it once and it is the only way to update or delete this page later.</p></div><div class="share-actions"><button class="share-cancel" id="shareCancel" type="button">Cancel</button><button class="button" id="sharePublish" type="submit">Publish</button></div></form></div>
 <div class="ended-overlay layout-gate-overlay" id="layoutGateOverlay"${layoutGateHidden} data-state="checking"><img class="layout-gate-ring" src="/hololoop-ring.svg" alt=""><div class="ended-card"><div class="ended-title" id="layoutGateTitle">Checking layout.<br>One moment.</div><p class="ended-copy" id="layoutGateCopy">Review Surface is waiting for fonts and final geometry before revealing this artifact.</p><button class="button ended-action" id="layoutGateAction" type="button">Show anyway</button></div></div>
@@ -3372,7 +3364,7 @@ function serializeModuleHelpers(module) {
  * @param {string} key
  * @param {number} [artifactRevision]
  * @param {string} [artifactLoadToken]
- * @param {{ maxAttachmentCount?: number, maxAttachmentBytes?: number, acceptedImageMime?: string[], acceptsAnyFile?: boolean, annotationActions?: unknown[], hostThemeCss?: string }} [options]
+ * @param {{ maxAttachmentCount?: number, maxAttachmentBytes?: number, acceptedImageMime?: string[], annotationActions?: unknown[], hostThemeCss?: string }} [options]
  */
 export function createSdkJs(
   key,
@@ -3382,7 +3374,6 @@ export function createSdkJs(
     maxAttachmentCount,
     maxAttachmentBytes,
     acceptedImageMime = ACCEPTED_IMAGE_MIME,
-    acceptsAnyFile = true,
     annotationActions = [],
     hostThemeCss = "",
   } = {},
@@ -3401,7 +3392,6 @@ export function createSdkJs(
     maxAttachmentCount: Number.isFinite(maxAttachmentCount) ? maxAttachmentCount : undefined,
     maxAttachmentBytes: Number.isFinite(maxAttachmentBytes) ? maxAttachmentBytes : undefined,
     acceptedImageMime: acceptedImageMime.map(String),
-    acceptsAnyFile: acceptsAnyFile === true,
     annotationActions: normalizeAnnotationActions(annotationActions),
     hostThemeCss: String(hostThemeCss || ""),
   };
@@ -3420,7 +3410,7 @@ const findStableLayoutFindings=${findStableLayoutFindings.toString()};
 const isNearTotalOcclusion=${isNearTotalOcclusion.toString()};
 const attachmentSizeError=${attachmentSizeError.toString()};
 const classifyAttachmentBatch=${classifyAttachmentBatch.toString()};
-const partitionDroppedFiles=${partitionDroppedFiles.toString()};
+const transferredFiles=${transferredFiles.toString()};
 const planClipboardPaste=${planClipboardPaste.toString()};
 const acceptedImageTypes=${acceptedImageTypes.toString()};
 const isTrustedAttachmentResult=${isTrustedAttachmentResult.toString()};

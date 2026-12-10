@@ -136,6 +136,9 @@ export class SessionStore {
       ...(existing.viewed_at ? { viewed_at: existing.viewed_at } : {}),
       // A thread put away by the reader: kept across a reopen, cleared by a new message
       ...(existing.archived ? { archived: true } : {}),
+      ...(Array.isArray(existing.pushed_notes) && existing.pushed_notes.length > 0
+        ? { pushed_notes: existing.pushed_notes }
+        : {}),
       delivery: normalizeDelivery(options.delivery) || normalizeDelivery(existing.delivery) || "poll",
       updated_at: new Date().toISOString(),
     };

@@ -54,8 +54,7 @@ export function fileExtension(name) {
   if (Object.hasOwn(MIME_BY_EXT, ext) || ext === "jpeg" || ext === "meta" || ext === "tmp") return "bin";
   return ext;
 }
-// A display name kept beside the bytes: the base name only, printable, at most 120 characters.
-export function cleanAttachmentName(name) {
+function printableBaseName(name) {
   const base =
     String(name || "")
       .split(/[\\/]/)
@@ -63,8 +62,11 @@ export function cleanAttachmentName(name) {
   return [...base]
     .filter((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127)
     .join("")
-    .trim()
-    .slice(0, 120);
+    .trim();
+}
+// A display name kept beside the bytes: the base name only, printable, at most 120 code points.
+export function cleanAttachmentName(name) {
+  return [...printableBaseName(name)].slice(0, 120).join("");
 }
 
 export const DEFAULT_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MiB per image
@@ -460,7 +462,7 @@ export async function writeAttachment(
   // An image is known by its bytes, as before; anything else is a file, typed by its name
   const detected = detectImageType(buffer);
   const displayName = cleanAttachmentName(name);
-  const ext = detected ? detected.ext : fileExtension(displayName);
+  const ext = detected ? detected.ext : fileExtension(printableBaseName(name));
   const type = detected || { mime: FILE_MIME_BY_EXT[ext] || "application/octet-stream", ext };
   const id = `${crypto.createHash("sha256").update(buffer).digest("hex")}.${type.ext}`;
   const file = attachmentFile(stateDir, key, id);

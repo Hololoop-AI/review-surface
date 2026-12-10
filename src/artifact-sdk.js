@@ -258,7 +258,7 @@ export function isNearTotalOcclusion({ occludedSamples, totalSamples, minSamples
  * @param {number} maxBytes the limit; <= 0 or non-finite means "no client limit"
  * @returns {string} "" if acceptable, else a human-readable error
  */
-export function attachmentSizeError(size, maxBytes, noun = "Image") {
+export function attachmentSizeError(size, maxBytes) {
   const cap = Number(maxBytes);
   if (!Number.isFinite(cap) || cap <= 0) return "";
   const n = Number(size);
@@ -266,31 +266,31 @@ export function attachmentSizeError(size, maxBytes, noun = "Image") {
   // Inlined formatter: a serialized SDK helper may reference only its own args and
   // browser globals, never a non-exported sibling.
   const limit = cap >= 1024 * 1024 ? Math.round(cap / (1024 * 1024)) + " MB" : Math.round(cap / 1024) + " KB";
-  return noun + " is larger than the " + limit + " limit";
+  return "File is larger than the " + limit + " limit";
 }
 
 /**
  * Decide the fate of a whole batch of picked/dropped files in ONE pass, so the card
  * can apply them and render once instead of re-rendering the entire chip DOM per file
- * (O(N²) on a large multi-drop, D7). Each decision is `skip` (wrong mime), `error`
+ * (O(N²) on a large multi-drop, D7). Each decision is `skip` (no file), `error`
  * (over the size limit, with the message), `cap` (would exceed the per-prompt count),
  * or `accept` (carry the file forward to upload). The count cap is honored ACROSS the
  * batch, not reset per file.
  *
  * @param {ArrayLike<any>} files
- * @param {{ currentCount?: number, maxCount?: number, maxBytes?: number, accepted?: Record<string, boolean>, noun?: string }} options
+ * @param {{ currentCount?: number, maxCount?: number, maxBytes?: number }} options
  * @returns {Array<{ kind: string, file?: any, error?: string }>}
  */
 export function classifyAttachmentBatch(files, options = {}) {
-  const { currentCount = 0, maxCount = Infinity, maxBytes = 0, accepted = {} } = options;
+  const { currentCount = 0, maxCount = Infinity, maxBytes = 0 } = options;
   const decisions = [];
   let count = currentCount;
   for (const file of Array.from(files || [])) {
-    if (!file || !accepted[file.type]) {
+    if (!file) {
       decisions.push({ kind: "skip" });
       continue;
     }
-    const error = attachmentSizeError(file.size, maxBytes, options.noun || "Image");
+    const error = attachmentSizeError(file.size, maxBytes);
     if (error) {
       // the chip that says so is named after the file it refused
       decisions.push({ kind: "error", error, file });
@@ -307,55 +307,30 @@ export function classifyAttachmentBatch(files, options = {}) {
 }
 
 /**
- * Split a drop/paste into the images the card can attach and the names of the
- * files it cannot.
- *
- * Both halves are always reported. A mixed drop (a screenshot alongside a PDF)
- * used to accept the images and say nothing about the rest, because the
- * unsupported branch only ran when NO image was found - so the companion files
- * vanished with no feedback. The card attaches what it can and raises a visible
- * error chip for each file it cannot, rather than silently dropping either half.
+ * The files a drop or paste carries. Pasted screenshots arrive as items, not files, in some
+ * browsers, so `.files` alone would attach nothing there.
  *
  * @param {{ files?: ArrayLike<any>, items?: ArrayLike<any> }|null|undefined} dataTransfer
- * @param {Record<string, boolean>} acceptedMime
- * @returns {{ images: any[], unsupported: string[] }}
+ * @returns {any[]}
  */
-export function partitionDroppedFiles(dataTransfer, acceptedMime) {
-  const accepted = acceptedMime || {};
-  const images = [];
-  const unsupported = [];
-  if (!dataTransfer) return { images, unsupported };
+export function transferredFiles(dataTransfer) {
+  if (!dataTransfer) return [];
   const files = Array.from(dataTransfer.files || []).filter(Boolean);
-  for (const file of files) {
-    if (accepted[file.type]) images.push(file);
-    else unsupported.push(file.name || "file");
-  }
-  if (!files.length) {
-    // Pasted screenshots arrive as items, not files, in some browsers.
-    for (const item of Array.from(dataTransfer.items || [])) {
-      if (!item || item.kind !== "file") continue;
-      if (accepted[item.type]) {
-        const file = item.getAsFile();
-        if (file) images.push(file);
-      } else {
-        unsupported.push("file");
-      }
-    }
-  }
-  return { images, unsupported };
+  if (files.length) return files;
+  return Array.from(dataTransfer.items || [])
+    .filter((item) => item && item.kind === "file")
+    .map((item) => item.getAsFile())
+    .filter(Boolean);
 }
 
 /**
- * Build the accepted-image lookups the annotation card needs from the server's
- * `ACCEPTED_IMAGE_MIME` list, threaded in by `createSdkJs`.
- *
- * The card's paste/drop filter and its file picker's `accept` attribute both come
- * from the returned value, so no surface can offer a format another one refuses.
- * The literal is only the unwired fallback (a direct `createArtifactSdk` call in a
- * unit test), matching how the count and byte caps behave.
+ * Build the image lookup the annotation card needs from the server's `ACCEPTED_IMAGE_MIME` list,
+ * threaded in by `createSdkJs`: any file can be attached, and these are the types whose chip
+ * shows a picture. The literal is only the unwired fallback (a direct `createArtifactSdk` call
+ * in a unit test), matching how the count and byte caps behave.
  *
  * @param {string[]|null|undefined} list
- * @returns {{ mimes: string[], accepted: Record<string, boolean>, accept: string }}
+ * @returns {{ mimes: string[], accepted: Record<string, boolean> }}
  */
 export function acceptedImageTypes(list) {
   const named = (Array.isArray(list) ? list : []).map(String).filter(Boolean);
@@ -363,11 +338,11 @@ export function acceptedImageTypes(list) {
   /** @type {Record<string, boolean>} */
   const accepted = {};
   for (const mime of mimes) accepted[mime] = true;
-  return { mimes, accepted, accept: mimes.join(",") };
+  return { mimes, accepted };
 }
 
 /**
- * Split a paste over the annotation textarea into the images it can attach and
+ * Split a paste over the annotation textarea into the files it can attach and
  * whether the browser's own text paste must be preserved.
  *
  * A screenshot pasted alone should not also drop its (usually empty or
@@ -377,21 +352,20 @@ export function acceptedImageTypes(list) {
  *
  * Placeholder text includes the pasted files' own names: Finder/Explorer file
  * copies put the file's name or full path in text/plain, and keeping it would
- * silently paste a filesystem path beside the attached image. Text is kept
- * only when at least one line is not a pasted image's name or path.
+ * silently paste a filesystem path beside the attached file. Text is kept
+ * only when at least one line is not a pasted file's name or path.
  *
  * @param {{ files?: ArrayLike<any>, items?: ArrayLike<any>, getData?: (type: string) => string }|null|undefined} clipboardData
- * @param {Record<string, boolean>} acceptedMime
- * @returns {{ images: any[], keepTextPaste: boolean }}
+ * @returns {{ files: any[], keepTextPaste: boolean }}
  */
-export function planClipboardPaste(clipboardData, acceptedMime) {
-  const { images } = partitionDroppedFiles(clipboardData, acceptedMime);
+export function planClipboardPaste(clipboardData) {
+  const files = transferredFiles(clipboardData);
   const text = clipboardData && clipboardData.getData ? clipboardData.getData("text/plain") : "";
   const lines = String(text)
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  const names = images.map((file) => String((file && file.name) || "")).filter(Boolean);
+  const names = files.map((file) => String((file && file.name) || "")).filter(Boolean);
   const keepTextPaste =
     lines.length > 0 &&
     !(
@@ -400,7 +374,7 @@ export function planClipboardPaste(clipboardData, acceptedMime) {
         names.some((name) => line === name || line.endsWith("/" + name) || line.endsWith("\\" + name)),
       )
     );
-  return { images, keepTextPaste };
+  return { files, keepTextPaste };
 }
 
 /**
@@ -432,19 +406,16 @@ export function isTrustedAttachmentResult(event, context = {}) {
 }
 
 /**
- * @param {{ itemCount?: number, maxCount?: number, capRejected?: boolean, queueBlocked?: boolean, hasPending?: boolean, hasErrors?: boolean, noun?: string }} [state]
+ * @param {{ itemCount?: number, maxCount?: number, capRejected?: boolean, queueBlocked?: boolean, hasPending?: boolean, hasErrors?: boolean }} [state]
  * @returns {string}
  */
 export function deriveAttachmentNoticeState(state = {}) {
   const itemCount = Number(state.itemCount) || 0;
   const maxCount = Number(state.maxCount) || 0;
-  const file = state.noun === "file";
-  if (state.queueBlocked && state.hasPending)
-    return "Waiting for " + (file ? "a file" : "an image") + " to finish uploading…";
-  if (state.queueBlocked && state.hasErrors)
-    return (file ? "A file" : "An image") + " couldn't be attached. Retry or remove it before queuing.";
+  if (state.queueBlocked && state.hasPending) return "Waiting for a file to finish uploading…";
+  if (state.queueBlocked && state.hasErrors) return "A file couldn't be attached. Retry or remove it before queuing.";
   if (state.capRejected && maxCount > 0 && itemCount >= maxCount)
-    return "You can attach up to " + maxCount + " " + (file ? "file" : "image") + (maxCount === 1 ? "" : "s") + ".";
+    return "You can attach up to " + maxCount + " file" + (maxCount === 1 ? "" : "s") + ".";
   return "";
 }
 
@@ -506,7 +477,7 @@ export function annotationActionPrompt(action, note) {
  * @param {number} [artifactRevision]
  * @param {string} [artifactLoadToken]
  * @param {string} [sessionKey]
- * @param {{ maxAttachmentCount?: number, maxAttachmentBytes?: number, acceptedImageMime?: string[], acceptsAnyFile?: boolean, annotationActions?: unknown[], hostThemeCss?: string }} [options]
+ * @param {{ maxAttachmentCount?: number, maxAttachmentBytes?: number, acceptedImageMime?: string[], annotationActions?: unknown[], hostThemeCss?: string }} [options]
  */
 export function createArtifactSdk(
   deriveQueueKey,
@@ -550,13 +521,7 @@ export function createArtifactSdk(
   const ATTACHMENT_MAX_BYTES =
     Number.isFinite(options.maxAttachmentBytes) && options.maxAttachmentBytes > 0 ? options.maxAttachmentBytes : 0;
   const ATTACHMENT_IMAGE_TYPES = acceptedImageTypes(options.acceptedImageMime);
-  // Any file may be attached when the server says so (driver, round 23): every type passes the
-  // card's filters, and only images get a picture on their chip.
-  const ATTACH_ANY_FILE = options.acceptsAnyFile === true;
-  const ATTACHMENT_ACCEPTED_MIME = ATTACH_ANY_FILE
-    ? new Proxy(/** @type {Record<string, boolean>} */ ({}), { get: () => true })
-    : ATTACHMENT_IMAGE_TYPES.accepted;
-  const ATTACH_NOUN = ATTACH_ANY_FILE ? "file" : "image";
+  // Any file may be attached (driver, round 23); only images get a picture on their chip.
   const FILE_GLYPH =
     '<span class="review-surface-attachment-thumb review-surface-attachment-file" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg></span>';
   // Minted once per document load and stamped on every upload, so a result the
@@ -584,12 +549,10 @@ export function createArtifactSdk(
     '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
 
   function attachmentChipHtml(item, index) {
-    const name = escapeAnnotationText(item.name || "image");
+    const name = escapeAnnotationText(item.name || "file");
     const thumb = item.url
       ? '<img class="review-surface-attachment-thumb" src="' + escapeAnnotationText(item.url) + '" alt="">'
-      : ATTACH_ANY_FILE
-        ? FILE_GLYPH
-        : '<span class="review-surface-attachment-thumb review-surface-attachment-thumb-empty" aria-hidden="true"></span>';
+      : FILE_GLYPH;
     let status = "";
     if (item.status === "uploading") status = '<span class="review-surface-attachment-status">Uploading…</span>';
     else if (item.status === "error")
@@ -652,7 +615,6 @@ export function createArtifactSdk(
           queueBlocked,
           hasPending: hasPending(),
           hasErrors: hasErrors(),
-          noun: ATTACH_NOUN,
         }),
       );
       listEl.innerHTML = items.map((item, index) => attachmentChipHtml(item, index)).join("");
@@ -691,7 +653,7 @@ export function createArtifactSdk(
         .catch(() => {
           if (!items.includes(item)) return;
           item.status = "error";
-          item.error = "Could not read image";
+          item.error = "Could not read file";
           render();
         });
     }
@@ -708,8 +670,6 @@ export function createArtifactSdk(
         currentCount: items.length,
         maxCount: ATTACHMENT_MAX_COUNT,
         maxBytes: ATTACHMENT_MAX_BYTES,
-        accepted: ATTACHMENT_ACCEPTED_MIME,
-        noun: ATTACH_ANY_FILE ? "File" : "Image",
       });
       const toUpload = [];
       let added = false;
@@ -720,7 +680,7 @@ export function createArtifactSdk(
           items.push({
             localId: "att-" + ++attachmentLocalCounter,
             file: null,
-            name: decision.file?.name || "image",
+            name: decision.file?.name || "file",
             mime: "",
             status: "error",
             id: "",
@@ -731,7 +691,7 @@ export function createArtifactSdk(
           const item = {
             localId: "att-" + ++attachmentLocalCounter,
             file: decision.file,
-            name: decision.file.name || ATTACH_NOUN,
+            name: decision.file.name || "file",
             mime: decision.file.type || "application/octet-stream",
             status: "uploading",
             id: "",
@@ -761,28 +721,20 @@ export function createArtifactSdk(
       if (items[index] && items[index].file) upload(items[index]);
     }
 
-    // Surface dropped non-images as dismissible UNSUPPORTED_TYPE error chips (no file,
-    // so no thumbnail and no retry) instead of letting the browser open them. Batched:
-    // a mixed drop of many unsupported files pushes all chips, then renders ONCE, so N
-    // rejections cost one DOM rebuild rather than N (D7).
-    function rejectUnsupportedBatch(names) {
-      for (const name of names || []) {
-        items.push({
-          localId: "att-" + ++attachmentLocalCounter,
-          file: null,
-          name: name || "file",
-          mime: "",
-          status: "error",
-          id: "",
-          error: "UNSUPPORTED_TYPE",
-          url: "",
-        });
-      }
-      render();
-    }
-
+    // A drop the card could read nothing from becomes a dismissible UNSUPPORTED_TYPE error chip
+    // (no file, so no thumbnail and no retry) instead of vanishing.
     function rejectUnsupported(name) {
-      rejectUnsupportedBatch([name]);
+      items.push({
+        localId: "att-" + ++attachmentLocalCounter,
+        file: null,
+        name: name || "file",
+        mime: "",
+        status: "error",
+        id: "",
+        error: "UNSUPPORTED_TYPE",
+        url: "",
+      });
+      render();
     }
 
     function handleResult(localId, ok, id, error) {
@@ -839,7 +791,6 @@ export function createArtifactSdk(
     return {
       addFiles,
       rejectUnsupported,
-      rejectUnsupportedBatch,
       handleResult,
       collectReady,
       hasReady,
@@ -2674,7 +2625,7 @@ export function createArtifactSdk(
 
     shadow = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
-    style.textContent = `:host{all:initial;position:fixed;z-index:2147483647;left:0;top:0;color-scheme:dark;--ink-900:#0f1115;--ink-800:#11141a;--ink-700:#171a21;--ink-600:#1c212b;--steel-700:#2a2f3a;--steel-600:#303745;--steel-500:#3c4557;--steel-400:#8c96aa;--steel-300:#aeb6c6;--steel-200:#b9c0cf;--steel-100:#d8deea;--cream-50:#fffbf3;--cream-100:#f7f3ea;--cream-200:#e8e1cf;--brass-500:#f4c95d;--brass-400:#ffd877;--brass-ink:#17130a;--bg:var(--ink-900);--bg-panel:var(--ink-800);--bg-elevated:var(--ink-600);--fg:var(--cream-100);--fg-faint:var(--steel-300);--border:var(--steel-600);--accent:#f4c95d;--accent-hover:#ffd877;--font-sans:Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--font-mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--radius-md:10px;--radius-xl:14px;--shadow-floating:0 20px 70px rgba(0,0,0,.35);font-family:var(--font-sans)}*{box-sizing:border-box}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.review-surface-text-highlight{position:fixed;pointer-events:none;background:color-mix(in srgb,var(--accent) 28%,transparent);border-radius:2px;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}.review-surface-annotation-card{position:fixed;display:flex;flex-direction:column;width:min(320px,calc(100vw - 24px));padding:12px;border-radius:var(--radius-xl);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:14px/1.4 var(--font-sans)}.review-surface-annotation-card>*,.review-surface-card-fields>*{flex:0 0 auto}.review-surface-heading{font-weight:700;margin-bottom:6px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}.review-surface-annotation-card.is-dragging,.review-surface-annotation-card.is-dragging .review-surface-heading{cursor:grabbing}.review-surface-card-fields{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:-4px;padding:4px}.review-surface-report-body,.review-surface-report-done{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}.review-surface-report-notice{min-height:0;overflow-y:auto}.review-surface-annotation-card textarea{width:100%;height:86px;min-height:44px;max-height:min(40vh,260px);resize:vertical;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--fg) 28%,transparent) transparent;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg);color:var(--fg);padding:9px;font:inherit;font-family:var(--font-sans)}.review-surface-card-fields textarea{flex:0 1000 auto}.review-surface-annotation-card textarea::-webkit-scrollbar{width:6px}.review-surface-annotation-card textarea::-webkit-scrollbar-thumb{border-radius:3px;background:color-mix(in srgb,var(--fg) 28%,transparent)}.review-surface-annotation-card textarea::placeholder{color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint{margin-top:8px;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint-alert{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-row{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}.review-surface-annotation-card button{border:0;border-radius:var(--radius-md);padding:8px 10px;font-family:var(--font-sans);font-size:13px;font-weight:700;cursor:pointer}.review-surface-annotation-card button:active{opacity:.85}.review-surface-annotation-card .review-surface-send{background:var(--accent);color:var(--brass-ink)}.review-surface-annotation-card .review-surface-send:hover{background:var(--accent-hover)}.review-surface-annotation-card .review-surface-cancel{background:var(--steel-700);color:var(--fg)}.review-surface-annotation-card .review-surface-action{background:var(--steel-700);color:var(--accent)}.review-surface-annotation-card .review-surface-action:hover{background:var(--steel-600)}.review-surface-annotation-card.is-dropping{outline:2px dashed var(--accent);outline-offset:3px}.review-surface-attachments{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:176px;overflow-y:auto}.review-surface-card-fields .review-surface-attachments{flex:0 1 auto;min-height:26px}.review-surface-attachments[hidden]{display:none}.review-surface-attachment-chip{display:flex;align-items:center;gap:8px;padding:2px 0;font-size:12px}.review-surface-attachment-thumb{width:22px;height:22px;border-radius:5px;object-fit:cover;flex:0 0 auto}.review-surface-attachment-thumb-empty{display:inline-block;background:var(--ink-700)}.review-surface-attachment-file{width:16px;height:16px;margin-left:-2px;display:grid;place-items:center;color:var(--fg-faint)}.review-surface-attachment-body{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}.review-surface-attachment-name{font-size:12px;font-weight:400;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-attachment-status{font-size:11px;color:var(--fg-faint)}.review-surface-attachment-status-error{color:var(--danger-fg,#ff9d7a)}.review-surface-attachment-retry{flex:0 0 auto;padding:4px 8px;font-size:11px;font-weight:700;border-radius:8px;background:var(--steel-700);color:var(--fg);cursor:pointer;border:0}.review-surface-attachment-remove{flex:0 0 auto;margin-left:auto;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0!important;background:transparent!important;color:var(--fg-faint);cursor:pointer;border:0}.review-surface-attachment-remove:hover{color:var(--fg)}.review-surface-attach-row{margin-top:8px}.review-surface-attachments[hidden]+.review-surface-attach-row{margin-top:14px}.review-surface-attach{display:inline-flex;align-items:center;gap:6px;padding:6px 9px!important;background:var(--steel-700)!important;color:var(--fg)!important;font-size:12px!important}.review-surface-attach:hover{background:var(--steel-600)!important}.review-surface-reveal-marker{position:fixed;pointer-events:none;border:2px solid var(--accent);border-radius:4px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 22%,transparent);animation:review-surface-reveal-pulse 2.4s var(--ease,ease-out) forwards}@keyframes review-surface-reveal-pulse{0%{opacity:0}12%{opacity:1}70%{opacity:1}100%{opacity:0}}.review-surface-image-expand{position:fixed;width:32px;height:32px;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--bg-panel) 88%,transparent);color:var(--fg);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)}.review-surface-image-expand:hover{color:var(--accent);border-color:var(--accent)}.review-surface-image-expand[hidden],.review-surface-lightbox[hidden]{display:none}.review-surface-lightbox{position:fixed;left:0;top:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;padding:2vmin;background:rgba(0,0,0,.86);cursor:zoom-out;overscroll-behavior:contain;touch-action:pinch-zoom}.review-surface-lightbox img{width:100%;height:100%;object-fit:contain;border-radius:4px;box-shadow:var(--shadow-floating)}.review-surface-annotation-card.is-nudged{animation:review-surface-nudge .32s ease-out}@keyframes review-surface-nudge{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}.review-surface-note-marker{position:absolute;width:14px;height:14px;padding:0;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--accent);cursor:pointer;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));opacity:.9}.review-surface-note-marker:hover,.review-surface-note-marker[aria-expanded=true],.review-surface-note-marker.is-active{opacity:1;transform:scale(1.15)}.review-surface-note-preview{position:fixed;width:min(300px,calc(100vw - 24px));max-height:min(320px,calc(100vh - 24px));overflow:auto;padding:8px;border-radius:var(--radius-md);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:13px/1.4 var(--font-sans)}.review-surface-note-preview[hidden],.review-surface-note-marker[hidden]{display:none}.review-surface-note-row{display:block;padding:4px 2px}.review-surface-note-row+.review-surface-note-row{border-top:1px solid var(--border)}.review-surface-note-text{white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-note-row{position:relative;padding-right:22px;cursor:pointer;border-radius:6px}.review-surface-note-row:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-note-row .review-surface-note-edit{position:absolute;top:3px;right:0;width:20px;height:20px;display:grid;place-items:center;border:0;border-radius:5px;padding:0;background:transparent;color:var(--fg-faint);cursor:pointer}.review-surface-note-row .review-surface-note-edit:hover,.review-surface-note-row .review-surface-note-edit:focus-visible{color:var(--accent)}.review-surface-report-card{--accent:var(--report);--accent-hover:var(--report);border-color:var(--report);overflow:hidden}.review-surface-report-card :focus-visible{outline:2px solid var(--report);outline-offset:2px}.review-surface-report-card textarea:focus{outline:none;border-color:color-mix(in srgb,var(--report) 60%,var(--border))}.review-surface-report-heading{display:flex;align-items:center;gap:7px;min-width:0}.review-surface-report-icon{display:flex;flex:0 0 auto;color:var(--report)}.review-surface-report-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.review-surface-report-question{margin-top:10px;font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--fg-faint)}.review-surface-report-choices{display:inline-flex;align-self:flex-start;max-width:100%;margin-top:5px;border:1px solid var(--border);border-radius:8px;overflow:hidden}.review-surface-annotation-card .review-surface-report-choice{flex:0 1 auto;min-width:0;margin:0;padding:5px 12px;border:0;border-radius:0;background:transparent;color:var(--fg);font-size:12.5px;font-weight:400;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-annotation-card .review-surface-report-choice+.review-surface-report-choice{border-left:1px solid var(--border)}.review-surface-annotation-card .review-surface-report-choice:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-annotation-card .review-surface-report-choice[aria-checked=true]{background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report);font-weight:600}.review-surface-annotation-card .review-surface-report-choice:focus-visible{outline:2px solid var(--report);outline-offset:-2px}.review-surface-report-says{margin-top:4px;font-size:11px;color:var(--fg-faint)}.review-surface-report-says[hidden]{display:none}.review-surface-report-picture{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:12px;cursor:pointer}.review-surface-report-picture input{margin:0;accent-color:var(--report)}.review-surface-report-foot,.review-surface-report-row{display:flex;align-items:center;gap:8px;margin-top:10px}.review-surface-report-foot{flex-wrap:wrap;row-gap:6px}.review-surface-report-row{justify-content:flex-end}.review-surface-report-hint{flex:1 1 auto;min-width:0;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-report-foot .review-surface-report-plain{margin-left:auto}.review-surface-report-hint.is-error{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main,.review-surface-annotation-card .review-surface-report-plain{flex:0 0 auto;display:inline-block;margin:0;border-radius:8px;padding:6px 12px;font-family:var(--font-sans);font-size:13px;line-height:1.4;text-decoration:none;cursor:pointer}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main{padding:6px 14px;font-weight:600;border:1px solid var(--report);background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report)}.review-surface-annotation-card .review-surface-report-send:hover:not(:disabled),.review-surface-annotation-card .review-surface-report-main:hover{background:color-mix(in srgb,var(--report) 22%,transparent)}.review-surface-annotation-card .review-surface-report-send:disabled{opacity:.45;cursor:not-allowed}.review-surface-annotation-card .review-surface-report-plain{font-weight:400;border:1px solid var(--border);background:transparent;color:var(--fg)}.review-surface-annotation-card .review-surface-report-plain:hover{border-color:var(--fg-faint)}.review-surface-report-notice{margin-top:2px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-report-countdown{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--report);transform-origin:left center;animation:review-surface-report-countdown var(--report-countdown,8s) linear forwards;transition:translate .18s ease}.review-surface-report-countdown.is-held{animation-play-state:paused;translate:0 100%}@media (prefers-reduced-motion:reduce){.review-surface-report-countdown{transition:none}.review-surface-report-countdown.is-held{translate:none}}@keyframes review-surface-report-countdown{from{transform:scaleX(1)}to{transform:scaleX(0)}}`;
+    style.textContent = `:host{all:initial;position:fixed;z-index:2147483647;left:0;top:0;color-scheme:dark;--ink-900:#0f1115;--ink-800:#11141a;--ink-700:#171a21;--ink-600:#1c212b;--steel-700:#2a2f3a;--steel-600:#303745;--steel-500:#3c4557;--steel-400:#8c96aa;--steel-300:#aeb6c6;--steel-200:#b9c0cf;--steel-100:#d8deea;--cream-50:#fffbf3;--cream-100:#f7f3ea;--cream-200:#e8e1cf;--brass-500:#f4c95d;--brass-400:#ffd877;--brass-ink:#17130a;--bg:var(--ink-900);--bg-panel:var(--ink-800);--bg-elevated:var(--ink-600);--fg:var(--cream-100);--fg-faint:var(--steel-300);--border:var(--steel-600);--accent:#f4c95d;--accent-hover:#ffd877;--font-sans:Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--font-mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--radius-md:10px;--radius-xl:14px;--shadow-floating:0 20px 70px rgba(0,0,0,.35);font-family:var(--font-sans)}*{box-sizing:border-box}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.review-surface-text-highlight{position:fixed;pointer-events:none;background:color-mix(in srgb,var(--accent) 28%,transparent);border-radius:2px;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}.review-surface-annotation-card{position:fixed;display:flex;flex-direction:column;width:min(320px,calc(100vw - 24px));padding:12px;border-radius:var(--radius-xl);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:14px/1.4 var(--font-sans)}.review-surface-annotation-card>*,.review-surface-card-fields>*{flex:0 0 auto}.review-surface-heading{font-weight:700;margin-bottom:6px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}.review-surface-annotation-card.is-dragging,.review-surface-annotation-card.is-dragging .review-surface-heading{cursor:grabbing}.review-surface-card-fields{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:-4px;padding:4px}.review-surface-report-body,.review-surface-report-done{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}.review-surface-report-notice{min-height:0;overflow-y:auto}.review-surface-annotation-card textarea{width:100%;height:86px;min-height:44px;max-height:min(40vh,260px);resize:vertical;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--fg) 28%,transparent) transparent;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg);color:var(--fg);padding:9px;font:inherit;font-family:var(--font-sans)}.review-surface-card-fields textarea{flex:0 1000 auto}.review-surface-annotation-card textarea::-webkit-scrollbar{width:6px}.review-surface-annotation-card textarea::-webkit-scrollbar-thumb{border-radius:3px;background:color-mix(in srgb,var(--fg) 28%,transparent)}.review-surface-annotation-card textarea::placeholder{color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint{margin-top:8px;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint-alert{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-row{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}.review-surface-annotation-card button{border:0;border-radius:var(--radius-md);padding:8px 10px;font-family:var(--font-sans);font-size:13px;font-weight:700;cursor:pointer}.review-surface-annotation-card button:active{opacity:.85}.review-surface-annotation-card .review-surface-send{background:var(--accent);color:var(--brass-ink)}.review-surface-annotation-card .review-surface-send:hover{background:var(--accent-hover)}.review-surface-annotation-card .review-surface-cancel{background:var(--steel-700);color:var(--fg)}.review-surface-annotation-card .review-surface-action{background:var(--steel-700);color:var(--accent)}.review-surface-annotation-card .review-surface-action:hover{background:var(--steel-600)}.review-surface-annotation-card.is-dropping{outline:2px dashed var(--accent);outline-offset:3px}.review-surface-attachments{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:176px;overflow-y:auto}.review-surface-card-fields .review-surface-attachments{flex:0 1 auto;min-height:26px}.review-surface-attachments[hidden]{display:none}.review-surface-attachment-chip{display:flex;align-items:center;gap:8px;padding:2px 0;font-size:12px}.review-surface-attachment-thumb{width:22px;height:22px;border-radius:5px;object-fit:cover;flex:0 0 auto}.review-surface-attachment-file{width:16px;height:16px;margin-left:-2px;display:grid;place-items:center;color:var(--fg-faint)}.review-surface-attachment-body{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}.review-surface-attachment-name{font-size:12px;font-weight:400;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-attachment-status{font-size:11px;color:var(--fg-faint)}.review-surface-attachment-status-error{color:var(--danger-fg,#ff9d7a)}.review-surface-attachment-retry{flex:0 0 auto;padding:4px 8px;font-size:11px;font-weight:700;border-radius:8px;background:var(--steel-700);color:var(--fg);cursor:pointer;border:0}.review-surface-attachment-remove{flex:0 0 auto;margin-left:auto;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0!important;background:transparent!important;color:var(--fg-faint);cursor:pointer;border:0}.review-surface-attachment-remove:hover{color:var(--fg)}.review-surface-attach-row{margin-top:8px}.review-surface-attachments[hidden]+.review-surface-attach-row{margin-top:14px}.review-surface-attach{display:inline-flex;align-items:center;gap:6px;padding:6px 9px!important;background:var(--steel-700)!important;color:var(--fg)!important;font-size:12px!important}.review-surface-attach:hover{background:var(--steel-600)!important}.review-surface-reveal-marker{position:fixed;pointer-events:none;border:2px solid var(--accent);border-radius:4px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 22%,transparent);animation:review-surface-reveal-pulse 2.4s var(--ease,ease-out) forwards}@keyframes review-surface-reveal-pulse{0%{opacity:0}12%{opacity:1}70%{opacity:1}100%{opacity:0}}.review-surface-image-expand{position:fixed;width:32px;height:32px;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--bg-panel) 88%,transparent);color:var(--fg);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)}.review-surface-image-expand:hover{color:var(--accent);border-color:var(--accent)}.review-surface-image-expand[hidden],.review-surface-lightbox[hidden]{display:none}.review-surface-lightbox{position:fixed;left:0;top:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;padding:2vmin;background:rgba(0,0,0,.86);cursor:zoom-out;overscroll-behavior:contain;touch-action:pinch-zoom}.review-surface-lightbox img{width:100%;height:100%;object-fit:contain;border-radius:4px;box-shadow:var(--shadow-floating)}.review-surface-annotation-card.is-nudged{animation:review-surface-nudge .32s ease-out}@keyframes review-surface-nudge{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}.review-surface-note-marker{position:absolute;width:14px;height:14px;padding:0;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--accent);cursor:pointer;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));opacity:.9}.review-surface-note-marker:hover,.review-surface-note-marker[aria-expanded=true],.review-surface-note-marker.is-active{opacity:1;transform:scale(1.15)}.review-surface-note-preview{position:fixed;width:min(300px,calc(100vw - 24px));max-height:min(320px,calc(100vh - 24px));overflow:auto;padding:8px;border-radius:var(--radius-md);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:13px/1.4 var(--font-sans)}.review-surface-note-preview[hidden],.review-surface-note-marker[hidden]{display:none}.review-surface-note-row{display:block;padding:4px 2px}.review-surface-note-row+.review-surface-note-row{border-top:1px solid var(--border)}.review-surface-note-text{white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-note-row{position:relative;padding-right:22px;cursor:pointer;border-radius:6px}.review-surface-note-row:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-note-row .review-surface-note-edit{position:absolute;top:3px;right:0;width:20px;height:20px;display:grid;place-items:center;border:0;border-radius:5px;padding:0;background:transparent;color:var(--fg-faint);cursor:pointer}.review-surface-note-row .review-surface-note-edit:hover,.review-surface-note-row .review-surface-note-edit:focus-visible{color:var(--accent)}.review-surface-report-card{--accent:var(--report);--accent-hover:var(--report);border-color:var(--report);overflow:hidden}.review-surface-report-card :focus-visible{outline:2px solid var(--report);outline-offset:2px}.review-surface-report-card textarea:focus{outline:none;border-color:color-mix(in srgb,var(--report) 60%,var(--border))}.review-surface-report-heading{display:flex;align-items:center;gap:7px;min-width:0}.review-surface-report-icon{display:flex;flex:0 0 auto;color:var(--report)}.review-surface-report-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.review-surface-report-question{margin-top:10px;font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--fg-faint)}.review-surface-report-choices{display:inline-flex;align-self:flex-start;max-width:100%;margin-top:5px;border:1px solid var(--border);border-radius:8px;overflow:hidden}.review-surface-annotation-card .review-surface-report-choice{flex:0 1 auto;min-width:0;margin:0;padding:5px 12px;border:0;border-radius:0;background:transparent;color:var(--fg);font-size:12.5px;font-weight:400;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-annotation-card .review-surface-report-choice+.review-surface-report-choice{border-left:1px solid var(--border)}.review-surface-annotation-card .review-surface-report-choice:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-annotation-card .review-surface-report-choice[aria-checked=true]{background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report);font-weight:600}.review-surface-annotation-card .review-surface-report-choice:focus-visible{outline:2px solid var(--report);outline-offset:-2px}.review-surface-report-says{margin-top:4px;font-size:11px;color:var(--fg-faint)}.review-surface-report-says[hidden]{display:none}.review-surface-report-picture{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:12px;cursor:pointer}.review-surface-report-picture input{margin:0;accent-color:var(--report)}.review-surface-report-foot,.review-surface-report-row{display:flex;align-items:center;gap:8px;margin-top:10px}.review-surface-report-foot{flex-wrap:wrap;row-gap:6px}.review-surface-report-row{justify-content:flex-end}.review-surface-report-hint{flex:1 1 auto;min-width:0;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-report-foot .review-surface-report-plain{margin-left:auto}.review-surface-report-hint.is-error{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main,.review-surface-annotation-card .review-surface-report-plain{flex:0 0 auto;display:inline-block;margin:0;border-radius:8px;padding:6px 12px;font-family:var(--font-sans);font-size:13px;line-height:1.4;text-decoration:none;cursor:pointer}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main{padding:6px 14px;font-weight:600;border:1px solid var(--report);background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report)}.review-surface-annotation-card .review-surface-report-send:hover:not(:disabled),.review-surface-annotation-card .review-surface-report-main:hover{background:color-mix(in srgb,var(--report) 22%,transparent)}.review-surface-annotation-card .review-surface-report-send:disabled{opacity:.45;cursor:not-allowed}.review-surface-annotation-card .review-surface-report-plain{font-weight:400;border:1px solid var(--border);background:transparent;color:var(--fg)}.review-surface-annotation-card .review-surface-report-plain:hover{border-color:var(--fg-faint)}.review-surface-report-notice{margin-top:2px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-report-countdown{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--report);transform-origin:left center;animation:review-surface-report-countdown var(--report-countdown,8s) linear forwards;transition:translate .18s ease}.review-surface-report-countdown.is-held{animation-play-state:paused;translate:0 100%}@media (prefers-reduced-motion:reduce){.review-surface-report-countdown{transition:none}.review-surface-report-countdown.is-held{translate:none}}@keyframes review-surface-report-countdown{from{transform:scaleX(1)}to{transform:scaleX(0)}}`;
     // The host's theme (createSdkJs's hostThemeCss) comes last so its custom properties win.
     style.textContent += String(options.hostThemeCss || "");
     shadow.appendChild(style);
@@ -3106,14 +3057,10 @@ export function createArtifactSdk(
       placeholder +
       '"></textarea><div class="review-surface-attachments" data-attachments hidden></div>' +
       '<div class="review-surface-attach-row"><button class="review-surface-attach" type="button">' +
-      (ATTACH_ANY_FILE
-        ? // the fleet's New work paperclip, and words that say any file goes (driver, round 23)
-          '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg><span>Attach files</span>'
-        : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg><span>Attach image</span>') +
+      // the fleet's New work paperclip, and words that say any file goes (driver, round 23)
+      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg><span>Attach files</span>' +
       "</button>" +
-      '<input class="review-surface-attach-input" type="file"' +
-      (ATTACH_ANY_FILE ? "" : ' accept="' + ATTACHMENT_IMAGE_TYPES.accept + '"') +
-      " multiple hidden></div></div>" +
+      '<input class="review-surface-attach-input" type="file" multiple hidden></div></div>' +
       '<div class="review-surface-hint"></div><div class="review-surface-row"><button class="review-surface-cancel" type="button">Cancel</button>' +
       annotationActions
         .map(
@@ -3181,12 +3128,12 @@ export function createArtifactSdk(
       attachInput.value = "";
     });
     textarea.addEventListener("paste", (event) => {
-      const { images, keepTextPaste } = planClipboardPaste(event.clipboardData, ATTACHMENT_ACCEPTED_MIME);
-      if (images.length && attachments.addFiles(images) && !keepTextPaste) event.preventDefault();
+      const { files, keepTextPaste } = planClipboardPaste(event.clipboardData);
+      if (files.length && attachments.addFiles(files) && !keepTextPaste) event.preventDefault();
     });
     card.addEventListener("dragover", (event) => {
       // Accept ANY file drag so the drop lands on the card (and is preventable)
-      // instead of the browser navigating to a dropped non-image.
+      // instead of the browser navigating to the dropped file.
       if (dataTransferHasFiles(event.dataTransfer)) {
         event.preventDefault();
         card.classList.add("is-dropping");
@@ -3196,19 +3143,14 @@ export function createArtifactSdk(
       if (event.target === card) card.classList.remove("is-dropping");
     });
     card.addEventListener("drop", (event) => {
-      // Intercept every drop over the card so a dropped PDF/other file can never
-      // navigate the frame away, then partial-accept: attach the images and raise
-      // one UNSUPPORTED_TYPE chip per file that cannot be attached.
+      // Intercept every drop over the card so a dropped file can never navigate the frame away.
       event.preventDefault();
       card.classList.remove("is-dropping");
-      const { images, unsupported } = partitionDroppedFiles(event.dataTransfer, ATTACHMENT_ACCEPTED_MIME);
-      if (images.length) attachments.addFiles(images);
-      if (unsupported.length) attachments.rejectUnsupportedBatch(unsupported);
+      const files = transferredFiles(event.dataTransfer);
+      if (files.length) attachments.addFiles(files);
       // Some drags expose no enumerable files or items (only a "Files" type hint),
-      // so nothing can be partitioned; still tell the user the drop was refused.
-      if (!images.length && !unsupported.length && dataTransferHasFiles(event.dataTransfer)) {
-        attachments.rejectUnsupported("file");
-      }
+      // so there is nothing to attach; still tell the user the drop was refused.
+      else if (dataTransferHasFiles(event.dataTransfer)) attachments.rejectUnsupported("file");
     });
 
     // Try to queue the card. Returns true only if a prompt was actually queued, so
@@ -3871,23 +3813,19 @@ export function createArtifactSdk(
   let previewFor = null;
   let previewPinned = false;
   let markerFrame = 0;
-  // Threads started on the page (driver, 9-10 Dec 2026): two bubbles, a conversation.
-  // - On an element: one marker per element, just left of its annotations' marker, whatever the
-  //   number of threads on it; never scattered by where each was clicked.
-  // - On the page as a whole: one marker per thread, at its place, which can be dragged; the card
-  //   opens beside it, and moving the card moves it.
+  // Threads started on an element (driver, 9-10 Dec 2026): two bubbles, a conversation. One marker
+  // per element, just left of its annotations' marker, whatever the number of threads on it; never
+  // scattered by where each was clicked.
   // Hovering shows each thread's opening message; a click opens the thread (or, with several, the
   // preview lists them to pick from).
-  /** @type {{ key: string, selector: string, preview: string, point: { x: number, y: number } | null }[]} */
+  /** @type {{ key: string, selector: string, preview: string }[]} */
   let threadMarkers = [];
-  /** @type {{ el: HTMLButtonElement, selector: string, threads: typeof threadMarkers, free: boolean }[]} */
+  /** @type {{ el: HTMLButtonElement, selector: string, threads: typeof threadMarkers }[]} */
   let threadMarkerEls = [];
   /** @type {HTMLDivElement | null} */
   let threadPreview = null;
   const THREAD_MARKER_ICON =
     '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>';
-  // the page as a whole, however the selector names it ("body", "html > body")
-  const wholePage = (/** @type {string} */ selector) => /^(html|body|html\s*>\s*body)$/i.test(String(selector).trim());
   function setThreadMarkers(list) {
     threadMarkers = (Array.isArray(list) ? list : [])
       .filter((m) => m && typeof m.key === "string" && /^[0-9a-f]{16}$/.test(m.key) && typeof m.selector === "string")
@@ -3895,7 +3833,6 @@ export function createArtifactSdk(
         key: m.key,
         selector: m.selector,
         preview: String(m.preview || m.title || "Thread").slice(0, 200),
-        point: m.point && Number.isFinite(Number(m.point.x)) ? { x: Number(m.point.x), y: Number(m.point.y) } : null,
       }));
     for (const item of threadMarkerEls) item.el.remove();
     threadMarkerEls = [];
@@ -3904,15 +3841,11 @@ export function createArtifactSdk(
     const root = ensureMarkerRoot();
     /** @type {Map<string, typeof threadMarkers>} */
     const onElements = new Map();
-    const free = [];
     for (const m of threadMarkers) {
-      if (wholePage(m.selector) && m.point) free.push(m);
-      else {
-        if (!onElements.has(m.selector)) onElements.set(m.selector, []);
-        onElements.get(m.selector)?.push(m);
-      }
+      if (!onElements.has(m.selector)) onElements.set(m.selector, []);
+      onElements.get(m.selector)?.push(m);
     }
-    const make = (/** @type {typeof threadMarkers} */ threads, selector, isFree) => {
+    const make = (/** @type {typeof threadMarkers} */ threads, selector) => {
       const marker = document.createElement("button");
       marker.type = "button";
       marker.className = "review-surface-note-marker review-surface-thread-marker";
@@ -3921,7 +3854,7 @@ export function createArtifactSdk(
         "aria-label",
         threads.length === 1 ? "Thread: " + threads[0].preview : threads.length + " threads here",
       );
-      const item = { el: marker, selector, threads, free: isFree };
+      const item = { el: marker, selector, threads };
       marker.addEventListener("mouseenter", () => {
         if (activeThreadKey && item.threads.some((m) => m.key === activeThreadKey)) return;
         if (threadPreviewPinned() && threadPreviewItem === item) return;
@@ -3939,61 +3872,16 @@ export function createArtifactSdk(
       root.appendChild(marker);
       threadMarkerEls.push(item);
     };
-    for (const [selector, threads] of onElements) make(threads, selector, false);
-    for (const m of free) make([m], m.selector, true);
+    for (const [selector, threads] of onElements) make(threads, selector);
     placeThreadMarkers();
     setActiveThread(activeThreadKey);
   }
-  // A click opens (one thread) or lists (several); a free marker can also be dragged to a new place.
+  // A click opens (one thread) or lists (several).
   function wireThreadMarker(item) {
     const marker = item.el;
-    /** @type {{ id: number, x: number, y: number, left: number, top: number, moved: boolean } | null} */
-    let drag = null;
-    marker.addEventListener("pointerdown", (event) => {
-      if (!item.free || event.button !== 0) return;
-      drag = {
-        id: event.pointerId,
-        x: event.clientX,
-        y: event.clientY,
-        left: parseFloat(marker.style.left) || 0,
-        top: parseFloat(marker.style.top) || 0,
-        moved: false,
-      };
-      marker.setPointerCapture?.(event.pointerId);
-    });
-    marker.addEventListener("pointermove", (event) => {
-      if (!drag || event.pointerId !== drag.id) return;
-      const dx = event.clientX - drag.x;
-      const dy = event.clientY - drag.y;
-      if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
-      drag.moved = true;
-      hideThreadPreview();
-      marker.style.left = Math.max(2, drag.left + dx) + "px";
-      marker.style.top = Math.max(2, drag.top + dy) + "px";
-    });
-    const end = (event) => {
-      if (!drag || event.pointerId !== drag.id) return;
-      const moved = drag.moved;
-      drag = null;
-      marker.releasePointerCapture?.(event.pointerId);
-      if (!moved) return;
-      const point = {
-        x: Math.round((parseFloat(marker.style.left) || 0) + 7),
-        y: Math.round((parseFloat(marker.style.top) || 0) + 7),
-      };
-      item.threads[0].point = point;
-      marker.dataset.dragged = "1";
-      postArtifactMessage("review-surface:threadMarkerMoved", { key: item.threads[0].key, point });
-    };
-    marker.addEventListener("pointerup", end);
-    marker.addEventListener("pointercancel", end);
     marker.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (marker.dataset.dragged) {
-        delete marker.dataset.dragged;
-        return;
-      }
       if (item.threads.length === 1) {
         hideThreadPreview();
         postArtifactMessage("review-surface:openThread", { key: item.threads[0].key });
@@ -4192,22 +4080,8 @@ export function createArtifactSdk(
     hideThreadPreview();
   }
   function placeThreadMarkers() {
-    // two whole-page threads started at the same spot sit side by side, not on top of each other
-    const taken = new Set();
     for (const item of threadMarkerEls) {
       const marker = item.el;
-      if (item.free) {
-        const point = item.threads[0].point;
-        if (!point) continue;
-        marker.hidden = false;
-        let left = Math.max(2, point.x - 7);
-        const top = Math.max(2, point.y - 7);
-        while (taken.has(Math.round(left / 4) + ":" + Math.round(top / 4))) left += 18;
-        taken.add(Math.round(left / 4) + ":" + Math.round(top / 4));
-        marker.style.left = left + "px";
-        marker.style.top = top + "px";
-        continue;
-      }
       const target = safeQuerySelector(item.selector);
       const rect = target instanceof Element ? target.getBoundingClientRect() : null;
       marker.hidden = !rect || (rect.width === 0 && rect.height === 0);

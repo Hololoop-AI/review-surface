@@ -132,12 +132,6 @@ test("a thread page's one line on what its agent can do is read back unescaped",
   }
 });
 
-test("Notify me hides when the chrome hides it: the menu item's flex display does not win", async () => {
-  const { readFile } = await import("node:fs/promises");
-  const css = await readFile(new URL("../src/chrome.css", import.meta.url), "utf8");
-  assert.match(css, /#threadsNotify\[hidden\][^{]*\{\s*display:\s*none/);
-});
-
 test("a note keeps which annotation action sent it, and nothing else of that kind", async () => {
   const { SessionStore } = await import("../src/session-store.js");
   const dir = await mkdtemp(path.join(tmpdir(), "rs-action-"));

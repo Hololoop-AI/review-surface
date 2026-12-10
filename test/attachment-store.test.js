@@ -711,3 +711,16 @@ test("a file that is not an image is kept under its name's extension, typed as a
     assert.match((await writeAttachment(dir, KEY, Buffer.from("no name given here"), {})).id, /\.bin$/);
   });
 });
+
+test("a file name longer than the kept display name still types the file and is cut on a whole character", async () => {
+  await withTempDir(async (dir) => {
+    // 119 letters, then an emoji (two UTF-16 units) straddling the 120th, then the extension
+    const name = "a".repeat(119) + "\u{1F600}" + "tail.pdf";
+    const stored = await writeAttachment(dir, KEY, Buffer.from("%PDF-1.4 long name"), { name });
+    assert.match(stored.id, /^[0-9a-f]{64}\.pdf$/);
+    assert.equal(stored.mime, "application/pdf");
+    assert.equal(stored.name, "a".repeat(119) + "\u{1F600}");
+    assert.equal(stored.name.isWellFormed(), true);
+    assert.doesNotThrow(() => encodeURIComponent(stored.name));
+  });
+});

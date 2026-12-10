@@ -1624,6 +1624,10 @@ function pastedImage(name = "clipboard.png") {
   };
 }
 
+function pastedFile(name, type) {
+  return { ...pastedImage(name), type };
+}
+
 function clipboardEvent(file, text = "") {
   return {
     clipboardData: { files: [file], getData: (type) => (type === "text/plain" ? text : "") },
@@ -1720,20 +1724,17 @@ test("Conversation attaches a screenshot exposed only through clipboard items", 
   assert.deepEqual(chrome.queued()[0].attachments, [{ id, name: "screenshot.png" }]);
 });
 
-test("a paste with only unsupported clipboard flavors raises no chip and keeps the text", async () => {
-  // Office and macOS pastes routinely expose stray non-image file flavors
-  // (image/tiff, application/*) beside the text the user actually copied. The
-  // annotation card's paste deliberately raises no chip for those, and the
-  // composer must match: a chip here would block sending until it is found and
-  // removed, for a paste the user perceives as plain text.
+test("a pasted file that is not an image attaches, and the copied text still lands", async () => {
   const chrome = await createChromeHarness({
     sessionData: { ...defaultSessionData, attachmentMaxBytes: 1024, attachmentMaxCount: 4 },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ attachment: { id: "8".repeat(64) + ".pdf" } }) }),
   });
-  const event = clipboardItemsEvent([{ name: "notes.pdf", type: "application/pdf", size: 20 }], "the copied text");
+  const event = clipboardItemsEvent([pastedFile("notes.pdf", "application/pdf")], "the copied text");
 
   chrome.element("chatInput").dispatch("paste", event);
+  await flushPromises();
 
-  assert.equal(chrome.element("chatAttachments").innerHTML, "");
+  assert.match(chrome.element("chatAttachments").innerHTML, /notes\.pdf/);
   assert.equal(event.defaultPrevented, false, "the browser's own text paste must still land");
 });
 
@@ -1850,17 +1851,29 @@ test("the composer attaches an image type the server declares", async () => {
   assert.deepEqual(chrome.queued()[0].attachments, [{ id, name: "next.avif" }]);
 });
 
-test("the composer refuses an image type the server does not declare", async () => {
+test("a file that is not a declared image attaches under its name, with no picture", async () => {
+  const id = "4".repeat(64) + ".pdf";
+  const uploads = [];
   const chrome = await createChromeHarness({
-    sessionData: { ...defaultSessionData, attachmentMaxBytes: 1024, attachmentAcceptedMime: ["image/avif"] },
+    sessionData: { ...defaultSessionData, attachmentMaxBytes: 1024 },
+    fetchImpl: async (url) => {
+      uploads.push(String(url));
+      return { ok: true, json: async () => ({ attachment: { id } }) };
+    },
   });
 
-  chrome.element("chatAttachInput").files = [pastedImage("legacy.png")];
+  chrome.element("chatAttachInput").files = [pastedFile("plan.pdf", "application/pdf")];
   chrome.element("chatAttachInput").dispatch("change");
+  await flushPromises();
+  await flushPromises();
 
   const chips = chrome.element("chatAttachments").innerHTML;
-  assert.match(chips, /legacy\.png/);
-  assert.match(chips, /data-error="UNSUPPORTED_TYPE"/);
+  assert.match(chips, /plan\.pdf/);
+  assert.doesNotMatch(chips, /<img/);
+  assert.doesNotMatch(chips, /data-error=/);
+  assert.deepEqual(uploads, ["/api/abc/attachments"]);
+  chrome.element("send").click();
+  assert.deepEqual(chrome.queued()[0].attachments, [{ id, name: "plan.pdf" }]);
 });
 
 test("Conversation preserves text from a mixed text and image paste", async () => {
@@ -1955,21 +1968,6 @@ test("Conversation file picker uploads selected images", async () => {
 
   assert.match(chrome.element("chatAttachments").innerHTML, /picked\.png/);
   assert.equal(chrome.element("chatAttachInput").value, "");
-});
-
-test("the Conversation picker explains unsupported file types", async () => {
-  // An explicit pick is a deliberate act, so it earns an honest refusal chip -
-  // unlike a paste, whose stray non-image flavors stay silent.
-  const chrome = await createChromeHarness({
-    sessionData: { ...defaultSessionData, attachmentMaxBytes: 1024, attachmentMaxCount: 4 },
-  });
-  chrome.element("chatAttachInput").files = [{ name: "picked.gif", type: "image/gif", size: 20 }];
-  chrome.element("chatAttachInput").dispatch("change");
-
-  const chips = chrome.element("chatAttachments").innerHTML;
-  assert.match(chips, /picked\.gif/);
-  assert.match(chips, /Unsupported file type\. Use PNG, JPEG, or WEBP\./);
-  assert.match(chips, /data-error="UNSUPPORTED_TYPE"/);
 });
 
 test("Conversation removal cancels an upload before its bytes reach the server", async () => {
@@ -2077,7 +2075,7 @@ test("a blocked send outranks the attachment count notice", async () => {
 
   // The failed chip still occupies the one slot, so the next paste trips the cap.
   chrome.element("chatInput").dispatch("paste", clipboardEvent(pastedImage("extra.png")));
-  assert.match(chrome.element("chatAttachmentNotice").textContent, /up to 1 image\./i);
+  assert.match(chrome.element("chatAttachmentNotice").textContent, /up to 1 file\./i);
 
   // Send is refused because of the ERROR, not the cap - the notice must name the
   // condition the user has to clear, or Send looks dead for no stated reason.
@@ -2085,17 +2083,6 @@ test("a blocked send outranks the attachment count notice", async () => {
 
   assert.deepEqual(chrome.queued(), []);
   assert.match(chrome.element("chatAttachmentNotice").textContent, /retry or remove/i);
-});
-
-test("the composer names the server's accepted types when it refuses a file", async () => {
-  const chrome = await createChromeHarness({
-    sessionData: { ...defaultSessionData, attachmentAcceptedMime: ["image/avif"] },
-  });
-
-  chrome.element("chatAttachInput").files = [{ name: "old.png", type: "image/png", size: 12 }];
-  chrome.element("chatAttachInput").dispatch("change");
-
-  assert.match(chrome.element("chatAttachments").innerHTML, /Unsupported file type\. Use AVIF\./);
 });
 
 test("Conversation enforces its image count before reading extra files", async () => {
@@ -2116,7 +2103,7 @@ test("Conversation enforces its image count before reading extra files", async (
 
   assert.equal(reads, 0);
   assert.doesNotMatch(chrome.element("chatAttachments").innerHTML, /extra\.png/);
-  assert.match(chrome.element("chatAttachmentNotice").textContent, /up to 1 image\./i);
+  assert.match(chrome.element("chatAttachmentNotice").textContent, /up to 1 file\./i);
 });
 
 test("Conversation count notice survives upload completion until capacity changes", async () => {
@@ -2129,31 +2116,13 @@ test("Conversation count notice survives upload completion until capacity change
   chrome.element("chatInput").dispatch("paste", clipboardEvent(pastedImage("first.png")));
   await flushPromises();
   chrome.element("chatInput").dispatch("paste", clipboardEvent(pastedImage("extra.png")));
-  assert.match(chrome.element("chatAttachmentNotice").textContent, /up to 1 image\./i);
+  assert.match(chrome.element("chatAttachmentNotice").textContent, /up to 1 file\./i);
 
   resolveUpload({ ok: true, json: async () => ({ attachment: { id: "5".repeat(64) + ".png" } }) });
   await flushPromises();
   await flushPromises();
 
-  assert.match(chrome.element("chatAttachmentNotice").textContent, /up to 1 image\./i);
-});
-
-test("unsupported chips do not consume the Conversation image count", async () => {
-  const chrome = await createChromeHarness({
-    sessionData: { ...defaultSessionData, attachmentMaxBytes: 1024, attachmentMaxCount: 2 },
-    fetchImpl: async () => ({ ok: true, json: async () => ({ attachment: { id: "6".repeat(64) + ".png" } }) }),
-  });
-  chrome.element("chatComposer").dispatch("drop", {
-    dataTransfer: { files: [{ name: "notes.pdf", type: "application/pdf", size: 20 }], types: ["Files"] },
-    preventDefault() {},
-  });
-
-  chrome.element("chatInput").dispatch("paste", clipboardEvent(pastedImage("first.png")));
-  chrome.element("chatInput").dispatch("paste", clipboardEvent(pastedImage("second.png")));
-  await flushPromises();
-
-  assert.match(chrome.element("chatAttachments").innerHTML, /first\.png/);
-  assert.match(chrome.element("chatAttachments").innerHTML, /second\.png/);
+  assert.match(chrome.element("chatAttachmentNotice").textContent, /up to 1 file\./i);
 });
 
 test("Conversation labels an image-only queued prompt as an image message", async () => {
@@ -2170,14 +2139,14 @@ test("Conversation labels an image-only queued prompt as an image message", asyn
   assert.match(chrome.element("annotationPills").innerHTML, /Image message/);
 });
 
-test("Conversation drop partial-accepts images and lets the rejected chip be removed", async () => {
+test("Conversation drop attaches every file, image or not, and a chip can be removed", async () => {
   const chrome = await createChromeHarness({
     sessionData: { ...defaultSessionData, attachmentMaxBytes: 1024, attachmentMaxCount: 4 },
     fetchImpl: async () => ({ ok: true, json: async () => ({ attachment: { id: "e".repeat(64) + ".png" } }) }),
   });
   const event = {
     dataTransfer: {
-      files: [pastedImage("accepted.png"), { name: "notes.pdf", type: "application/pdf", size: 20 }],
+      files: [pastedImage("accepted.png"), pastedFile("notes.pdf", "application/pdf")],
       types: ["Files"],
     },
     defaultPrevented: false,
@@ -2191,7 +2160,7 @@ test("Conversation drop partial-accepts images and lets the rejected chip be rem
   assert.equal(event.defaultPrevented, true);
   assert.match(chrome.element("chatAttachments").innerHTML, /accepted\.png/);
   assert.match(chrome.element("chatAttachments").innerHTML, /notes\.pdf/);
-  assert.match(chrome.element("chatAttachments").innerHTML, /UNSUPPORTED_TYPE/);
+  assert.doesNotMatch(chrome.element("chatAttachments").innerHTML, /data-error=/);
 
   chrome.element("chatAttachments").dispatch("click", {
     target: {
@@ -2201,6 +2170,7 @@ test("Conversation drop partial-accepts images and lets the rejected chip be rem
     },
   });
   assert.doesNotMatch(chrome.element("chatAttachments").innerHTML, /notes\.pdf/);
+  assert.match(chrome.element("chatAttachments").innerHTML, /accepted\.png/);
 });
 
 test("queued annotation prompts still deliver while a composer chip uploads", async () => {
@@ -2309,7 +2279,7 @@ test("an over-cap image in a mixed batch leaves a standing cap notice", async ()
   assert.doesNotMatch(chrome.element("chatAttachments").innerHTML, /c\.png/);
   // The notice must survive the upload-completion renders, not self-clear on
   // the same tick that reported it.
-  assert.match(chrome.element("chatAttachmentNotice").textContent, /up to 2 images\./i);
+  assert.match(chrome.element("chatAttachmentNotice").textContent, /up to 2 files\./i);
 });
 
 test("a file drop outside the composer cannot navigate the chrome away", async () => {
@@ -7469,6 +7439,77 @@ function roundRequested(chrome, since) {
   return chrome.postedToFrame.slice(since).some((message) => message.type === "review-surface:requestSnapshot");
 }
 
+// Review, Dec 2026: unsent files belong to the window they were attached in. A file attached in
+// one thread showed up in the next thread opened, whose Send was then refused for naming a file
+// stored under the other thread's session.
+test("a thread's unsent files stay with that thread: another thread shows none and sends without them", async () => {
+  const id = "a".repeat(64) + ".pdf";
+  const uploads = [];
+  const posts = [];
+  const chrome = await createChromeHarness({
+    sessionData: { ...defaultSessionData, attachmentMaxBytes: 1024 },
+    initialThreads: [
+      footerThread({ key: "t1", title: "Thread: one" }),
+      footerThread({ key: "t2", title: "Thread: two" }),
+    ],
+    fetchImpl: async (url, init) => {
+      const target = String(url);
+      if (target.endsWith("/attachments")) {
+        uploads.push(target);
+        return { ok: true, json: async () => ({ attachment: { id } }) };
+      }
+      if (target.endsWith("/prompts")) {
+        posts.push({ target, attachments: JSON.parse(init.body).prompts[0].attachments });
+        return { ok: true, json: async () => ({}) };
+      }
+      if (target.endsWith("/conversation")) {
+        return { ok: true, json: async () => ({ title: "", status: "open", chat: [] }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    },
+  });
+  await flushPromises();
+  const openTab = async (key) => {
+    chrome.element("threadsTabs").children.find((tab) => tab.dataset.threadKey === key).onclick();
+    await flushPromises();
+    await flushPromises();
+  };
+  const send = async (text) => {
+    chrome.element("chatPopInput").value = text;
+    chrome.element("chatPopForm").onsubmit({ preventDefault() {} });
+    await flushPromises();
+    await flushPromises();
+  };
+  const chips = () => chrome.element("chatPopAttachments").innerHTML;
+
+  await openTab("t1");
+  // its bytes are still being read when the reader moves to the other thread
+  let finishRead = () => {};
+  const file = pastedFile("plan.pdf", "application/pdf");
+  file.arrayBuffer = () => new Promise((resolve) => (finishRead = () => resolve(new ArrayBuffer(16))));
+  chrome.element("chatPopAttachInput").files = [file];
+  chrome.element("chatPopAttachInput").dispatch("change");
+  await flushPromises();
+  assert.match(chips(), /plan\.pdf/);
+
+  await openTab("t2");
+  assert.equal(chips(), "", "the second thread shows none of the first's files");
+  finishRead();
+  await flushPromises();
+  await flushPromises();
+  assert.deepEqual(uploads, ["/api/t1/attachments"], "stored under the thread it was attached in");
+  assert.equal(chips(), "", "and finishing the upload does not draw it into the open thread");
+  await send("a question for the second thread");
+  assert.deepEqual(posts, [{ target: "/api/t2/prompts", attachments: undefined }]);
+
+  await openTab("t1");
+  assert.match(chips(), /plan\.pdf/, "the first thread still has its file");
+  assert.match(chips(), /chat-attachment-ready/);
+  await send("with the plan");
+  assert.deepEqual(posts[1], { target: "/api/t1/prompts", attachments: [{ id, name: "plan.pdf" }] });
+  assert.equal(chips(), "", "the chips clear once sent");
+});
+
 test("the sidebar's Send & End is held while This page has an unsent message or image", async () => {
   const posts = [];
   const chrome = await pageChatHarness({ posts });
@@ -8617,8 +8658,8 @@ test("Enter in Start a thread starts it, as it sends in every other chat box", a
 });
 
 // Driver, 4 Dec 2026: "Notify me when I'm in another tab does nothing" - on a plain-http address
-// that is not this computer the browser refuses without asking, so the menu says why instead.
-test("Notify me is not offered where the browser cannot notify, and the menu says why", async () => {
+// that is not this computer the browser refuses without asking, so the button is not offered.
+test("Notify me is not offered where the browser cannot notify", async () => {
   const chrome = await createChromeHarness({
     notificationPermission: "default",
     initialThreads: [footerThread({ agent_replies: 1 })],
@@ -8626,8 +8667,6 @@ test("Notify me is not offered where the browser cannot notify, and the menu say
   });
   await flushPromises();
   assert.equal(chrome.element("threadsNotify").hidden, true);
-  // the notice under the list is gone (round 21): nothing explains it there any more
-  assert.equal(chrome.element("threadsNotifyHint").hidden, true);
 });
 
 test("a message of yours not yet taken up says what it waits on", async () => {
@@ -8870,7 +8909,7 @@ test("threads started on the page are marked there, and a marker's click opens t
   const posted = chrome.postedToFrame.filter((m) => m.type === "review-surface:threadMarkers").at(-1);
   assert.equal(
     JSON.stringify(posted.markers),
-    JSON.stringify([{ key: "aaaaaaaaaaaaaaa1", selector: "p#x", preview: "why", point: { x: 40, y: 90 } }]),
+    JSON.stringify([{ key: "aaaaaaaaaaaaaaa1", selector: "p#x", preview: "why" }]),
     "only a live thread with a place on the page",
   );
   chrome.sendFrameMessage({ type: "review-surface:openThread", key: "aaaaaaaaaaaaaaa1" });
@@ -8879,7 +8918,7 @@ test("threads started on the page are marked there, and a marker's click opens t
 });
 
 // Driver, 10 Dec 2026: a card keeps a margin off the content it is about, like the annotation box;
-// a whole-page thread opens beside its marker, and a dragged marker is where it opens next time.
+// a whole-page thread has no marker.
 test("a card keeps clear of its content, and a whole-page thread has no marker and opens like a listed thread", async () => {
   const storage = new Map();
   const chrome = await createChromeHarness({

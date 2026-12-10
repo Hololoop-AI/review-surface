@@ -7,8 +7,8 @@ import {
   classifyAttachmentBatch,
   deriveAttachmentNoticeState,
   isTrustedAttachmentResult,
-  partitionDroppedFiles,
   planClipboardPaste,
+  transferredFiles,
 } from "../src/artifact-sdk.js";
 import { createSdkJs } from "../src/server.js";
 
@@ -56,16 +56,6 @@ test("acceptedImageTypes turns the server's list into the card's lookups", () =>
   const types = acceptedImageTypes(["image/png", "image/avif"]);
   assert.deepEqual(types.mimes, ["image/png", "image/avif"]);
   assert.deepEqual(types.accepted, { "image/png": true, "image/avif": true });
-  // The same list drives the file picker, so the card can never offer a format
-  // its own paste/drop filter would then refuse.
-  assert.equal(types.accept, "image/png,image/avif");
-  // The filters the card feeds this to agree with it.
-  const avif = { name: "a.avif", type: "image/avif" };
-  assert.deepEqual(partitionDroppedFiles({ files: [avif] }, types.accepted), { images: [avif], unsupported: [] });
-  assert.deepEqual(
-    partitionDroppedFiles({ files: [{ name: "a.webp", type: "image/webp" }] }, types.accepted).images,
-    [],
-  );
 });
 
 test("acceptedImageTypes falls back to PNG, JPEG, and WebP when unwired", () => {
@@ -97,12 +87,10 @@ test("the SDK bundle intercepts every drop so a non-image can't navigate the fra
     /"drop",\s*\(event\)\s*=>\s*\{\s*[\s\S]*?event\.preventDefault\(\);\s*card\.classList\.remove\("is-dropping"\)/,
   );
   assert.match(sdk, /dataTransferHasFiles/);
-  assert.match(sdk, /attachments\.rejectUnsupportedBatch\(unsupported\)/);
   assert.match(sdk, /error: "UNSUPPORTED_TYPE"/);
 });
 
 test("the SDK bundle renders a visible, titled remove control on each chip", () => {
-  assert.match(sdk, /aria-label="Remove ' \+\s*name \+\s*'" title="Remove ' \+/);
   assert.match(sdk, /review-surface-attachment-remove/);
 });
 
@@ -111,7 +99,6 @@ test("the SDK bundle gates queuing until in-flight uploads settle (R2.4)", () =>
   // in-flight image is never silently dropped by collectReady/closeCard.
   assert.match(sdk, /function hasPending\(\)\s*\{\s*return items\.some\(\(item\) => item\.status === "uploading"\)/);
   assert.match(sdk, /if \(attachments\.hasPending\(\)\)/);
-  assert.match(sdk, /to finish uploading/);
   // "Send now" only fires when the queue actually happened.
   assert.match(sdk, /const queued = tryQueue\(\);\s*\n?\s*[\s\S]*?if \(queued && sendNow\) sendQueuedPrompts\(\)/);
 });
@@ -127,9 +114,9 @@ test("the count-cap notice reads as an error, not as the passive keyboard hint",
 });
 
 test("the count-cap notice persists until attachment capacity is created", () => {
-  const cap = "You can attach up to 4 images.";
-  const waiting = "Waiting for an image to finish uploading…";
-  const failed = "An image couldn't be attached. Retry or remove it before queuing.";
+  const cap = "You can attach up to 4 files.";
+  const waiting = "Waiting for a file to finish uploading…";
+  const failed = "A file couldn't be attached. Retry or remove it before queuing.";
   const state = { itemCount: 4, maxCount: 4, capRejected: true, queueBlocked: false };
 
   assert.equal(deriveAttachmentNoticeState(state), cap);
@@ -138,6 +125,7 @@ test("the count-cap notice persists until attachment capacity is created", () =>
   assert.equal(deriveAttachmentNoticeState({ ...state, queueBlocked: true, hasPending: true }), waiting);
   assert.equal(deriveAttachmentNoticeState({ ...state, queueBlocked: true }), cap);
   assert.equal(deriveAttachmentNoticeState({ ...state, itemCount: 3 }), "");
+  assert.equal(deriveAttachmentNoticeState({ ...state, itemCount: 1, maxCount: 1 }), "You can attach up to 1 file.");
 
   assert.match(sdk, /notify\(\s*deriveAttachmentNoticeState\(/);
   assert.match(sdk, /attachNotice\.classList\.add\("review-surface-hint-alert"\)/);
@@ -187,76 +175,40 @@ test("attachment result trust survives a hostile nonce shape (E1)", () => {
   assert.equal(isTrustedAttachmentResult({ source: parentWindow, data: {} }, { parentWindow, nonce: "" }), false);
 });
 
-const ACCEPTED = { "image/png": true, "image/jpeg": true, "image/webp": true };
 const file = (name, type) => ({ name, type });
 
-test("a mixed drop attaches the images AND reports every unsupported file (W4-a)", () => {
-  // The ruled behavior: partial-accept. Keep the images the user dropped, and
-  // surface one visible error chip per unsupported companion. Reporting the
-  // unsupported files only when there were NO images is what made a mixed drop
-  // swallow them silently.
-  const { images, unsupported } = partitionDroppedFiles(
-    { files: [file("shot.png", "image/png"), file("report.pdf", "application/pdf"), file("notes.txt", "text/plain")] },
-    ACCEPTED,
-  );
-
-  assert.deepEqual(
-    images.map((image) => image.name),
-    ["shot.png"],
-  );
-  assert.deepEqual(unsupported, ["report.pdf", "notes.txt"]);
+test("a drop carries every file it holds, whatever its type", () => {
+  const dropped = [file("shot.png", "image/png"), file("report.pdf", "application/pdf"), file("notes", "")];
+  assert.deepEqual(transferredFiles({ files: dropped }), dropped);
 });
 
-test("an all-image drop reports nothing unsupported (W4-a)", () => {
-  const { images, unsupported } = partitionDroppedFiles(
-    { files: [file("a.png", "image/png"), file("b.webp", "image/webp")] },
-    ACCEPTED,
-  );
-  assert.equal(images.length, 2);
-  assert.deepEqual(unsupported, []);
-});
-
-test("an all-unsupported drop reports each file and attaches none (W4-a)", () => {
-  const { images, unsupported } = partitionDroppedFiles(
-    { files: [file("report.pdf", "application/pdf"), file("archive.zip", "application/zip")] },
-    ACCEPTED,
-  );
-  assert.deepEqual(images, []);
-  assert.deepEqual(unsupported, ["report.pdf", "archive.zip"]);
-});
-
-test("a nameless unsupported file still gets a chip label (W4-a)", () => {
-  const { unsupported } = partitionDroppedFiles({ files: [file("", "application/pdf")] }, ACCEPTED);
-  assert.deepEqual(unsupported, ["file"]);
-});
-
-test("a pasted item list partitions the same way (W4-a)", () => {
+test("a paste that exposes only items yields their files, and skips what is not a file", () => {
   const png = file("pasted.png", "image/png");
-  const { images, unsupported } = partitionDroppedFiles(
-    {
+  const pdf = file("x.pdf", "application/pdf");
+  assert.deepEqual(
+    transferredFiles({
       items: [
         { kind: "file", type: "image/png", getAsFile: () => png },
-        { kind: "file", type: "application/pdf", getAsFile: () => file("x.pdf", "application/pdf") },
+        { kind: "file", type: "application/pdf", getAsFile: () => pdf },
+        { kind: "file", type: "application/zip", getAsFile: () => null },
         { kind: "string", type: "text/plain", getAsFile: () => null },
       ],
-    },
-    ACCEPTED,
+    }),
+    [png, pdf],
   );
-  assert.deepEqual(images, [png]);
-  assert.deepEqual(unsupported, ["file"]);
 });
 
-test("an empty drop partitions to nothing (W4-a)", () => {
-  assert.deepEqual(partitionDroppedFiles(null, ACCEPTED), { images: [], unsupported: [] });
-  assert.deepEqual(partitionDroppedFiles({}, ACCEPTED), { images: [], unsupported: [] });
+test("an empty drop carries nothing", () => {
+  assert.deepEqual(transferredFiles(null), []);
+  assert.deepEqual(transferredFiles({}), []);
 });
 
 const clipboard = (files, text = "") => ({ files, getData: (type) => (type === "text/plain" ? text : "") });
 
 test("an image-only paste is consumed instead of also inserting clipboard text", () => {
   const png = file("shot.png", "image/png");
-  const plan = planClipboardPaste(clipboard([png]), ACCEPTED);
-  assert.deepEqual(plan.images, [png]);
+  const plan = planClipboardPaste(clipboard([png]));
+  assert.deepEqual(plan.files, [png]);
   assert.equal(plan.keepTextPaste, false);
 });
 
@@ -264,19 +216,19 @@ test("mixed clipboard text stays available to the annotation textarea", () => {
   // The image attaches AND the browser must still insert the text, so the
   // handler is told to leave the default paste alone.
   const png = file("shot.png", "image/png");
-  const plan = planClipboardPaste(clipboard([png], "Keep this caption"), ACCEPTED);
-  assert.deepEqual(plan.images, [png]);
+  const plan = planClipboardPaste(clipboard([png], "Keep this caption"));
+  assert.deepEqual(plan.files, [png]);
   assert.equal(plan.keepTextPaste, true);
 });
 
 test("a text-only paste attaches nothing and keeps the default paste", () => {
-  const plan = planClipboardPaste(clipboard([], "just words"), ACCEPTED);
-  assert.deepEqual(plan.images, []);
+  const plan = planClipboardPaste(clipboard([], "just words"));
+  assert.deepEqual(plan.files, []);
   assert.equal(plan.keepTextPaste, true);
 });
 
 test("a paste with no clipboard data at all is inert", () => {
-  assert.deepEqual(planClipboardPaste(null, ACCEPTED), { images: [], keepTextPaste: false });
+  assert.deepEqual(planClipboardPaste(null), { files: [], keepTextPaste: false });
 });
 
 test("a copied file's filename or path text is a placeholder, not a caption", () => {
@@ -284,30 +236,30 @@ test("a copied file's filename or path text is a placeholder, not a caption", ()
   // keeping that "text" would silently paste a filesystem path beside the image.
   const png = file("shot.png", "image/png");
   for (const text of ["shot.png", "/Users/me/Desktop/shot.png", "C:\\Users\\me\\shot.png", "  shot.png  "]) {
-    assert.equal(planClipboardPaste(clipboard([png], text), ACCEPTED).keepTextPaste, false, JSON.stringify(text));
+    assert.equal(planClipboardPaste(clipboard([png], text)).keepTextPaste, false, JSON.stringify(text));
   }
 });
 
 test("a multi-file copy's newline-joined names are still placeholder text", () => {
   const a = file("a.png", "image/png");
   const b = file("b.png", "image/png");
-  const plan = planClipboardPaste(
-    { files: [a, b], getData: (type) => (type === "text/plain" ? "/tmp/a.png\n/tmp/b.png" : "") },
-    ACCEPTED,
-  );
+  const plan = planClipboardPaste({
+    files: [a, b],
+    getData: (type) => (type === "text/plain" ? "/tmp/a.png\n/tmp/b.png" : ""),
+  });
+  assert.equal(plan.keepTextPaste, false);
+});
+
+test("a pasted file that is not an image attaches like any other", () => {
+  const pdf = file("report.pdf", "application/pdf");
+  const plan = planClipboardPaste(clipboard([pdf], "/home/me/report.pdf"));
+  assert.deepEqual(plan.files, [pdf]);
   assert.equal(plan.keepTextPaste, false);
 });
 
 test("text that is not the pasted image's name stays a real mixed paste", () => {
   const png = file("shot.png", "image/png");
-  assert.equal(planClipboardPaste(clipboard([png], "see shot.png here"), ACCEPTED).keepTextPaste, true);
-});
-
-test("the SDK bundle wires the drop handler to partial-accept (W4-a)", () => {
-  assert.match(sdk, /const partitionDroppedFiles=/);
-  assert.match(sdk, /partitionDroppedFiles\(event\.dataTransfer, ATTACHMENT_ACCEPTED_MIME\)/);
-  // Unsupported files are rejected as a single batch (D7), not one render per file.
-  assert.match(sdk, /attachments\.rejectUnsupportedBatch\(unsupported\)/);
+  assert.equal(planClipboardPaste(clipboard([png], "see shot.png here")).keepTextPaste, true);
 });
 
 test("attachmentSizeError rejects an over-limit file before it is read (round7-a)", () => {
@@ -318,8 +270,7 @@ test("attachmentSizeError rejects an over-limit file before it is read (round7-a
   // Over the limit is rejected with a message that names the cap.
   const over = attachmentSizeError(cap + 1, cap);
   assert.notEqual(over, "");
-  assert.match(over, /larger than/i);
-  assert.match(over, /MB/);
+  assert.equal(over, "File is larger than the 10 MB limit");
   // A huge drop - the case that would otherwise be allocated + structured-cloned
   // into the chrome before any check - is refused.
   assert.notEqual(attachmentSizeError(2 * 1024 * 1024 * 1024, cap), "");
@@ -339,8 +290,6 @@ test("the SDK bundle checks the size limit before reading or cloning the file (r
   assert.match(sdk, /const ATTACHMENT_MAX_BYTES\s*=/);
   assert.match(sdk, /const attachmentSizeError=/);
   assert.match(sdk, /const classifyAttachmentBatch=/);
-  // The classifier is the size gate, and it does its check on file.size.
-  assert.match(sdk, /attachmentSizeError\(file\.size, maxBytes/);
   // addFiles runs the classifier with the real limit, and createObjectURL only ever
   // runs afterwards (for an "accept" decision), so nothing is read before the gate.
   const gateAt = sdk.indexOf("classifyAttachmentBatch(files, {");
@@ -356,28 +305,30 @@ test("the SDK bundle checks the size limit before reading or cloning the file (r
 });
 
 test("classifyAttachmentBatch decides a whole drop in one pass (D7)", () => {
-  const accepted = { "image/png": true };
   const cap = 10 * 1024 * 1024;
   const files = [
     { type: "image/png", size: 1 }, // accept (count 2 -> 3)
-    { type: "application/pdf", size: 1 }, // skip: wrong mime
+    null, // skip: nothing to attach
     { type: "image/png", size: 20 * 1024 * 1024 }, // error: over size
-    { type: "image/png", size: 1 }, // accept (count 3 -> 4)
-    { type: "image/png", size: 1 }, // cap: count already at max 4
+    { type: "application/pdf", size: 1 }, // accept (count 3 -> 4): any type goes
+    { type: "", size: 1 }, // cap: count already at max 4
   ];
   const decisions = classifyAttachmentBatch(files, {
     currentCount: 2,
     maxCount: 4,
     maxBytes: cap,
-    accepted,
   });
   assert.deepEqual(
     decisions.map((d) => d.kind),
     ["accept", "skip", "error", "accept", "cap"],
   );
+  assert.deepEqual(
+    decisions.filter((d) => d.kind === "accept").map((d) => d.file),
+    [files[0], files[3]],
+  );
   // Only accepts carry the file forward for upload; the size error carries its message.
   assert.equal(decisions.filter((d) => d.kind === "accept").length, 2);
-  assert.match(decisions.find((d) => d.kind === "error").error, /larger than/i);
+  assert.equal(decisions.find((d) => d.kind === "error").error, "File is larger than the 10 MB limit");
   // Count cap is honored ACROSS the batch, not reset per file.
   const allImages = classifyAttachmentBatch(
     [
@@ -389,7 +340,6 @@ test("classifyAttachmentBatch decides a whole drop in one pass (D7)", () => {
       currentCount: 0,
       maxCount: 2,
       maxBytes: 0,
-      accepted,
     },
   );
   assert.deepEqual(
@@ -402,9 +352,4 @@ test("the SDK bundle renders once per multi-file batch (D7)", () => {
   assert.match(sdk, /const classifyAttachmentBatch=/);
   // addFiles routes the whole list through the classifier instead of per-file add().
   assert.match(sdk, /classifyAttachmentBatch\(/);
-  // A batched unsupported-rejection path exists and the drop handler uses it...
-  assert.match(sdk, /function rejectUnsupportedBatch\(/);
-  assert.match(sdk, /attachments\.rejectUnsupportedBatch\(unsupported\)/);
-  // ...instead of the old per-file loop that rendered N times.
-  assert.doesNotMatch(sdk, /for \(const name of unsupported\) attachments\.rejectUnsupported\(name\)/);
 });

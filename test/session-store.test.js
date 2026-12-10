@@ -2194,3 +2194,31 @@ test("an archived thread's poll answers archived, survives a reopen, and a new m
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a note pushed while no tab is open is still there to claim after the page is reopened", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "review-surface-store-"));
+  try {
+    const artifact = path.join(dir, "page.html");
+    await writeFile(artifact, "<h1>Page</h1>");
+    const store = new SessionStore(path.join(dir, "state.json"));
+    const session = await store.upsertSession(artifact, "http://localhost:4387/session/test");
+    const note = await store.pushQueuedNote(session.key, { prompt: "from the thread", tag: "message" });
+    assert.ok(note?.id);
+    // `review-surface page.html` again, before any tab has claimed the note
+    await store.upsertSession(artifact, "http://localhost:4387/session/test");
+    assert.deepEqual(
+      (await store.pendingPushedNotes(session.key)).map((pending) => pending.id),
+      [note.id],
+    );
+    const claimed = await store.claimPushedNotes(session.key, [note.id]);
+    assert.deepEqual(
+      claimed.map((entry) => entry.prompt.prompt),
+      ["from the thread"],
+    );
+    // claimed once: a reopen does not bring it back
+    await store.upsertSession(artifact, "http://localhost:4387/session/test");
+    assert.deepEqual(await store.pendingPushedNotes(session.key), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
