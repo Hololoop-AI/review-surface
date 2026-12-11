@@ -1264,8 +1264,8 @@ function resyncVisibleAreaSoon() {
 // page for it (Android) and no bottom inset can be measured, so the focus says so too.
 /** @type {HTMLElement | null} */
 let typingField = null;
-// What shows with no keyboard up, at this window width: a keyboard is up when what shows while
-// typing is at least this much shorter.
+// The tallest that has shown at this window width, which is what shows with no keyboard up: a
+// keyboard is up when what shows while typing is at least this much shorter.
 let restingHeight = 0;
 let restingWidth = 0;
 const KEYBOARD_MIN_PX = 120;
@@ -1302,8 +1302,7 @@ function syncVisualViewport() {
     restingWidth = width;
     restingHeight = 0;
   }
-  const typingAnywhere = Boolean(typingField) || frameFieldFocused || fieldFocusedIn.size > 0;
-  restingHeight = typingAnywhere ? Math.max(restingHeight, height) : height;
+  restingHeight = Math.max(restingHeight, height);
   const keyboardUp = inset > 80 || (Boolean(typingField) && restingHeight - height > KEYBOARD_MIN_PX);
   document.body?.classList?.toggle("keyboard-open", keyboardUp);
   document.body?.classList?.toggle("threads-typing", typingField?.id === "threadsNewText");
@@ -6625,8 +6624,6 @@ async function sendFeedChat(threadKey, text) {
   chatPopSend.disabled = false;
   clearChatDraft(threadKey);
   await refreshFeedChat(threadKey);
-  // After the refresh, which would otherwise overwrite it with the next open question's hint.
-  chatPopHint.textContent = "";
   void refreshFeed();
 }
 

@@ -9224,6 +9224,47 @@ test("typing in the Threads panel on a phone sizes the panel for the keyboard an
   assert.equal(body.classList.contains("keyboard-open"), false);
 });
 
+// Android shrinks the whole page for its keyboard, so no bottom inset shows: the page being shorter
+// than it was at rest, while a box is typed in, is the only sign that a keyboard takes room.
+test("a page that shrinks for the keyboard while a box is typed in takes its keyboard size", async () => {
+  const chrome = await createChromeHarness({ layout: PHONE_LAYOUT, viewportWidth: 390 });
+  const body = chrome.element("body");
+  const pageHeight = (height) => {
+    chrome.chromeWindow.innerHeight = height;
+    chrome.chromeWindow.visualViewport = { height, offsetTop: 0 };
+    chrome.resizeWindow();
+  };
+  const typeIn = (id) => {
+    const field = focusChromeField(chrome, id);
+    field.dispatch("focus", {});
+    return field;
+  };
+  const leave = (field) => {
+    blurChromeField(chrome, field);
+    field.dispatch("blur", {});
+  };
+  pageHeight(800);
+  const box = typeIn("threadsNewText");
+  assert.equal(body.classList.contains("keyboard-open"), false, "focus alone: nothing has taken room yet");
+  pageHeight(720);
+  assert.equal(body.classList.contains("keyboard-open"), false, "a browser bar's worth is not a keyboard");
+  pageHeight(480);
+  assert.equal(body.classList.contains("keyboard-open"), true, "the page shrank by a keyboard's height");
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px", "with no bottom inset to say so");
+
+  // A tap from one box to another: the first blurs with the keyboard still up, and the keyboard
+  // stays up for the second with no resize.
+  leave(box);
+  assert.equal(body.classList.contains("keyboard-open"), false, "no box is typed in");
+  const chatBox = typeIn("chatPopInput");
+  assert.equal(body.classList.contains("keyboard-open"), true, "the keyboard never left");
+
+  pageHeight(800);
+  assert.equal(body.classList.contains("keyboard-open"), false, "keyboard put away, focus kept");
+  leave(chatBox);
+  assert.equal(body.classList.contains("keyboard-open"), false);
+});
+
 // A focused box that is disabled, or whose panel is hidden, loses focus without a blur event (the
 // HTML focus fixup), so the page must not wait for blur to know typing stopped.
 test("starting a thread or closing the Threads panel ends its typing state without a blur", async () => {
