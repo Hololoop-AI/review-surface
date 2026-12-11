@@ -1260,8 +1260,9 @@ function resyncVisibleAreaSoon() {
   composingResyncTimers = COMPOSING_RESYNC_MS.map((ms) => setTimeout(syncVisualViewport, ms));
 }
 
-// Typing in a chat window on a phone: the keyboard is up even where the browser shrinks the whole
-// page for it (Android) and no bottom inset can be measured, so the focus says so too.
+// The chat-window field being typed in on a phone. Where the browser shrinks the whole page for the
+// keyboard (Android) no bottom inset can be measured, so the page's own shrink counts as a keyboard
+// only while this is set; the focus alone never says a keyboard is up.
 /** @type {HTMLElement | null} */
 let typingField = null;
 // The tallest that has shown at this window width, which is what shows with no keyboard up: a
