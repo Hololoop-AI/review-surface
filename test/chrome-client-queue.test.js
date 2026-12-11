@@ -9216,15 +9216,38 @@ test("typing in the Threads panel on a phone sizes the panel for the keyboard an
   assert.equal(body.classList.contains("keyboard-open"), false);
 });
 
-test("while typing on a phone, the footer steps aside but never hides the Threads panel, and Attach files stays", async () => {
-  const css = await readFile(new URL("../src/chrome.css", import.meta.url), "utf8");
-  const hidden = [...css.matchAll(/([^{}]*)\{\s*display:\s*none\s*!important;\s*\}/g)].map((m) => m[1]);
-  const keyboardHidden = hidden.filter((selectors) => selectors.includes("keyboard-open")).join(",");
-  assert.doesNotMatch(keyboardHidden, /chat-pop-attach-bar/, "Attach files is not hidden by the keyboard");
-  assert.match(keyboardHidden, /body\.keyboard-open:not\(\.threads-typing\) \.threads-footer/);
-  assert.doesNotMatch(
-    keyboardHidden,
-    /body\.keyboard-open \.threads-footer/,
-    "never the footer while its panel is typed in",
-  );
+// A focused box that is disabled, or whose panel is hidden, loses focus without a blur event (the
+// HTML focus fixup), so the page must not wait for blur to know typing stopped.
+test("starting a thread or closing the Threads panel ends its typing state without a blur", async () => {
+  const chrome = await createChromeHarness({
+    framed: true,
+    layout: PHONE_LAYOUT,
+    viewportWidth: 390,
+    sessionData: {
+      ...defaultSessionData,
+      threadAgents: [{ id: "study", label: "Study", title: "Study it", prefix: "study: " }],
+    },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ threads: [] }) }),
+  });
+  await flushPromises();
+  const body = chrome.element("body");
+  const box = chrome.element("threadsNewText");
+  box.dispatch("focus", {});
+  assert.equal(body.classList.contains("threads-typing"), true);
+  box.value = "why one lock?";
+  await chrome.element("threadsNewAgents").children[0].onclick();
+  await flushPromises();
+  assert.equal(box.disabled, true, "the box waits for the thread it started");
+  assert.equal(body.classList.contains("threads-typing"), false, "the footer's row is back");
+  assert.equal(body.classList.contains("keyboard-open"), false, "and nothing is sized for a keyboard");
+
+  const menu = chrome.element("threadsMenu");
+  if (menu.hidden) chrome.element("threadsButton").onclick();
+  box.disabled = false;
+  box.dispatch("focus", {});
+  assert.equal(body.classList.contains("keyboard-open"), true);
+  chrome.element("threadsButton").onclick();
+  assert.equal(menu.hidden, true);
+  assert.equal(body.classList.contains("threads-typing"), false);
+  assert.equal(body.classList.contains("keyboard-open"), false);
 });
