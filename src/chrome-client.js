@@ -1260,10 +1260,16 @@ function resyncVisibleAreaSoon() {
   composingResyncTimers = COMPOSING_RESYNC_MS.map((ms) => setTimeout(syncVisualViewport, ms));
 }
 
-// Typing in a chat window on a phone: the keyboard is up even where the browser shrinks the whole
-// page for it (Android) and no bottom inset can be measured, so the focus says so too.
+// The chat-window field being typed in on a phone. Where the browser shrinks the whole page for the
+// keyboard (Android) no bottom inset can be measured, so the page's own shrink counts as a keyboard
+// only while this is set; the focus alone never says a keyboard is up.
 /** @type {HTMLElement | null} */
 let typingField = null;
+// The tallest that has shown at this window width, which is what shows with no keyboard up: a
+// keyboard is up when what shows while typing is at least this much shorter.
+let restingHeight = 0;
+let restingWidth = 0;
+const KEYBOARD_MIN_PX = 120;
 
 /** `field` is no longer typed in: it blurred, was disabled, or its window closed. @param {HTMLElement} field */
 function stopTyping(field) {
@@ -1287,7 +1293,19 @@ function syncVisualViewport() {
   // A phone's keyboard is up: the chat window fills what shows above it, title to text box,
   // instead of keeping its usual height and losing its top (driver, 8 Dec 2026: This page's chat
   // "collapsed down to a single line when typed into").
-  document.body?.classList?.toggle("keyboard-open", inset > 80 || Boolean(typingField));
+  // The keyboard is up only when it takes room: the bottom edge hides a keyboard's height (iOS, or
+  // the host's word), or the page shrank for it while a box is typed in (Android resizes the page,
+  // so no inset shows). A box that keeps its focus after the keyboard is put away no longer counts:
+  // the window went to its keyboard size with no keyboard, and a tap out then left it near full
+  // screen (driver, round 38: "Windows should not go full screen when tapped out of").
+  const width = Number(window.innerWidth) || 0;
+  if (width !== restingWidth) {
+    restingWidth = width;
+    restingHeight = 0;
+  }
+  restingHeight = Math.max(restingHeight, height);
+  const keyboardUp = inset > 80 || (Boolean(typingField) && restingHeight - height > KEYBOARD_MIN_PX);
+  document.body?.classList?.toggle("keyboard-open", keyboardUp);
   document.body?.classList?.toggle("threads-typing", typingField?.id === "threadsNewText");
   // While typing on a phone, the chat window is sized from the bottom up: the bottom of what shows
   // (the keyboard's top) is measured reliably, but on an iPhone the top came out ~290px low (the
@@ -6445,7 +6463,8 @@ async function sendChat() {
   chatPopSend.disabled = false;
   clearChatDraft(threadKey);
   if (files.length) windowFiles.reset();
-  chatPopHint.textContent = "Sent.";
+  // Your message in the conversation says it went; the window adds no notice (driver, round 38).
+  chatPopHint.textContent = "";
   chatFollowNext = true;
   if (threadKey === pageChatKey) {
     // The sidebar shows the same conversation; keep its transcript in step.
@@ -6573,7 +6592,7 @@ async function refreshFeedChat(threadKey) {
   scrollChatToBottom();
   chatPopInput.disabled = false;
   chatPopSend.disabled = false;
-  chatPopHint.textContent = chatOpenQuestion ? "Your reply answers the question." : "";
+  chatPopHint.textContent = "";
   if (Number(conversation.summary?.unread || 0) > 0) {
     // Opening it is reading it; open questions stay open until answered.
     void fetch(messageFeed + "/" + encodeURIComponent(conv), {
@@ -6606,8 +6625,6 @@ async function sendFeedChat(threadKey, text) {
   chatPopSend.disabled = false;
   clearChatDraft(threadKey);
   await refreshFeedChat(threadKey);
-  // After the refresh, which would otherwise overwrite it with the next open question's hint.
-  chatPopHint.textContent = body.kind === "answer" ? "Answered - the run picks it up between steps." : "Sent.";
   void refreshFeed();
 }
 

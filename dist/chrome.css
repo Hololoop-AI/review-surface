@@ -3182,7 +3182,10 @@ body.embedded-thread .threads-footer {
   body:not(.embedded-thread) .threads-footer {
     bottom: env(safe-area-inset-bottom, 0px);
   }
-  body:not(.embedded-thread) .chat-pop {
+  /* every chat window and the Threads panel: just above the footer, as on a computer (driver,
+     round 38: the panel hovered a dock's height above it) */
+  body:not(.embedded-thread) .chat-pop,
+  body:not(.embedded-thread) .threads-menu {
     bottom: calc(var(--foot-h) + env(safe-area-inset-bottom, 0px) + 6px);
     height: min(440px, calc(100dvh - var(--bar-h) - var(--foot-h) - 24px));
   }

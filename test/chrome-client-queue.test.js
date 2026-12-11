@@ -6966,7 +6966,8 @@ test("the host's message feed: a run's question is a footer tab, opens in the ch
   await flushPromises();
   await flushPromises();
   assert.deepEqual(posts[1], { kind: "answer", refers_to: "task-x-q1", text: "Hi there", via: "footer" });
-  assert.match(chrome.element("chatPopHint").textContent, /^Answered/);
+  // the answer shows in the conversation; the window adds no "Answered" notice (driver, round 38)
+  assert.equal(chrome.element("chatPopHint").textContent, "");
 });
 
 // Round 6 (2026-11-05). The driver: "Surely this could be a special footer item that can show queued
@@ -9207,12 +9208,60 @@ test("thinking at the end stays live while the server says the agent is working,
 test("typing in the Threads panel on a phone sizes the panel for the keyboard and keeps it shown", async () => {
   const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT, viewportWidth: 390 });
   const body = chrome.element("body");
-  const box = chrome.element("threadsNewText");
+  const box = focusChromeField(chrome, "threadsNewText");
   box.dispatch("focus", {});
+  assert.equal(body.classList.contains("keyboard-open"), false, "focus alone: no keyboard has taken any room yet");
+  chrome.sendHostMessage({ type: "review-surface-host:carryBell" });
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 420 });
   assert.equal(body.classList.contains("keyboard-open"), true, "the panel takes what shows above the keyboard");
   assert.equal(body.classList.contains("threads-typing"), true, "and the footer keeps the panel it holds");
+  // Driver, round 38: the keyboard put away while the box keeps its focus. The panel goes back to
+  // its usual size, so a tap out closes it rather than leaving it near full screen.
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 800 });
+  assert.equal(body.classList.contains("keyboard-open"), false, "no keyboard, no keyboard size");
   box.dispatch("blur", {});
   assert.equal(body.classList.contains("threads-typing"), false);
+  assert.equal(body.classList.contains("keyboard-open"), false);
+});
+
+// Android shrinks the whole page for its keyboard, so no bottom inset shows: the page being shorter
+// than it was at rest, while a box is typed in, is the only sign that a keyboard takes room.
+test("a page that shrinks for the keyboard while a box is typed in takes its keyboard size", async () => {
+  const chrome = await createChromeHarness({ layout: PHONE_LAYOUT, viewportWidth: 390 });
+  const body = chrome.element("body");
+  const pageHeight = (height) => {
+    chrome.chromeWindow.innerHeight = height;
+    chrome.chromeWindow.visualViewport = { height, offsetTop: 0 };
+    chrome.resizeWindow();
+  };
+  const typeIn = (id) => {
+    const field = focusChromeField(chrome, id);
+    field.dispatch("focus", {});
+    return field;
+  };
+  const leave = (field) => {
+    blurChromeField(chrome, field);
+    field.dispatch("blur", {});
+  };
+  pageHeight(800);
+  const box = typeIn("threadsNewText");
+  assert.equal(body.classList.contains("keyboard-open"), false, "focus alone: nothing has taken room yet");
+  pageHeight(720);
+  assert.equal(body.classList.contains("keyboard-open"), false, "a browser bar's worth is not a keyboard");
+  pageHeight(480);
+  assert.equal(body.classList.contains("keyboard-open"), true, "the page shrank by a keyboard's height");
+  assert.equal(chrome.rootStyle["--vv-bottom-inset"], "0px", "with no bottom inset to say so");
+
+  // A tap from one box to another: the first blurs with the keyboard still up, and the keyboard
+  // stays up for the second with no resize.
+  leave(box);
+  assert.equal(body.classList.contains("keyboard-open"), false, "no box is typed in");
+  const chatBox = typeIn("chatPopInput");
+  assert.equal(body.classList.contains("keyboard-open"), true, "the keyboard never left");
+
+  pageHeight(800);
+  assert.equal(body.classList.contains("keyboard-open"), false, "keyboard put away, focus kept");
+  leave(chatBox);
   assert.equal(body.classList.contains("keyboard-open"), false);
 });
 
@@ -9244,11 +9293,16 @@ test("starting a thread or closing the Threads panel ends its typing state witho
   const menu = chrome.element("threadsMenu");
   if (menu.hidden) chrome.element("threadsButton").onclick();
   box.disabled = false;
+  focusChromeField(chrome, "threadsNewText");
   box.dispatch("focus", {});
+  chrome.sendHostMessage({ type: "review-surface-host:carryBell" });
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 420 });
   assert.equal(body.classList.contains("keyboard-open"), true);
   chrome.element("threadsButton").onclick();
   assert.equal(menu.hidden, true);
   assert.equal(body.classList.contains("threads-typing"), false);
+  // the keyboard goes with the hidden box: the host says the whole window shows again
+  chrome.sendHostMessage({ type: "review-surface-host:viewport", bottom: 800 });
   assert.equal(body.classList.contains("keyboard-open"), false);
 });
 
