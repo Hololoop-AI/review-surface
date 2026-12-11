@@ -1169,6 +1169,7 @@ export async function serve({
         agent_replies: agentReplies.length,
         last_agent_reply: last ? { at: last.at || null, text: String(last.text || "").slice(0, 240) } : null,
         updated_at: session.updated_at || null,
+        turn_ended_at: session.turn_ended_at || null,
       });
     }
     // This page's threads first, then the rest; most recently active first within each.
@@ -1364,6 +1365,24 @@ export async function serve({
     }
   });
 
+  // The agent's turn ended without a reply in the chat (a page round ends by rewriting the page).
+  // Its trailing thinking then stops reading as live at once instead of after five minutes
+  // (driver, round 39). Header-less agent callers pass the origin guard, as for agent-thinking.
+  app.post("/api/:key/agent-turn-ended", async (req, res, next) => {
+    try {
+      const session = await store.endAgentTurn(req.params.key);
+      if (!session) {
+        res.status(404).json({ error: "session not found" });
+        return;
+      }
+      // the page's chat refetches the conversation on this, and the threads stream pushes turn_ended_at
+      events.emit("agent-thinking", req.params.key);
+      res.json({ status: "ended" });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   app.post("/api/:key/agent-reply", async (req, res, next) => {
     try {
       const text = String(req.body?.text || "");
@@ -1506,6 +1525,7 @@ export async function serve({
         state: derivePageState(session, Date.now()),
         presence: computePresence(session.key, activePolls, deliveredFeedback),
         chat: (session.chat || []).map((entry) => ({ role: entry.role, text: entry.text, at: entry.at || null })),
+        turn_ended_at: session.turn_ended_at || null,
       });
     } catch (error) {
       next(error);

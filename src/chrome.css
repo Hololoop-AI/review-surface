@@ -3606,8 +3606,10 @@ body.keyboard-open .chat-pop-info-float {
 }
 /* Round 25 spacing: a little room between a file and Attach files under it; Attach files in the
    Threads panel set in from the box's edge */
-.chat-pop .chat-pop-attachments:not(:empty) + .chat-pop-attach-bar {
-  margin-top: 6px;
+/* attached files keep a gap above the Attach files / Send row; the toolbar lends its children to
+   that row (display: contents), so the gap is on the files' line */
+.chat-pop .chat-pop-attachments:not(:empty) {
+  margin-bottom: 6px;
 }
 /* the file glyph's drawing starts 2px inside its box: pull it back so it lines up with the text */
 .chat-pop .chat-attachment-chip .chat-attachment-file {

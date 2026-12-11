@@ -51,6 +51,13 @@ test("an agent message starts a thread on a page, unread in its footer, and the 
     assert.equal(threads[0].title, "Which store for messages?");
     assert.equal(threads[0].agent_replies, 1, "the question counts as unread in the footer");
     assert.equal(threads[0].state, "needs-you");
+    assert.equal(threads[0].turn_ended_at, null, "no turn has ended yet");
+
+    // Driver, round 39: an open thread window hears the turn end through the pushed thread list.
+    assert.equal((await post(`/api/${thread.key}/agent-turn-ended`, {})).status, 200);
+    const afterTurn = (await (await fetch(`${base}/api/${reviewKey}/threads`)).json()).threads[0];
+    assert.ok(Date.parse(afterTurn.turn_ended_at) > 0, "the thread list carries when the turn ended");
+    assert.equal(afterTurn.updated_at, threads[0].updated_at, "without reordering the thread's tab");
 
     const conversation = await (await fetch(`${base}/api/${thread.key}/conversation`)).json();
     assert.deepEqual(
@@ -124,6 +131,16 @@ test("an agent's thinking shows in the conversation but is not a reply, and a di
     );
     assert.equal(conversation.state, "new", "thinking is not the agent's turn ending");
     assert.equal((await post(`/api/${key}/agent-thinking`, { text: "" })).status, 400);
+    assert.equal(conversation.turn_ended_at, null, "no turn has ended yet");
+
+    // Driver, round 39: the runner says when a round's agent exits, so its last thoughts stop
+    // reading as live at once.
+    assert.equal((await post(`/api/${key}/agent-turn-ended`, {})).status, 200);
+    conversation = await (await fetch(`${base}/api/${key}/conversation`)).json();
+    assert.ok(conversation.turn_ended_at >= conversation.chat.at(-1).at, "the end is after the last thought");
+    assert.equal(conversation.chat.length, 1, "it adds nothing to the conversation");
+    assert.equal(conversation.state, "new", "nor does it count as a reply");
+    assert.equal((await post(`/api/nope/agent-turn-ended`, {})).status, 404);
 
     const chatted = await post(
       `/api/${key}/prompts`,

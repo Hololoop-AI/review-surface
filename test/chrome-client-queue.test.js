@@ -9327,3 +9327,50 @@ test("a page that ends while the Threads box is typed in ends its typing state w
   assert.equal(body.classList.contains("threads-typing"), false);
   assert.equal(body.classList.contains("keyboard-open"), false);
 });
+
+// Driver, round 39: "Thinking…" clears the moment the runner says the round's agent has exited,
+// rather than five minutes after its last thought.
+test("thinking at the end stops reading as live as soon as the agent's turn is said to have ended", async () => {
+  const thoughtAt = new Date(Date.now() - 30_000).toISOString();
+  let turnEndedAt = null;
+  const chrome = await createChromeHarness({
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? {
+            ok: true,
+            json: async () => ({
+              title: "Thread: why",
+              status: "open",
+              chat: [
+                { role: "user", text: "Why?" },
+                { role: "thinking", text: "Writing the page…", at: thoughtAt },
+              ],
+              turn_ended_at: turnEndedAt,
+            }),
+          }
+        : { ok: true, json: async () => ({}) },
+  });
+  await flushPromises();
+  const open = async () => {
+    chrome
+      .element("threadsTabs")
+      .children.find((child) => child.dataset.threadKey === "t1")
+      .onclick();
+    await flushPromises();
+    await flushPromises();
+  };
+  await open();
+  assert.equal(chrome.element("chatPopLog").children.at(-1).className, "chat-pop-working", "thirty seconds old: live");
+  turnEndedAt = new Date().toISOString();
+  // the pushed thread list is the only thing that tells an open window: nothing else changed
+  chrome.threadsStream().listeners.get("threads")({
+    data: JSON.stringify({
+      threads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1, turn_ended_at: turnEndedAt })],
+    }),
+  });
+  await flushPromises();
+  await flushPromises();
+  const last = chrome.element("chatPopLog").children.at(-1);
+  assert.equal(last.className, "chat-pop-thought", "the turn ended: folded at once");
+});

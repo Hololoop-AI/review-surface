@@ -713,6 +713,21 @@ export class SessionStore {
   }
 
   /**
+   * The agent's turn ended without a reply in the chat: its trailing thinking is no longer live.
+   * @param {string} key
+   */
+  async endAgentTurn(key) {
+    return this.runExclusive(async () => {
+      const state = await this.readState();
+      const session = state.sessions[key];
+      if (!session) return null;
+      session.turn_ended_at = new Date().toISOString();
+      await this.writeState(state);
+      return session;
+    });
+  }
+
+  /**
    * The agent's thinking, shown in the page's chat window as it works. Stored in the chat with its
    * own role, so it is never counted as a reply and never decides whose turn it is.
    * @param {string} key
