@@ -2987,11 +2987,25 @@ body.embedded-thread .threads-footer {
     right: 10px !important;
     width: auto !important;
   }
-  body.keyboard-open .threads-footer,
+  /* Attach files stays while typing (driver, round 37: it "disappears ... when the virtual
+     keyboard is active"). */
+  body.keyboard-open:not(.threads-typing) .threads-footer,
   body.keyboard-open .chat-pop-info,
-  body.keyboard-open .chat-pop-attach-bar,
   body.keyboard-open .chat-pop-hint {
     display: none !important;
+  }
+  /* Typing in the Threads panel: the panel is inside the footer, so hiding the footer hid the box
+     being typed in and the keyboard went with it. The footer's own row steps aside instead. */
+  body.keyboard-open.threads-typing .threads-footer {
+    background: transparent;
+    border-top: 0;
+    pointer-events: none;
+  }
+  body.keyboard-open.threads-typing .threads-footer > :not(.threads-menu) {
+    visibility: hidden;
+  }
+  body.keyboard-open.threads-typing .threads-menu {
+    pointer-events: auto;
   }
   /* A host page has no conversation dock, so the footer takes the bottom edge itself. */
   body.host-page .layout,

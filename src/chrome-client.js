@@ -1262,7 +1262,15 @@ function resyncVisibleAreaSoon() {
 
 // Typing in a chat window on a phone: the keyboard is up even where the browser shrinks the whole
 // page for it (Android) and no bottom inset can be measured, so the focus says so too.
-let chatTyping = false;
+/** @type {HTMLElement | null} */
+let typingField = null;
+
+/** `field` is no longer typed in: it blurred, was disabled, or its window closed. @param {HTMLElement} field */
+function stopTyping(field) {
+  if (typingField !== field) return;
+  typingField = null;
+  syncVisualViewport();
+}
 
 function syncVisualViewport() {
   const root = document.documentElement;
@@ -1279,7 +1287,8 @@ function syncVisualViewport() {
   // A phone's keyboard is up: the chat window fills what shows above it, title to text box,
   // instead of keeping its usual height and losing its top (driver, 8 Dec 2026: This page's chat
   // "collapsed down to a single line when typed into").
-  document.body?.classList?.toggle("keyboard-open", inset > 80 || chatTyping);
+  document.body?.classList?.toggle("keyboard-open", inset > 80 || Boolean(typingField));
+  document.body?.classList?.toggle("threads-typing", typingField?.id === "threadsNewText");
   // While typing on a phone, the chat window is sized from the bottom up: the bottom of what shows
   // (the keyboard's top) is measured reliably, but on an iPhone the top came out ~290px low (the
   // driver's screenshot, 11 Dec 2026), most likely because iOS pans this frame and the host's
@@ -4707,6 +4716,7 @@ function setThreadsMenuOpen(open) {
     if (info) info.hidden = true;
     document.getElementById("threadsInfo")?.setAttribute("aria-expanded", "false");
     document.getElementById("threadsInfo")?.classList.remove("is-open");
+    stopTyping(threadsNewText);
   }
   // closed, it goes back to its place: a move by its title bar lasts while it is open
   if (!open && threadsMenu.style) {
@@ -5081,6 +5091,7 @@ function renderThreads() {
   threadsPageTab.replaceChildren(...ordered.filter((thread) => thread.pageChat).map(threadTab));
   layoutThreadTabs();
   threadsNew.hidden = !offerNew;
+  if (!offerNew) stopTyping(threadsNewText);
   if (threadsNewAgents.children.length !== threadAgents.length) {
     threadsNewAgents.replaceChildren(
       ...threadAgents.map((agent) => {
@@ -5183,6 +5194,7 @@ async function startThread(agent) {
     threadsNewText.value = "";
     threadsNewText.placeholder = "Starting the thread…";
     threadsNewText.disabled = true;
+    stopTyping(threadsNewText);
     if (threadsNewHold) clearTimeout(threadsNewHold);
     threadsNewHold = setTimeout(releaseThreadsNewBox, 20000);
   }
@@ -5567,6 +5579,7 @@ function openChat(threadKey) {
           : "Message this thread...";
   // an ended thread can be read, not written to (driver, round 23)
   chatPopInput.disabled = !thread.pageChat && !thread.feed && thread.status === "ended";
+  if (chatPopInput.disabled) stopTyping(chatPopInput);
   if (thread.feed) feedKeep.set(thread.key, thread);
   chatPop.hidden = false;
   placeInfoButton();
@@ -5885,17 +5898,24 @@ function placeAnchoredCard(msg) {
   style.bottom = "auto";
   chatPop.classList.remove("placing");
 }
-chatPopInput.addEventListener("focus", () => {
-  if ((window.innerWidth || 0) > 860) return;
-  chatTyping = true;
-  syncVisualViewport();
-  resyncVisibleAreaSoon();
-});
-chatPopInput.addEventListener("blur", () => {
-  if (!chatTyping) return;
-  chatTyping = false;
-  syncVisualViewport();
-});
+/**
+ * Typing on a phone in `field`: the window it is in takes what shows above the keyboard. The
+ * Threads panel sits inside the footer, which steps aside while typing, so typing in its box also
+ * marks the body (`threads-typing`) for the footer to keep the panel (driver, round 37: its text
+ * box sometimes brought no keyboard, and the panel did not fill the space above it).
+ * @param {HTMLElement} field
+ */
+function watchTyping(field) {
+  field.addEventListener("focus", () => {
+    if ((window.innerWidth || 0) > 860) return;
+    typingField = field;
+    syncVisualViewport();
+    resyncVisibleAreaSoon();
+  });
+  field.addEventListener("blur", () => stopTyping(field));
+}
+watchTyping(chatPopInput);
+watchTyping(threadsNewText);
 chatPopBack.onclick = () => {
   closeChat();
   setThreadsMenuOpen(true);
@@ -6043,6 +6063,7 @@ function closeChat() {
   tellActiveThread("");
   if (chatPlacement === "anchored") clearAnchorOutline();
   chatPop.hidden = true;
+  stopTyping(chatPopInput);
   chatPop.classList.remove("moved");
   // the explanation closes with its window, so it opens again without it (driver, round 23)
   setChatInfoOpen(false);
@@ -6164,6 +6185,16 @@ function workingNode(thoughts) {
 // Thinking left from a turn that never answered here would be timed to a much later answer; past
 // this, the fold says "Show thinking" instead of a meaningless duration.
 const THOUGHT_TIMED_MAX_S = 30 * 60;
+// Thinking at the end of the conversation reads as live only while it is recent. A page round's
+// agent posts its thinking to This session and ends by rewriting the page, not with a reply, so
+// its last thoughts used to stay "Thinking…" until the next message (driver, round 37: "gets
+// stuck with a thinking... status unprompted"). An agent the server knows is working stays live.
+const LIVE_THINKING_S = 5 * 60;
+/** Milliseconds trailing thinking still reads as live; 0 once old or untimed. @param {any} entry */
+function thinkingLiveLeftMs(entry) {
+  const at = Date.parse(String(entry?.at || ""));
+  return Number.isFinite(at) ? Math.max(0, at + LIVE_THINKING_S * 1000 - Date.now()) : 0;
+}
 /** Seconds between two conversation times, or undefined. @param {any} from @param {any} to */
 function secondsBetween(from, to) {
   const a = Date.parse(String(from?.at || ""));
@@ -6198,7 +6229,7 @@ function chatEntryNodes(chat, working, presence = "") {
   const last = chat[chat.length - 1];
   if (working || thoughts.length) {
     // thinking after your last message with no answer yet is the agent still at it
-    if (working || last?.role === "thinking") nodes.push(workingNode(thoughts));
+    if (working || (last?.role === "thinking" && thinkingLiveLeftMs(last) > 0)) nodes.push(workingNode(thoughts));
     else nodes.push(thoughtFold(thoughts));
   } else if (last && last.role !== "agent") {
     // Your message, not yet answered and not yet being worked on: say what it waits on.
@@ -6309,6 +6340,8 @@ async function claimPushedNotes(notes) {
   }
 }
 
+/** @type {ReturnType<typeof setTimeout> | null} */
+let thinkingExpiryTimer = null;
 async function refreshChat() {
   const threadKey = activeChat;
   if (!threadKey) return;
@@ -6345,6 +6378,16 @@ async function refreshChat() {
   );
   const working = threadKey === pageChatKey ? agentPresence === "working" : (thread?.presence || "") === "working";
   const presence = threadKey === pageChatKey ? agentPresence : thread?.presence || "";
+  // Live thinking with nothing after it folds on its own once it is old: redraw then.
+  if (thinkingExpiryTimer) clearTimeout(thinkingExpiryTimer);
+  thinkingExpiryTimer = null;
+  const lastEntry = (conversation.chat || []).at(-1);
+  const liveLeft = !working && lastEntry?.role === "thinking" ? thinkingLiveLeftMs(lastEntry) : 0;
+  if (liveLeft > 0)
+    thinkingExpiryTimer = setTimeout(() => {
+      thinkingExpiryTimer = null;
+      if (activeChat === threadKey && !chatPop.hidden) void refreshChat();
+    }, liveLeft + 1000);
   chatPopLog.replaceChildren(
     ...chatEntryNodes(conversation.chat || [], working, presence),
     ...threadStateNodes(threadKey, conversation),
@@ -6358,6 +6401,7 @@ async function refreshChat() {
   else chatPopLog.scrollTop = keptScroll;
   const ended = conversation.status === "ended";
   chatPopInput.disabled = ended;
+  if (ended) stopTyping(chatPopInput);
   chatPopSend.disabled = ended;
   chatPopAttach.disabled = ended;
   // the box itself says so, rather than inviting a message (driver, round 23)
