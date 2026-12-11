@@ -9363,8 +9363,14 @@ test("thinking at the end stops reading as live as soon as the agent's turn is s
   await open();
   assert.equal(chrome.element("chatPopLog").children.at(-1).className, "chat-pop-working", "thirty seconds old: live");
   turnEndedAt = new Date().toISOString();
-  chrome.element("chatPopClose").onclick?.();
-  await open();
+  // the pushed thread list is the only thing that tells an open window: nothing else changed
+  chrome.threadsStream().listeners.get("threads")({
+    data: JSON.stringify({
+      threads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1, turn_ended_at: turnEndedAt })],
+    }),
+  });
+  await flushPromises();
+  await flushPromises();
   const last = chrome.element("chatPopLog").children.at(-1);
   assert.equal(last.className, "chat-pop-thought", "the turn ended: folded at once");
 });

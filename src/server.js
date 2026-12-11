@@ -1169,6 +1169,7 @@ export async function serve({
         agent_replies: agentReplies.length,
         last_agent_reply: last ? { at: last.at || null, text: String(last.text || "").slice(0, 240) } : null,
         updated_at: session.updated_at || null,
+        turn_ended_at: session.turn_ended_at || null,
       });
     }
     // This page's threads first, then the rest; most recently active first within each.
@@ -1374,7 +1375,7 @@ export async function serve({
         res.status(404).json({ error: "session not found" });
         return;
       }
-      // the chat windows refetch the conversation on this, as they do for new thinking
+      // the page's chat refetches the conversation on this, and the threads stream pushes turn_ended_at
       events.emit("agent-thinking", req.params.key);
       res.json({ status: "ended" });
     } catch (error) {

@@ -12012,7 +12012,8 @@ async function serve({
         presence: computePresence(threadKey, activePolls, deliveredFeedback),
         agent_replies: agentReplies.length,
         last_agent_reply: last ? { at: last.at || null, text: String(last.text || "").slice(0, 240) } : null,
-        updated_at: session.updated_at || null
+        updated_at: session.updated_at || null,
+        turn_ended_at: session.turn_ended_at || null
       });
     }
     return out.sort(

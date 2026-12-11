@@ -4648,6 +4648,7 @@ let activeChat = "";
 const chatDrafts = new Map();
 let chatSeenUpdate = "";
 let chatSeenPresence = "";
+let chatSeenTurnEnded = "";
 let chatFollowNext = false;
 let threadsStream = /** @type {EventSource | null} */ (null);
 
@@ -5333,7 +5334,12 @@ function receiveThreads(next) {
     // rather than whatever it said when the window opened.
     chatPopPresence.textContent = threadPresenceLabel(chatting);
     // and a change of presence alone redraws it too: the working line comes and goes with it
-    if (chatting.updated_at !== chatSeenUpdate || (chatting.presence || "") !== chatSeenPresence) void refreshChat();
+    if (
+      chatting.updated_at !== chatSeenUpdate ||
+      (chatting.presence || "") !== chatSeenPresence ||
+      (chatting.turn_ended_at || "") !== chatSeenTurnEnded
+    )
+      void refreshChat();
   }
   renderThreads();
   if (next.length === 0 || (document.hidden && !next.some(threadHeldWhileHidden))) closeThreadsStream();
@@ -6390,6 +6396,7 @@ async function refreshChat() {
   const thread = threads.find((candidate) => candidate.key === threadKey);
   chatSeenUpdate = thread?.updated_at || "";
   chatSeenPresence = thread?.presence || "";
+  chatSeenTurnEnded = thread?.turn_ended_at || "";
   chatPopTitle.textContent = conversation.title || thread?.title || "";
   // After you send, the window follows the conversation down to your message and its answer.
   const stick = chatLogAtBottom() || chatFollowNext;
