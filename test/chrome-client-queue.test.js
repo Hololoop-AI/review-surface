@@ -9136,3 +9136,95 @@ test("a card keeps clear of its content, and a whole-page thread has no marker a
   assert.equal(pop.hidden, false);
   assert.equal(chrome.postedToFrame.filter((m) => m.type === "review-surface:locateAnchor").length, asked);
 });
+
+// Driver, round 37: This session "gets stuck with a thinking... status unprompted". A page round's
+// agent posts its thinking there and ends by rewriting the page, so its last thoughts were read as
+// the agent still at it until the next message.
+test("thinking left at the end of a conversation stops reading as live once it is old", async () => {
+  const chrome = await createChromeHarness({
+    fakeClock: true,
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? {
+            ok: true,
+            json: async () => ({
+              title: "Thread: why",
+              status: "open",
+              chat: [
+                { role: "user", text: "Why?" },
+                { role: "thinking", text: "Reading the store…", at: new Date(Date.now() - 60_000).toISOString() },
+              ],
+            }),
+          }
+        : { ok: true, json: async () => ({}) },
+  });
+  await flushPromises();
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  await flushPromises();
+  assert.equal(chrome.element("chatPopLog").children.at(-1).className, "chat-pop-working", "a minute old: still at it");
+  chrome.advanceClock(5 * 60_000);
+  chrome.runTimers();
+  await flushPromises();
+  await flushPromises();
+  const last = chrome.element("chatPopLog").children.at(-1);
+  assert.equal(last.className, "chat-pop-thought", "six minutes old and nobody working: folded, not Thinking…");
+  assert.equal(last.children[0].textContent, "Show thinking");
+});
+
+test("thinking at the end stays live while the server says the agent is working, however old", async () => {
+  const chrome = await createChromeHarness({
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1, presence: "working" })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? {
+            ok: true,
+            json: async () => ({
+              title: "Thread: why",
+              status: "open",
+              chat: [{ role: "thinking", text: "Still on it.", at: new Date(Date.now() - 3_600_000).toISOString() }],
+            }),
+          }
+        : { ok: true, json: async () => ({}) },
+  });
+  await flushPromises();
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  await flushPromises();
+  assert.equal(chrome.element("chatPopLog").children.at(-1).className, "chat-pop-working");
+});
+
+// Driver, round 37: on a phone the Threads panel's text box sometimes brought no keyboard, and the
+// panel did not fill what shows above it. The panel is inside the footer, which steps aside while
+// typing; typing in the panel now says so, and the footer keeps the panel.
+test("typing in the Threads panel on a phone sizes the panel for the keyboard and keeps it shown", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT, viewportWidth: 390 });
+  const body = chrome.element("body");
+  const box = chrome.element("threadsNewText");
+  box.dispatch("focus", {});
+  assert.equal(body.classList.contains("keyboard-open"), true, "the panel takes what shows above the keyboard");
+  assert.equal(body.classList.contains("threads-typing"), true, "and the footer keeps the panel it holds");
+  box.dispatch("blur", {});
+  assert.equal(body.classList.contains("threads-typing"), false);
+  assert.equal(body.classList.contains("keyboard-open"), false);
+});
+
+test("while typing on a phone, the footer steps aside but never hides the Threads panel, and Attach files stays", async () => {
+  const css = await readFile(new URL("../src/chrome.css", import.meta.url), "utf8");
+  const hidden = [...css.matchAll(/([^{}]*)\{\s*display:\s*none\s*!important;\s*\}/g)].map((m) => m[1]);
+  const keyboardHidden = hidden.filter((selectors) => selectors.includes("keyboard-open")).join(",");
+  assert.doesNotMatch(keyboardHidden, /chat-pop-attach-bar/, "Attach files is not hidden by the keyboard");
+  assert.match(keyboardHidden, /body\.keyboard-open:not\(\.threads-typing\) \.threads-footer/);
+  assert.doesNotMatch(
+    keyboardHidden,
+    /body\.keyboard-open \.threads-footer/,
+    "never the footer while its panel is typed in",
+  );
+});

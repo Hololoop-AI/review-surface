@@ -5885,17 +5885,30 @@ function placeAnchoredCard(msg) {
   style.bottom = "auto";
   chatPop.classList.remove("placing");
 }
-chatPopInput.addEventListener("focus", () => {
-  if ((window.innerWidth || 0) > 860) return;
-  chatTyping = true;
-  syncVisualViewport();
-  resyncVisibleAreaSoon();
-});
-chatPopInput.addEventListener("blur", () => {
-  if (!chatTyping) return;
-  chatTyping = false;
-  syncVisualViewport();
-});
+/**
+ * Typing on a phone in `field`: the window it is in takes what shows above the keyboard. The
+ * Threads panel sits inside the footer, which steps aside while typing, so its box also marks the
+ * body (`threads-typing`) for the footer to keep the panel (driver, round 37: its text box
+ * sometimes brought no keyboard, and the panel did not fill the space above it).
+ * @param {HTMLElement} field @param {string} [bodyClass]
+ */
+function watchTyping(field, bodyClass) {
+  field.addEventListener("focus", () => {
+    if ((window.innerWidth || 0) > 860) return;
+    chatTyping = true;
+    if (bodyClass) document.body?.classList?.add(bodyClass);
+    syncVisualViewport();
+    resyncVisibleAreaSoon();
+  });
+  field.addEventListener("blur", () => {
+    if (bodyClass) document.body?.classList?.remove(bodyClass);
+    if (!chatTyping) return;
+    chatTyping = false;
+    syncVisualViewport();
+  });
+}
+watchTyping(chatPopInput);
+watchTyping(threadsNewText, "threads-typing");
 chatPopBack.onclick = () => {
   closeChat();
   setThreadsMenuOpen(true);
@@ -6164,6 +6177,22 @@ function workingNode(thoughts) {
 // Thinking left from a turn that never answered here would be timed to a much later answer; past
 // this, the fold says "Show thinking" instead of a meaningless duration.
 const THOUGHT_TIMED_MAX_S = 30 * 60;
+// Thinking at the end of the conversation reads as live only while it is recent. A page round's
+// agent posts its thinking to This session and ends by rewriting the page, not with a reply, so
+// its last thoughts used to stay "Thinking…" until the next message (driver, round 37: "gets
+// stuck with a thinking... status unprompted"). An agent the server knows is working stays live.
+const LIVE_THINKING_S = 5 * 60;
+/** Whether a thought is recent enough to be the agent still at it. @param {any} entry */
+function thinkingStillLive(entry) {
+  const at = Date.parse(String(entry?.at || ""));
+  // an entry with no time (an older server) keeps the old reading: live
+  return !Number.isFinite(at) || Date.now() - at < LIVE_THINKING_S * 1000;
+}
+/** Milliseconds until trailing thinking stops reading as live, or -1. @param {any} entry */
+function thinkingLiveLeftMs(entry) {
+  const at = Date.parse(String(entry?.at || ""));
+  return Number.isFinite(at) ? Math.max(0, at + LIVE_THINKING_S * 1000 - Date.now()) : -1;
+}
 /** Seconds between two conversation times, or undefined. @param {any} from @param {any} to */
 function secondsBetween(from, to) {
   const a = Date.parse(String(from?.at || ""));
@@ -6198,7 +6227,7 @@ function chatEntryNodes(chat, working, presence = "") {
   const last = chat[chat.length - 1];
   if (working || thoughts.length) {
     // thinking after your last message with no answer yet is the agent still at it
-    if (working || last?.role === "thinking") nodes.push(workingNode(thoughts));
+    if (working || (last?.role === "thinking" && thinkingStillLive(last))) nodes.push(workingNode(thoughts));
     else nodes.push(thoughtFold(thoughts));
   } else if (last && last.role !== "agent") {
     // Your message, not yet answered and not yet being worked on: say what it waits on.
@@ -6309,6 +6338,8 @@ async function claimPushedNotes(notes) {
   }
 }
 
+/** @type {ReturnType<typeof setTimeout> | null} */
+let thinkingExpiryTimer = null;
 async function refreshChat() {
   const threadKey = activeChat;
   if (!threadKey) return;
@@ -6345,6 +6376,16 @@ async function refreshChat() {
   );
   const working = threadKey === pageChatKey ? agentPresence === "working" : (thread?.presence || "") === "working";
   const presence = threadKey === pageChatKey ? agentPresence : thread?.presence || "";
+  // Live thinking with nothing after it folds on its own once it is old: redraw then.
+  if (thinkingExpiryTimer) clearTimeout(thinkingExpiryTimer);
+  thinkingExpiryTimer = null;
+  const lastEntry = (conversation.chat || []).at(-1);
+  const liveLeft = !working && lastEntry?.role === "thinking" ? thinkingLiveLeftMs(lastEntry) : -1;
+  if (liveLeft > 0)
+    thinkingExpiryTimer = setTimeout(() => {
+      thinkingExpiryTimer = null;
+      if (activeChat === threadKey && !chatPop.hidden) void refreshChat();
+    }, liveLeft + 1000);
   chatPopLog.replaceChildren(
     ...chatEntryNodes(conversation.chat || [], working, presence),
     ...threadStateNodes(threadKey, conversation),
