@@ -2392,6 +2392,26 @@ body.host-page #annotation {
   position: relative;
   padding: 8px;
   border-top: var(--hairline-subtle);
+  /* One row under the text box: Attach files on the left, Send on the right (driver, round 38:
+     "make the window footers a little slimmer"). Attached files and a hint take their own line. */
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+}
+.chat-pop-compose > textarea,
+.chat-pop-compose > .chat-pop-attachments {
+  flex: 1 0 100%;
+}
+.chat-pop-compose > .chat-pop-attach-bar {
+  flex: 1 1 auto;
+}
+.chat-pop-compose > .chat-pop-actions {
+  flex: 0 0 auto;
+  margin-top: 0;
+}
+.chat-pop-compose > .chat-pop-actions:has(.chat-pop-hint:not(:empty)) {
+  flex-basis: 100%;
 }
 .chat-pop-compose::before {
   content: "\203A";
