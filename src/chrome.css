@@ -2393,7 +2393,9 @@ body.host-page #annotation {
   padding: 8px;
   border-top: var(--hairline-subtle);
   /* One row under the text box: Attach files on the left, Send on the right (driver, round 38:
-     "make the window footers a little slimmer"). Attached files and a hint take their own line. */
+     "make the window footers a little slimmer"). Attached files and any warning take their own
+     line above that row, so a long warning never pushes Send off it (round 39). The toolbar and
+     the actions box lend their children to this row. */
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2403,15 +2405,26 @@ body.host-page #annotation {
 .chat-pop-compose > .chat-pop-attachments {
   flex: 1 0 100%;
 }
-.chat-pop-compose > .chat-pop-attach-bar {
-  flex: 1 1 auto;
-}
+.chat-pop-compose > .chat-pop-attach-bar:not([hidden]),
 .chat-pop-compose > .chat-pop-actions {
-  flex: 0 0 auto;
-  margin-top: 0;
+  display: contents;
 }
-.chat-pop-compose > .chat-pop-actions:has(.chat-pop-hint:not(:empty)) {
-  flex-basis: 100%;
+.chat-pop-compose .chat-pop-attach-bar .chat-attachment-notice,
+.chat-pop-compose .chat-pop-actions .chat-pop-hint {
+  order: 1;
+  flex: 1 0 100%;
+  padding: 2px 0 2px 12px;
+}
+.chat-pop-compose .chat-pop-attach-bar .chat-attachment-notice:empty {
+  display: none;
+}
+.chat-pop-compose .chat-pop-attach-bar .chat-attach {
+  order: 2;
+  margin-left: 12px;
+}
+.chat-pop-compose #chatPopSend {
+  order: 3;
+  margin-left: auto;
 }
 .chat-pop-compose::before {
   content: "\203A";
