@@ -9251,3 +9251,25 @@ test("starting a thread or closing the Threads panel ends its typing state witho
   assert.equal(body.classList.contains("threads-typing"), false);
   assert.equal(body.classList.contains("keyboard-open"), false);
 });
+
+test("a page that ends while the Threads box is typed in ends its typing state without a blur", async () => {
+  const chrome = await createChromeHarness({
+    framed: true,
+    layout: PHONE_LAYOUT,
+    viewportWidth: 390,
+    sessionData: {
+      ...defaultSessionData,
+      threadAgents: [{ id: "study", label: "Study", title: "Study it", prefix: "study: " }],
+    },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ threads: [] }) }),
+  });
+  await flushPromises();
+  const body = chrome.element("body");
+  chrome.element("threadsNewText").dispatch("focus", {});
+  assert.equal(body.classList.contains("threads-typing"), true);
+  chrome.eventSource().listeners.get("ended")({ data: "{}" });
+  await flushPromises();
+  assert.equal(chrome.element("threadsNew").hidden, true, "an ended page starts no thread");
+  assert.equal(body.classList.contains("threads-typing"), false);
+  assert.equal(body.classList.contains("keyboard-open"), false);
+});

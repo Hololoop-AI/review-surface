@@ -5091,6 +5091,7 @@ function renderThreads() {
   threadsPageTab.replaceChildren(...ordered.filter((thread) => thread.pageChat).map(threadTab));
   layoutThreadTabs();
   threadsNew.hidden = !offerNew;
+  if (!offerNew) stopTyping(threadsNewText);
   if (threadsNewAgents.children.length !== threadAgents.length) {
     threadsNewAgents.replaceChildren(
       ...threadAgents.map((agent) => {
