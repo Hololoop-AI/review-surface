@@ -10343,6 +10343,20 @@ var SessionStore = class {
     });
   }
   /**
+   * The agent's turn ended without a reply in the chat: its trailing thinking is no longer live.
+   * @param {string} key
+   */
+  async endAgentTurn(key) {
+    return this.runExclusive(async () => {
+      const state = await this.readState();
+      const session = state.sessions[key];
+      if (!session) return null;
+      session.turn_ended_at = (/* @__PURE__ */ new Date()).toISOString();
+      await this.writeState(state);
+      return session;
+    });
+  }
+  /**
    * The agent's thinking, shown in the page's chat window as it works. Stored in the chat with its
    * own role, so it is never counted as a reply and never decides whose turn it is.
    * @param {string} key
@@ -12171,6 +12185,19 @@ data: ${JSON.stringify({ threads })}
       next(error);
     }
   });
+  app.post("/api/:key/agent-turn-ended", async (req, res, next) => {
+    try {
+      const session = await store.endAgentTurn(req.params.key);
+      if (!session) {
+        res.status(404).json({ error: "session not found" });
+        return;
+      }
+      events.emit("agent-thinking", req.params.key);
+      res.json({ status: "ended" });
+    } catch (error) {
+      next(error);
+    }
+  });
   app.post("/api/:key/agent-reply", async (req, res, next) => {
     try {
       const text = String(req.body?.text || "");
@@ -12285,7 +12312,8 @@ data: ${JSON.stringify({ threads })}
         status: session.status,
         state: derivePageState(session, Date.now()),
         presence: computePresence(session.key, activePolls, deliveredFeedback),
-        chat: (session.chat || []).map((entry) => ({ role: entry.role, text: entry.text, at: entry.at || null }))
+        chat: (session.chat || []).map((entry) => ({ role: entry.role, text: entry.text, at: entry.at || null })),
+        turn_ended_at: session.turn_ended_at || null
       });
     } catch (error) {
       next(error);

@@ -6208,10 +6208,18 @@ const THOUGHT_TIMED_MAX_S = 30 * 60;
 // its last thoughts used to stay "Thinking…" until the next message (driver, round 37: "gets
 // stuck with a thinking... status unprompted"). An agent the server knows is working stays live.
 const LIVE_THINKING_S = 5 * 60;
-/** Milliseconds trailing thinking still reads as live; 0 once old or untimed. @param {any} entry */
-function thinkingLiveLeftMs(entry) {
+/**
+ * Milliseconds trailing thinking still reads as live; 0 once old, untimed, or once the agent's turn
+ * is said to have ended at or after it. The runner says so the moment a round's agent exits
+ * (`POST /api/:key/agent-turn-ended`), so the five minutes are only a fallback (driver, round 39).
+ * @param {any} entry @param {string | null | undefined} [turnEndedAt]
+ */
+function thinkingLiveLeftMs(entry, turnEndedAt) {
   const at = Date.parse(String(entry?.at || ""));
-  return Number.isFinite(at) ? Math.max(0, at + LIVE_THINKING_S * 1000 - Date.now()) : 0;
+  if (!Number.isFinite(at)) return 0;
+  const ended = Date.parse(String(turnEndedAt || ""));
+  if (Number.isFinite(ended) && ended >= at) return 0;
+  return Math.max(0, at + LIVE_THINKING_S * 1000 - Date.now());
 }
 /** Seconds between two conversation times, or undefined. @param {any} from @param {any} to */
 function secondsBetween(from, to) {
@@ -6226,8 +6234,9 @@ function secondsBetween(from, to) {
  * @param {{ role: string, text: string, at?: string }[]} chat
  * @param {boolean} working
  * @param {string} [presence] the agent's presence, for what a message of yours waits on
+ * @param {string | null} [turnEndedAt] when the agent's last turn ended, if the server knows
  */
-function chatEntryNodes(chat, working, presence = "") {
+function chatEntryNodes(chat, working, presence = "", turnEndedAt = null) {
   /** @type {any[]} */
   const nodes = [];
   /** @type {string[]} */
@@ -6247,7 +6256,8 @@ function chatEntryNodes(chat, working, presence = "") {
   const last = chat[chat.length - 1];
   if (working || thoughts.length) {
     // thinking after your last message with no answer yet is the agent still at it
-    if (working || (last?.role === "thinking" && thinkingLiveLeftMs(last) > 0)) nodes.push(workingNode(thoughts));
+    if (working || (last?.role === "thinking" && thinkingLiveLeftMs(last, turnEndedAt) > 0))
+      nodes.push(workingNode(thoughts));
     else nodes.push(thoughtFold(thoughts));
   } else if (last && last.role !== "agent") {
     // Your message, not yet answered and not yet being worked on: say what it waits on.
@@ -6400,14 +6410,15 @@ async function refreshChat() {
   if (thinkingExpiryTimer) clearTimeout(thinkingExpiryTimer);
   thinkingExpiryTimer = null;
   const lastEntry = (conversation.chat || []).at(-1);
-  const liveLeft = !working && lastEntry?.role === "thinking" ? thinkingLiveLeftMs(lastEntry) : 0;
+  const liveLeft =
+    !working && lastEntry?.role === "thinking" ? thinkingLiveLeftMs(lastEntry, conversation.turn_ended_at) : 0;
   if (liveLeft > 0)
     thinkingExpiryTimer = setTimeout(() => {
       thinkingExpiryTimer = null;
       if (activeChat === threadKey && !chatPop.hidden) void refreshChat();
     }, liveLeft + 1000);
   chatPopLog.replaceChildren(
-    ...chatEntryNodes(conversation.chat || [], working, presence),
+    ...chatEntryNodes(conversation.chat || [], working, presence, conversation.turn_ended_at || null),
     ...threadStateNodes(threadKey, conversation),
     ...threadNoteNodes(threadKey),
   );

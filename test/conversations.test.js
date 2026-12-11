@@ -124,6 +124,16 @@ test("an agent's thinking shows in the conversation but is not a reply, and a di
     );
     assert.equal(conversation.state, "new", "thinking is not the agent's turn ending");
     assert.equal((await post(`/api/${key}/agent-thinking`, { text: "" })).status, 400);
+    assert.equal(conversation.turn_ended_at, null, "no turn has ended yet");
+
+    // Driver, round 39: the runner says when a round's agent exits, so its last thoughts stop
+    // reading as live at once.
+    assert.equal((await post(`/api/${key}/agent-turn-ended`, {})).status, 200);
+    conversation = await (await fetch(`${base}/api/${key}/conversation`)).json();
+    assert.ok(conversation.turn_ended_at >= conversation.chat.at(-1).at, "the end is after the last thought");
+    assert.equal(conversation.chat.length, 1, "it adds nothing to the conversation");
+    assert.equal(conversation.state, "new", "nor does it count as a reply");
+    assert.equal((await post(`/api/nope/agent-turn-ended`, {})).status, 404);
 
     const chatted = await post(
       `/api/${key}/prompts`,
