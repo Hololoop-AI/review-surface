@@ -9414,9 +9414,9 @@ test("a chat window opens at the size it was last resized to, kept inside what s
     .element("chatPop")
     .children.filter((child) => String(child.className).startsWith("chat-pop-grip"));
   assert.deepEqual(
-    grips.map((grip) => grip.className),
-    ["chat-pop-grip nw", "chat-pop-grip ne"],
-    "a grip on each top corner",
+    grips.map((grip) => grip.className.replace("chat-pop-grip ", "")),
+    ["n", "s", "e", "w", "nw", "ne", "sw", "se"],
+    "a grip on every edge and corner",
   );
   chrome.element("threadsPageTab").children[0].onclick();
   await flushPromises();
@@ -9431,4 +9431,59 @@ test("a chat window opens at the size it was last resized to, kept inside what s
   phone.element("threadsPageTab").children[0].onclick();
   await flushPromises();
   assert.equal(phone.element("chatPop").style.width || "", "", "a phone keeps its own sizes");
+});
+
+// Driver, round 43: "hovering over the top left corner ... started triggering uncontrolled
+// fractional resizes". A release the grip never heard left the resize armed.
+test("a resize whose release was never heard stops at the next move with no button held", async () => {
+  const sizes = new Map();
+  const localStorage = { getItem: (k) => sizes.get(k) ?? null, setItem: (k, v) => sizes.set(k, String(v)) };
+  const chrome = await createChromeHarness({
+    viewportWidth: 1280,
+    windowExtras: { innerWidth: 1280, innerHeight: 800, localStorage },
+  });
+  await flushPromises();
+  chrome.element("threadsPageTab").children[0].onclick();
+  await flushPromises();
+  const win = chrome.element("chatPop");
+  win.getBoundingClientRect = () => ({ left: 900, top: 300, right: 1260, bottom: 760, width: 360, height: 460 });
+  const grip = win.children.find((child) => child.className === "chat-pop-grip nw");
+  grip.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 905, clientY: 305, preventDefault() {} });
+  grip.dispatch("pointermove", { buttons: 1, pointerId: 1, clientX: 805, clientY: 205 });
+  assert.equal(win.style.width, "460px", "dragging the corner resizes");
+  // the button was let go over the page's frame; the grip only hears the next hover
+  grip.dispatch("pointermove", { buttons: 0, pointerId: 1, clientX: 700, clientY: 100 });
+  assert.equal(win.style.width, "460px", "a hover with no button held does not resize");
+  grip.dispatch("pointermove", { buttons: 0, pointerId: 1, clientX: 600, clientY: 100 });
+  assert.equal(win.style.width, "460px", "nor does the one after it");
+  assert.equal(JSON.parse(sizes.get("review-surface:window-size:page")).width, 460, "and the size it reached is kept");
+});
+
+// Driver, round 43: thread windows no longer reopen where they were dragged ("That feature has
+// officially failed"); the position an older chrome kept is cleared.
+test("a side thread's window opens in its own place, and the position an older chrome kept is cleared", async () => {
+  const kept = new Map([["review-surface:window-position:side", JSON.stringify({ left: 40, top: 90 })]]);
+  const localStorage = {
+    getItem: (k) => kept.get(k) ?? null,
+    setItem: (k, v) => kept.set(k, String(v)),
+    removeItem: (k) => kept.delete(k),
+  };
+  const chrome = await createChromeHarness({
+    viewportWidth: 1280,
+    windowExtras: { innerWidth: 1280, innerHeight: 800, localStorage },
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? { ok: true, json: async () => ({ title: "Thread: why", status: "open", chat: [] }) }
+        : { ok: true, json: async () => ({ threads: [] }) },
+  });
+  await flushPromises();
+  assert.equal(kept.has("review-surface:window-position:side"), false, "the old position is gone");
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  assert.equal(chrome.element("chatPop").style.left || "", "", "it opens where the CSS puts it");
+  assert.equal(chrome.element("chatPop").style.top || "", "");
 });

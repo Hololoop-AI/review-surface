@@ -5653,49 +5653,16 @@ function placeChat(thread) {
   if (chatPlacement === "anchored") {
     locateAnchor(thread);
     setTimeout(() => chatPop.classList.remove("placing"), 800);
-  } else if (chatPlacement === "side") applySavedWindowPosition(chatPop, "side");
+  }
 }
 
-// A side thread's window, moved by hand, opens where it was put next time (driver, 8-9 Dec 2026).
-// The Threads panel, This session and a card opened from a marker open in their own places every
-// time (rounds 17 and 25). Kept per browser; not on a phone, where every window spans the width.
-/** @param {string} which */
-function windowPositionKey(which) {
-  return "review-surface:window-position:" + which;
-}
-/** @param {HTMLElement} win @param {string} which */
-function applySavedWindowPosition(win, which) {
-  if (!win?.style || (window.innerWidth || 0) <= 860) return;
-  /** @type {any} */
-  let saved;
-  try {
-    saved = JSON.parse(window.localStorage.getItem(windowPositionKey(which)) || "null");
-  } catch {
-    return;
-  }
-  if (!saved || !Number.isFinite(saved.left) || !Number.isFinite(saved.top)) return;
-  const viewW = window.innerWidth || 0;
-  const viewH = window.innerHeight || 0;
-  // kept inside what shows by the same rules as a drag
-  const box = win.getBoundingClientRect();
-  win.style.left = Math.round(Math.max(DRAG_EDGE, Math.min(saved.left, viewW - (box.width || 120) - DRAG_EDGE))) + "px";
-  win.style.top = Math.round(Math.max(dragTop(), Math.min(saved.top, viewH - (box.height || 80) - DRAG_BOTTOM))) + "px";
-  win.style.right = "auto";
-  win.style.bottom = "auto";
-}
-/** @param {HTMLElement} win */
-function saveWindowPosition(win) {
-  // only a side thread's window remembers where it was left
-  if (win !== chatPop || chatPlacement !== "side") return;
-  const which = "side";
-  const left = parseFloat(win.style.left);
-  const top = parseFloat(win.style.top);
-  if (!Number.isFinite(left) || !Number.isFinite(top)) return;
-  try {
-    window.localStorage.setItem(windowPositionKey(which), JSON.stringify({ left, top }));
-  } catch {
-    // storage unavailable: it opens in its usual place again
-  }
+// Every window opens in its own place every time: a side thread's window no longer remembers where
+// it was dragged to (driver, round 43: "That feature has officially failed"). The position it used
+// to keep is cleared once, so an old one cannot come back.
+try {
+  window.localStorage?.removeItem?.("review-surface:window-position:side");
+} catch {
+  // storage unavailable: nothing to clear
 }
 
 // The anchored card: the page finds the passage (scrolling it into view), lights it, and says where
@@ -5980,6 +5947,11 @@ function makeDraggable(win, handle) {
   });
   handle.addEventListener("pointermove", (event) => {
     if (!drag || event.pointerId !== drag.id) return;
+    // a release the window never heard (let go over the page's frame): the drag is over
+    if (event.buttons === 0) {
+      drag = null;
+      return;
+    }
     // The annotation box's drag rules, for every window (driver, round 16): 12px from the sides and
     // the top, and down to 4px above what shows - here the footer, so no window covers its tabs.
     const box = win.getBoundingClientRect();
@@ -6001,18 +5973,18 @@ function makeDraggable(win, handle) {
     if (!drag || event.pointerId !== drag.id) return;
     drag = null;
     handle.releasePointerCapture?.(event.pointerId);
-    if (win.classList.contains("moved")) saveWindowPosition(win);
   };
   handle.addEventListener("pointerup", end);
   handle.addEventListener("pointercancel", end);
+  handle.addEventListener("lostpointercapture", end);
 }
 makeDraggable(chatPop, chatPopHead);
 
-// Chat windows resize by a grip on either top corner, on a computer only (driver, round 42: "make
-// those chat windows dynamically size-adjustable (via corner drag)"; a phone keeps its two sizes).
-// The windows sit just above the footer, so the bottom edge stays where it is and the top corner
-// moves, within the same edges as a drag. Each kind of window - This session, a thread from the
-// Threads list, a card at a passage - remembers its size in this browser and opens at it.
+// Chat windows resize from any edge or corner, on a computer only (driver, round 42: "make those
+// chat windows dynamically size-adjustable (via corner drag)"; round 43: "by all sides and
+// corners"; a phone keeps its two sizes). Within the same edges as a drag: 12px from the sides,
+// under the top bar, above the footer. Each kind of window - This session, a thread from the
+// Threads list, a card at a passage - remembers its size (not its place) in this browser.
 const RESIZE_MIN_W = 280;
 const RESIZE_MIN_H = 240;
 /** @param {string} which */
@@ -6043,16 +6015,36 @@ function applySavedWindowSize(win, which) {
   win.style.width = size.width + "px";
   win.style.height = size.height + "px";
 }
+// The eight grips: four edges and four corners, each moving the sides it names.
+const RESIZE_GRIPS = ["n", "s", "e", "w", "nw", "ne", "sw", "se"];
 /** @param {HTMLElement} win @param {() => string} which */
 function makeResizable(win, which) {
   if (!win?.appendChild || typeof document.createElement !== "function") return;
-  for (const corner of ["nw", "ne"]) {
+  for (const sides of RESIZE_GRIPS) {
     const grip = document.createElement("span");
-    grip.className = "chat-pop-grip " + corner;
+    grip.className = "chat-pop-grip " + sides;
     grip.setAttribute("aria-hidden", "true");
     win.appendChild(grip);
-    /** @type {{ id: number, x: number, y: number, left: number, top: number, width: number, bottom: number } | null} */
+    /** @type {{ id: number, x: number, y: number, left: number, top: number, right: number, bottom: number } | null} */
     let size = null;
+    const finish = () => {
+      if (!size) return;
+      const id = size.id;
+      size = null;
+      try {
+        grip.releasePointerCapture?.(id);
+      } catch {
+        // nothing was captured
+      }
+      const width = parseFloat(win.style.width);
+      const height = parseFloat(win.style.height);
+      if (!Number.isFinite(width) || !Number.isFinite(height)) return;
+      try {
+        window.localStorage.setItem(windowSizeKey(which()), JSON.stringify({ width, height }));
+      } catch {
+        // a full or blocked store: the size lasts while the window is open
+      }
+    };
     grip.addEventListener("pointerdown", (/** @type {PointerEvent} */ event) => {
       if (size || event.button !== 0 || phoneLayout() || win.classList.contains("full")) return;
       const box = win.getBoundingClientRect();
@@ -6062,7 +6054,7 @@ function makeResizable(win, which) {
         y: event.clientY,
         left: box.left,
         top: box.top,
-        width: box.width,
+        right: box.right,
         bottom: box.bottom,
       };
       // from here the window is placed by its own box, as a drag places it
@@ -6083,45 +6075,32 @@ function makeResizable(win, which) {
     });
     grip.addEventListener("pointermove", (/** @type {PointerEvent} */ event) => {
       if (!size || event.pointerId !== size.id) return;
-      const top = Math.max(dragTop(), Math.min(size.top + event.clientY - size.y, size.bottom - RESIZE_MIN_H));
-      let left = size.left;
-      let width;
-      if (corner === "nw") {
-        left = Math.max(DRAG_EDGE, Math.min(size.left + event.clientX - size.x, size.left + size.width - RESIZE_MIN_W));
-        width = size.left + size.width - left;
-      } else {
-        width = Math.max(
-          RESIZE_MIN_W,
-          Math.min(size.width + event.clientX - size.x, (window.innerWidth || 0) - DRAG_EDGE - size.left),
-        );
+      // No button held: the release went somewhere this grip never heard (over the page's frame,
+      // or outside the browser). Stop here, or every later hover over the grip resized the window
+      // (driver, round 43: "uncontrolled fractional resizes").
+      if (event.buttons === 0) {
+        finish();
+        return;
       }
+      const dx = event.clientX - size.x;
+      const dy = event.clientY - size.y;
+      const footer = threadsWrap && !threadsWrap.hidden ? Number(threadsWrap.getBoundingClientRect?.().top) || 0 : 0;
+      const floor = (footer > 0 ? footer : window.innerHeight || 0) - DRAG_BOTTOM;
+      const viewRight = (window.innerWidth || 0) - DRAG_EDGE;
+      let { left, top, right, bottom } = size;
+      if (sides.includes("n")) top = Math.max(dragTop(), Math.min(size.top + dy, size.bottom - RESIZE_MIN_H));
+      if (sides.includes("s")) bottom = Math.min(floor, Math.max(size.bottom + dy, size.top + RESIZE_MIN_H));
+      if (sides.includes("w")) left = Math.max(DRAG_EDGE, Math.min(size.left + dx, size.right - RESIZE_MIN_W));
+      if (sides.includes("e")) right = Math.min(viewRight, Math.max(size.right + dx, size.left + RESIZE_MIN_W));
+      // whole pixels, so a still pointer never nudges the window by a fraction
       win.style.left = Math.round(left) + "px";
       win.style.top = Math.round(top) + "px";
-      win.style.width = Math.round(width) + "px";
-      win.style.height = Math.round(size.bottom - top) + "px";
+      win.style.width = Math.round(right - left) + "px";
+      win.style.height = Math.round(bottom - top) + "px";
     });
-    const end = (/** @type {PointerEvent} */ event) => {
-      if (!size || event.pointerId !== size.id) return;
-      size = null;
-      try {
-        grip.releasePointerCapture?.(event.pointerId);
-      } catch {
-        // nothing was captured
-      }
-      const width = parseFloat(win.style.width);
-      const height = parseFloat(win.style.height);
-      if (!Number.isFinite(width) || !Number.isFinite(height)) return;
-      try {
-        window.localStorage.setItem(windowSizeKey(which()), JSON.stringify({ width, height }));
-      } catch {
-        // a full or blocked store: the size lasts while the window is open
-      }
-      // a side thread's window also remembers where it now is
-      win.classList.add("moved");
-      saveWindowPosition(win);
-    };
-    grip.addEventListener("pointerup", end);
-    grip.addEventListener("pointercancel", end);
+    grip.addEventListener("pointerup", finish);
+    grip.addEventListener("pointercancel", finish);
+    grip.addEventListener("lostpointercapture", finish);
   }
 }
 makeResizable(chatPop, () => chatPlacement);

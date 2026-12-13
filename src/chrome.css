@@ -2760,38 +2760,95 @@ body.host-page #annotation {
   width: min(380px, calc(100vw - 24px));
   height: min(520px, calc(var(--vv-height, 100vh) - var(--bar-h) - var(--foot-h) - 24px));
 }
-/* The resize grips on a chat window's top corners (round 42): invisible until the pointer is
-   over them, then a small accent corner. A computer only, and not in full screen. */
+/* The resize grips (rounds 42-43): a 5px strip along each edge and a 14px square at each corner,
+   invisible but for the cursor; a corner shows a small accent bracket under the pointer. A
+   computer only, and not in full screen. */
 .chat-pop-grip {
   position: absolute;
-  top: 0;
-  width: 14px;
-  height: 14px;
   z-index: 3;
 }
+.chat-pop-grip.n,
+.chat-pop-grip.s {
+  left: 14px;
+  right: 14px;
+  height: 5px;
+  cursor: ns-resize;
+}
+.chat-pop-grip.n {
+  top: 0;
+}
+.chat-pop-grip.s {
+  bottom: 0;
+}
+.chat-pop-grip.e,
+.chat-pop-grip.w {
+  top: 14px;
+  bottom: 14px;
+  width: 5px;
+  cursor: ew-resize;
+}
+.chat-pop-grip.e {
+  right: 0;
+}
+.chat-pop-grip.w {
+  left: 0;
+}
+.chat-pop-grip.nw,
+.chat-pop-grip.ne,
+.chat-pop-grip.sw,
+.chat-pop-grip.se {
+  width: 14px;
+  height: 14px;
+}
 .chat-pop-grip.nw {
+  top: 0;
   left: 0;
   cursor: nwse-resize;
 }
+.chat-pop-grip.se {
+  bottom: 0;
+  right: 0;
+  cursor: nwse-resize;
+}
 .chat-pop-grip.ne {
+  top: 0;
   right: 0;
   cursor: nesw-resize;
 }
-.chat-pop-grip::before {
+.chat-pop-grip.sw {
+  bottom: 0;
+  left: 0;
+  cursor: nesw-resize;
+}
+.chat-pop-grip.nw::before,
+.chat-pop-grip.ne::before,
+.chat-pop-grip.sw::before,
+.chat-pop-grip.se::before {
   content: "";
   position: absolute;
-  top: 3px;
   width: 8px;
   height: 8px;
-  border-top: 2px solid transparent;
+  border: 0 solid transparent;
 }
 .chat-pop-grip.nw::before {
+  top: 3px;
   left: 3px;
-  border-left: 2px solid transparent;
+  border-width: 2px 0 0 2px;
 }
 .chat-pop-grip.ne::before {
+  top: 3px;
   right: 3px;
-  border-right: 2px solid transparent;
+  border-width: 2px 2px 0 0;
+}
+.chat-pop-grip.sw::before {
+  bottom: 3px;
+  left: 3px;
+  border-width: 0 0 2px 2px;
+}
+.chat-pop-grip.se::before {
+  bottom: 3px;
+  right: 3px;
+  border-width: 0 2px 2px 0;
 }
 .chat-pop-grip:hover::before {
   border-color: var(--accent);
