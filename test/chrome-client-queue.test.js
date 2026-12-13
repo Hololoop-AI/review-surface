@@ -9374,3 +9374,29 @@ test("thinking at the end stops reading as live as soon as the agent's turn is s
   const last = chrome.element("chatPopLog").children.at(-1);
   assert.equal(last.className, "chat-pop-thought", "the turn ended: folded at once");
 });
+
+// Driver, round 41: a thread left full screen opened This session full screen too, and its button
+// then shrank it. Full screen belongs to the window it was asked for.
+test("another chat window opens at its own size, not full screen because the last one was", async () => {
+  const chrome = await createChromeHarness({
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? { ok: true, json: async () => ({ title: "Thread: why", status: "open", chat: [] }) }
+        : { ok: true, json: async () => ({ threads: [] }) },
+  });
+  await flushPromises();
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  chrome.element("chatPopFull").onclick();
+  assert.equal(chrome.element("chatPop").classList.contains("full"), true, "the thread is full screen");
+  chrome.element("threadsPageTab").children[0].onclick();
+  await flushPromises();
+  assert.equal(chrome.element("chatPop").classList.contains("full"), false, "This session opens at its own size");
+  assert.equal(chrome.element("chatPopFull").getAttribute("aria-pressed"), "false");
+  chrome.element("chatPopFull").onclick();
+  assert.equal(chrome.element("chatPop").classList.contains("full"), true, "and its button makes it full screen");
+});

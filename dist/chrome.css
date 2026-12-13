@@ -2647,10 +2647,14 @@ body.host-page #annotation {
 
 /* Full screen: the chat as a terminal session. Every line reads top to bottom in one column, in a
    monospace face; your lines carry a prompt mark instead of sitting on the right. */
+/* Its size wins over a thread window's own (`.side`, `.anchored`) and over the height a card is
+   given where it is placed, which left a thread "full screen" at its small size in the top-left
+   corner (driver, round 41). */
 .chat-pop.full {
   inset: var(--bar-h) 0 0 0 !important;
-  width: auto;
-  height: auto;
+  width: auto !important;
+  height: auto !important;
+  max-width: none;
   max-height: none;
   border-radius: 0;
   border: 0;
@@ -2991,8 +2995,8 @@ body.embedded-thread .threads-footer {
   /* On a phone the chat window, the Threads list and an anchored card all span the width above
      the footer; a card is not placed at its passage there. */
   .chat-pop,
-  .chat-pop.side,
-  .chat-pop.anchored,
+  .chat-pop.side:where(:not(.full)),
+  .chat-pop.anchored:where(:not(.full)),
   .threads-menu {
     top: auto !important;
     left: 8px;
@@ -3001,8 +3005,8 @@ body.embedded-thread .threads-footer {
     bottom: calc(var(--dock-h) + var(--foot-h) + env(safe-area-inset-bottom, 0px) + 6px);
     height: min(440px, calc(100dvh - var(--bar-h) - var(--dock-h) - var(--foot-h) - 24px));
   }
-  .chat-pop.anchored,
-  .chat-pop.side {
+  .chat-pop.anchored:where(:not(.full)),
+  .chat-pop.side:where(:not(.full)) {
     left: 8px !important;
   }
   /* With the keyboard up: from the top of what shows down to the footer that rides on the keyboard. */

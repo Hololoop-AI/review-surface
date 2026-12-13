@@ -5568,6 +5568,9 @@ function openChat(threadKey) {
   placeChat(thread);
   tellActiveThread(placed ? thread.key : "");
   stashChatDraft();
+  // Full screen belongs to the window it was asked for: another chat opens at its own size, not
+  // full screen because the last one was (driver, round 41).
+  if (activeChat !== threadKey && chatPop.classList.contains("full")) setChatFull(false);
   activeChat = threadKey;
   chatPopInput.value = chatDrafts.get(threadKey) || "";
   chatSeenUpdate = "";
