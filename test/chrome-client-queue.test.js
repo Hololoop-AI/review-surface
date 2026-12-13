@@ -9400,3 +9400,35 @@ test("another chat window opens at its own size, not full screen because the las
   chrome.element("chatPopFull").onclick();
   assert.equal(chrome.element("chatPop").classList.contains("full"), true, "and its button makes it full screen");
 });
+
+// Driver, round 42: chat windows resize by a corner on a computer, and each kind remembers its size.
+test("a chat window opens at the size it was last resized to, kept inside what shows, and a phone ignores it", async () => {
+  const sizes = new Map([["review-surface:window-size:page", JSON.stringify({ width: 620, height: 5000 })]]);
+  const localStorage = { getItem: (k) => sizes.get(k) ?? null, setItem: (k, v) => sizes.set(k, String(v)) };
+  const chrome = await createChromeHarness({
+    viewportWidth: 1280,
+    windowExtras: { innerWidth: 1280, innerHeight: 800, localStorage },
+  });
+  await flushPromises();
+  const grips = chrome
+    .element("chatPop")
+    .children.filter((child) => String(child.className).startsWith("chat-pop-grip"));
+  assert.deepEqual(
+    grips.map((grip) => grip.className),
+    ["chat-pop-grip nw", "chat-pop-grip ne"],
+    "a grip on each top corner",
+  );
+  chrome.element("threadsPageTab").children[0].onclick();
+  await flushPromises();
+  assert.equal(chrome.element("chatPop").style.width, "620px", "This session opens at its remembered width");
+  assert.ok(parseFloat(chrome.element("chatPop").style.height) < 800, "and no taller than what shows");
+
+  const phone = await createChromeHarness({
+    viewportWidth: 390,
+    windowExtras: { innerWidth: 390, innerHeight: 844, localStorage },
+  });
+  await flushPromises();
+  phone.element("threadsPageTab").children[0].onclick();
+  await flushPromises();
+  assert.equal(phone.element("chatPop").style.width || "", "", "a phone keeps its own sizes");
+});

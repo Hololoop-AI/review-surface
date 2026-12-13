@@ -2760,6 +2760,50 @@ body.host-page #annotation {
   width: min(380px, calc(100vw - 24px));
   height: min(520px, calc(var(--vv-height, 100vh) - var(--bar-h) - var(--foot-h) - 24px));
 }
+/* The resize grips on a chat window's top corners (round 42): invisible until the pointer is
+   over them, then a small accent corner. A computer only, and not in full screen. */
+.chat-pop-grip {
+  position: absolute;
+  top: 0;
+  width: 14px;
+  height: 14px;
+  z-index: 3;
+}
+.chat-pop-grip.nw {
+  left: 0;
+  cursor: nwse-resize;
+}
+.chat-pop-grip.ne {
+  right: 0;
+  cursor: nesw-resize;
+}
+.chat-pop-grip::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  width: 8px;
+  height: 8px;
+  border-top: 2px solid transparent;
+}
+.chat-pop-grip.nw::before {
+  left: 3px;
+  border-left: 2px solid transparent;
+}
+.chat-pop-grip.ne::before {
+  right: 3px;
+  border-right: 2px solid transparent;
+}
+.chat-pop-grip:hover::before {
+  border-color: var(--accent);
+}
+.chat-pop.full .chat-pop-grip {
+  display: none;
+}
+@media (max-width: 860px) {
+  .chat-pop-grip {
+    display: none;
+  }
+}
 /* A thread started on a passage: a card at the passage, edged in the accent. */
 .chat-pop.anchored {
   width: min(360px, calc(100vw - 24px));

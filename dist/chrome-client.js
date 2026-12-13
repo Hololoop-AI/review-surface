@@ -5641,6 +5641,7 @@ function placeChat(thread) {
     style.top = "";
     style.bottom = "";
     style.height = "";
+    style.width = "";
   }
   chatPop.classList.toggle("side", chatPlacement === "side");
   chatPop.classList.toggle("anchored", chatPlacement === "anchored");
@@ -5648,6 +5649,7 @@ function placeChat(thread) {
   // An anchored card waits unseen until the page says where its place is: it used to show for a
   // moment in the corner first (driver, 10 Dec 2026).
   chatPop.classList.toggle("placing", chatPlacement === "anchored" && !phoneLayout());
+  applySavedWindowSize(chatPop, chatPlacement);
   if (chatPlacement === "anchored") {
     locateAnchor(thread);
     setTimeout(() => chatPop.classList.remove("placing"), 800);
@@ -5875,8 +5877,10 @@ function placeAnchoredCard(msg) {
   const style = chatPop.style;
   if (!rect || !frameBox || !style) return;
   const viewW = window.innerWidth || 0;
-  const width = Math.min(360, viewW - 24);
-  const height = Math.min(400, chatPop.offsetHeight || 400);
+  // a card the reader resized opens at that size (round 42)
+  const sized = savedWindowSize("anchored");
+  const width = Math.min(sized?.width || 360, viewW - 24);
+  const height = sized?.height || Math.min(400, chatPop.offsetHeight || 400);
   // in the frame's coordinates, what shows of it: above the footer, below the bar
   const viewTop = Number(msg.view?.top) || 0;
   const viewBottom = Math.min(
@@ -6003,6 +6007,124 @@ function makeDraggable(win, handle) {
   handle.addEventListener("pointercancel", end);
 }
 makeDraggable(chatPop, chatPopHead);
+
+// Chat windows resize by a grip on either top corner, on a computer only (driver, round 42: "make
+// those chat windows dynamically size-adjustable (via corner drag)"; a phone keeps its two sizes).
+// The windows sit just above the footer, so the bottom edge stays where it is and the top corner
+// moves, within the same edges as a drag. Each kind of window - This session, a thread from the
+// Threads list, a card at a passage - remembers its size in this browser and opens at it.
+const RESIZE_MIN_W = 280;
+const RESIZE_MIN_H = 240;
+/** @param {string} which */
+function windowSizeKey(which) {
+  return "review-surface:window-size:" + which;
+}
+/** The size this kind of window was last left at, or null. @param {string} which */
+function savedWindowSize(which) {
+  if ((window.innerWidth || 0) <= 860) return null;
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(windowSizeKey(which)) || "null");
+    if (!saved || !Number.isFinite(saved.width) || !Number.isFinite(saved.height)) return null;
+    // kept inside what shows now: the window may have been resized on a larger screen
+    const footer = threadsWrap && !threadsWrap.hidden ? Number(threadsWrap.getBoundingClientRect?.().top) || 0 : 0;
+    const bottom = footer > 0 ? footer : window.innerHeight || 0;
+    return {
+      width: Math.round(Math.max(RESIZE_MIN_W, Math.min(saved.width, (window.innerWidth || 0) - 2 * DRAG_EDGE))),
+      height: Math.round(Math.max(RESIZE_MIN_H, Math.min(saved.height, bottom - dragTop() - DRAG_BOTTOM))),
+    };
+  } catch {
+    return null;
+  }
+}
+/** @param {HTMLElement} win @param {string} which */
+function applySavedWindowSize(win, which) {
+  const size = savedWindowSize(which);
+  if (!size || !win?.style) return;
+  win.style.width = size.width + "px";
+  win.style.height = size.height + "px";
+}
+/** @param {HTMLElement} win @param {() => string} which */
+function makeResizable(win, which) {
+  if (!win?.appendChild || typeof document.createElement !== "function") return;
+  for (const corner of ["nw", "ne"]) {
+    const grip = document.createElement("span");
+    grip.className = "chat-pop-grip " + corner;
+    grip.setAttribute("aria-hidden", "true");
+    win.appendChild(grip);
+    /** @type {{ id: number, x: number, y: number, left: number, top: number, width: number, bottom: number } | null} */
+    let size = null;
+    grip.addEventListener("pointerdown", (/** @type {PointerEvent} */ event) => {
+      if (size || event.button !== 0 || phoneLayout() || win.classList.contains("full")) return;
+      const box = win.getBoundingClientRect();
+      size = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        left: box.left,
+        top: box.top,
+        width: box.width,
+        bottom: box.bottom,
+      };
+      // from here the window is placed by its own box, as a drag places it
+      win.style.left = Math.round(box.left) + "px";
+      win.style.top = Math.round(box.top) + "px";
+      win.style.width = Math.round(box.width) + "px";
+      win.style.height = Math.round(box.height) + "px";
+      win.style.right = "auto";
+      win.style.bottom = "auto";
+      // a pointer the browser no longer tracks throws here; the resize goes on without capture
+      try {
+        grip.setPointerCapture?.(event.pointerId);
+      } catch {
+        // resize without capture
+      }
+      event.preventDefault();
+      event.stopPropagation?.();
+    });
+    grip.addEventListener("pointermove", (/** @type {PointerEvent} */ event) => {
+      if (!size || event.pointerId !== size.id) return;
+      const top = Math.max(dragTop(), Math.min(size.top + event.clientY - size.y, size.bottom - RESIZE_MIN_H));
+      let left = size.left;
+      let width;
+      if (corner === "nw") {
+        left = Math.max(DRAG_EDGE, Math.min(size.left + event.clientX - size.x, size.left + size.width - RESIZE_MIN_W));
+        width = size.left + size.width - left;
+      } else {
+        width = Math.max(
+          RESIZE_MIN_W,
+          Math.min(size.width + event.clientX - size.x, (window.innerWidth || 0) - DRAG_EDGE - size.left),
+        );
+      }
+      win.style.left = Math.round(left) + "px";
+      win.style.top = Math.round(top) + "px";
+      win.style.width = Math.round(width) + "px";
+      win.style.height = Math.round(size.bottom - top) + "px";
+    });
+    const end = (/** @type {PointerEvent} */ event) => {
+      if (!size || event.pointerId !== size.id) return;
+      size = null;
+      try {
+        grip.releasePointerCapture?.(event.pointerId);
+      } catch {
+        // nothing was captured
+      }
+      const width = parseFloat(win.style.width);
+      const height = parseFloat(win.style.height);
+      if (!Number.isFinite(width) || !Number.isFinite(height)) return;
+      try {
+        window.localStorage.setItem(windowSizeKey(which()), JSON.stringify({ width, height }));
+      } catch {
+        // a full or blocked store: the size lasts while the window is open
+      }
+      // a side thread's window also remembers where it now is
+      win.classList.add("moved");
+      saveWindowPosition(win);
+    };
+    grip.addEventListener("pointerup", end);
+    grip.addEventListener("pointercancel", end);
+  }
+}
+makeResizable(chatPop, () => chatPlacement);
 
 // The page frame keeps its own panels (annotation box, previews) clear of the chrome's windows over
 // it: a thread's window and the annotation editor, in the frame's coordinates (driver, round 16).
