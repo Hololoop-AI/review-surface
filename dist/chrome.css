@@ -2647,10 +2647,14 @@ body.host-page #annotation {
 
 /* Full screen: the chat as a terminal session. Every line reads top to bottom in one column, in a
    monospace face; your lines carry a prompt mark instead of sitting on the right. */
+/* Its size wins over a thread window's own (`.side`, `.anchored`) and over the height a card is
+   given where it is placed, which left a thread "full screen" at its small size in the top-left
+   corner (driver, round 41). */
 .chat-pop.full {
   inset: var(--bar-h) 0 0 0 !important;
-  width: auto;
-  height: auto;
+  width: auto !important;
+  height: auto !important;
+  max-width: none;
   max-height: none;
   border-radius: 0;
   border: 0;
