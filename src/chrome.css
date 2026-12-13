@@ -2760,9 +2760,9 @@ body.host-page #annotation {
   width: min(380px, calc(100vw - 24px));
   height: min(520px, calc(var(--vv-height, 100vh) - var(--bar-h) - var(--foot-h) - 24px));
 }
-/* The resize grips (rounds 42-43): a 5px strip along each edge and a 14px square at each corner,
-   invisible but for the cursor; a corner shows a small accent bracket under the pointer. A
-   computer only, and not in full screen. */
+/* The resize grips (rounds 42-44): a 5px strip along each edge and a 14px square at each corner,
+   shown only by the cursor (the accent corner bracket went in round 44). A computer only, and not
+   in full screen. */
 .chat-pop-grip {
   position: absolute;
   z-index: 3;
@@ -2819,39 +2819,6 @@ body.host-page #annotation {
   bottom: 0;
   left: 0;
   cursor: nesw-resize;
-}
-.chat-pop-grip.nw::before,
-.chat-pop-grip.ne::before,
-.chat-pop-grip.sw::before,
-.chat-pop-grip.se::before {
-  content: "";
-  position: absolute;
-  width: 8px;
-  height: 8px;
-  border: 0 solid transparent;
-}
-.chat-pop-grip.nw::before {
-  top: 3px;
-  left: 3px;
-  border-width: 2px 0 0 2px;
-}
-.chat-pop-grip.ne::before {
-  top: 3px;
-  right: 3px;
-  border-width: 2px 2px 0 0;
-}
-.chat-pop-grip.sw::before {
-  bottom: 3px;
-  left: 3px;
-  border-width: 0 0 2px 2px;
-}
-.chat-pop-grip.se::before {
-  bottom: 3px;
-  right: 3px;
-  border-width: 0 2px 2px 0;
-}
-.chat-pop-grip:hover::before {
-  border-color: var(--accent);
 }
 .chat-pop.full .chat-pop-grip {
   display: none;

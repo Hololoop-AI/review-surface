@@ -5649,7 +5649,6 @@ function placeChat(thread) {
   // An anchored card waits unseen until the page says where its place is: it used to show for a
   // moment in the corner first (driver, 10 Dec 2026).
   chatPop.classList.toggle("placing", chatPlacement === "anchored" && !phoneLayout());
-  applySavedWindowSize(chatPop, chatPlacement);
   if (chatPlacement === "anchored") {
     locateAnchor(thread);
     setTimeout(() => chatPop.classList.remove("placing"), 800);
@@ -5844,10 +5843,8 @@ function placeAnchoredCard(msg) {
   const style = chatPop.style;
   if (!rect || !frameBox || !style) return;
   const viewW = window.innerWidth || 0;
-  // a card the reader resized opens at that size (round 42)
-  const sized = savedWindowSize("anchored");
-  const width = Math.min(sized?.width || 360, viewW - 24);
-  const height = sized?.height || Math.min(400, chatPop.offsetHeight || 400);
+  const width = Math.min(360, viewW - 24);
+  const height = Math.min(400, chatPop.offsetHeight || 400);
   // in the frame's coordinates, what shows of it: above the footer, below the bar
   const viewTop = Number(msg.view?.top) || 0;
   const viewBottom = Math.min(
@@ -5983,42 +5980,22 @@ makeDraggable(chatPop, chatPopHead);
 // Chat windows resize from any edge or corner, on a computer only (driver, round 42: "make those
 // chat windows dynamically size-adjustable (via corner drag)"; round 43: "by all sides and
 // corners"; a phone keeps its two sizes). Within the same edges as a drag: 12px from the sides,
-// under the top bar, above the footer. Each kind of window - This session, a thread from the
-// Threads list, a card at a passage - remembers its size (not its place) in this browser.
+// under the top bar, above the footer. The size lasts while the window is open (round 44).
 const RESIZE_MIN_W = 280;
 const RESIZE_MIN_H = 240;
-/** @param {string} which */
-function windowSizeKey(which) {
-  return "review-surface:window-size:" + which;
-}
-/** The size this kind of window was last left at, or null. @param {string} which */
-function savedWindowSize(which) {
-  if ((window.innerWidth || 0) <= 860) return null;
-  try {
-    const saved = JSON.parse(window.localStorage.getItem(windowSizeKey(which)) || "null");
-    if (!saved || !Number.isFinite(saved.width) || !Number.isFinite(saved.height)) return null;
-    // kept inside what shows now: the window may have been resized on a larger screen
-    const footer = threadsWrap && !threadsWrap.hidden ? Number(threadsWrap.getBoundingClientRect?.().top) || 0 : 0;
-    const bottom = footer > 0 ? footer : window.innerHeight || 0;
-    return {
-      width: Math.round(Math.max(RESIZE_MIN_W, Math.min(saved.width, (window.innerWidth || 0) - 2 * DRAG_EDGE))),
-      height: Math.round(Math.max(RESIZE_MIN_H, Math.min(saved.height, bottom - dragTop() - DRAG_BOTTOM))),
-    };
-  } catch {
-    return null;
-  }
-}
-/** @param {HTMLElement} win @param {string} which */
-function applySavedWindowSize(win, which) {
-  const size = savedWindowSize(which);
-  if (!size || !win?.style) return;
-  win.style.width = size.width + "px";
-  win.style.height = size.height + "px";
+// A resized window opens at its usual size next time; nothing is remembered (driver, round 44:
+// "make sure that windows return to their default size when reopened"). Sizes an earlier build
+// kept are cleared once.
+try {
+  for (const which of ["page", "side", "anchored"])
+    window.localStorage?.removeItem?.("review-surface:window-size:" + which);
+} catch {
+  // storage unavailable: nothing to clear
 }
 // The eight grips: four edges and four corners, each moving the sides it names.
 const RESIZE_GRIPS = ["n", "s", "e", "w", "nw", "ne", "sw", "se"];
-/** @param {HTMLElement} win @param {() => string} which */
-function makeResizable(win, which) {
+/** @param {HTMLElement} win */
+function makeResizable(win) {
   if (!win?.appendChild || typeof document.createElement !== "function") return;
   for (const sides of RESIZE_GRIPS) {
     const grip = document.createElement("span");
@@ -6035,14 +6012,6 @@ function makeResizable(win, which) {
         grip.releasePointerCapture?.(id);
       } catch {
         // nothing was captured
-      }
-      const width = parseFloat(win.style.width);
-      const height = parseFloat(win.style.height);
-      if (!Number.isFinite(width) || !Number.isFinite(height)) return;
-      try {
-        window.localStorage.setItem(windowSizeKey(which()), JSON.stringify({ width, height }));
-      } catch {
-        // a full or blocked store: the size lasts while the window is open
       }
     };
     grip.addEventListener("pointerdown", (/** @type {PointerEvent} */ event) => {
@@ -6103,7 +6072,7 @@ function makeResizable(win, which) {
     grip.addEventListener("lostpointercapture", finish);
   }
 }
-makeResizable(chatPop, () => chatPlacement);
+makeResizable(chatPop);
 
 // The page frame keeps its own panels (annotation box, previews) clear of the chrome's windows over
 // it: a thread's window and the annotation editor, in the frame's coordinates (driver, round 16).
