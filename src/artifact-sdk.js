@@ -2969,7 +2969,7 @@ export function createArtifactSdk(
     chromeBoxes = (Array.isArray(list) ? list : [])
       .map((b) => ({ left: Number(b?.left), top: Number(b?.top), right: Number(b?.right), bottom: Number(b?.bottom) }))
       .filter((b) => [b.left, b.top, b.right, b.bottom].every(Number.isFinite) && b.right > b.left && b.bottom > b.top)
-      .slice(0, 8);
+      .slice(0, 16);
     repositionActiveCard?.();
     replaceOpenNotePreview();
     replaceOpenThreadPreview();
@@ -3726,6 +3726,9 @@ export function createArtifactSdk(
   // A footer panel (This page, Queued) is open in the chrome around this page: the next click in
   // the page only closes it, and does nothing else - no annotation card, no link, no button.
   let footerPanelOpen = false;
+  // a pinned chat window is open over this page: a click here is told to the chrome, whose pins
+  // glint ("this is why it stays", driver, round 51); the click itself goes on as usual
+  let pinnedWindowsOpen = false;
 
   window.addEventListener("message", (event) => {
     // The chrome is the only legitimate sender. This listener is on `window`, so
@@ -3749,7 +3752,8 @@ export function createArtifactSdk(
       window.scrollTo(Number(msg.x) || 0, Number(msg.y) || 0);
     }
     if (msg.type === "review-surface:restoreReviewState") restoreReviewState(msg.state);
-    if (msg.type === "review-surface:revealElement") revealElement(msg.selector);
+    if (msg.type === "review-surface:revealElement")
+      revealElement(msg.selector, { text: String(msg.text || ""), scroll: msg.scroll !== false });
     if (msg.type === "review-surface:outlineElement")
       outlineNoteTarget(msg.selector ? safeQuerySelector(msg.selector) : null, msg.target || null);
     if (msg.type === "review-surface:annotationMarkers") setNoteMarkers(msg.markers);
@@ -3809,6 +3813,7 @@ export function createArtifactSdk(
       });
     }
     if (msg.type === "review-surface:footerPanel") footerPanelOpen = msg.open === true;
+    if (msg.type === "review-surface:pinnedWindows") pinnedWindowsOpen = msg.open === true;
     if (msg.type === "review-surface:visibleArea") {
       const bottom = Number(msg.bottom);
       hostVisibleBottom = Number.isFinite(bottom) && bottom > 0 ? bottom : null;
@@ -4520,10 +4525,13 @@ export function createArtifactSdk(
   });
 
   // Bring a warning's element into view and flash it.
-  function revealElement(selector) {
-    const target = selector === "html" ? document.documentElement : safeQuerySelector(selector);
-    if (!(target instanceof Element)) return;
-    target.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
+  // `text` narrows it to those words inside the element (a thread's passage); `scroll: false` lights
+  // it where it is, for a thread opening beside the page (round 51).
+  function revealElement(selector, how = {}) {
+    const element = selector === "html" ? document.documentElement : safeQuerySelector(selector);
+    if (!(element instanceof Element)) return;
+    const target = (how.text && findTextRange(element, how.text)) || element;
+    if (how.scroll !== false) element.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
     const root = ensureShadow();
     for (const el of [...root.querySelectorAll(".review-surface-reveal-marker")]) el.remove();
     const marker = document.createElement("div");
@@ -4983,6 +4991,7 @@ export function createArtifactSdk(
         postArtifactMessage("review-surface:closeFooterPanels");
         return;
       }
+      if (pinnedWindowsOpen && !isReviewSurfaceUi(event.target)) postArtifactMessage("review-surface:clickedOutside");
       // A click away from a pinned notes preview only closes it, as for any other panel: it
       // used to go on and open an annotation card too (driver, 5 Dec 2026).
       if (previewPinned && !isReviewSurfaceUi(event.target)) {

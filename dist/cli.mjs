@@ -6928,7 +6928,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
   }
   let chromeBoxes = [];
   function setChromeBoxes(list) {
-    chromeBoxes = (Array.isArray(list) ? list : []).map((b) => ({ left: Number(b?.left), top: Number(b?.top), right: Number(b?.right), bottom: Number(b?.bottom) })).filter((b) => [b.left, b.top, b.right, b.bottom].every(Number.isFinite) && b.right > b.left && b.bottom > b.top).slice(0, 8);
+    chromeBoxes = (Array.isArray(list) ? list : []).map((b) => ({ left: Number(b?.left), top: Number(b?.top), right: Number(b?.right), bottom: Number(b?.bottom) })).filter((b) => [b.left, b.top, b.right, b.bottom].every(Number.isFinite) && b.right > b.left && b.bottom > b.top).slice(0, 16);
     repositionActiveCard?.();
     replaceOpenNotePreview();
     replaceOpenThreadPreview();
@@ -7517,6 +7517,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     snapshot
   };
   let footerPanelOpen = false;
+  let pinnedWindowsOpen = false;
   window.addEventListener("message", (event) => {
     if (event.source !== parent) return;
     const msg = event.data || {};
@@ -7537,7 +7538,8 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       window.scrollTo(Number(msg.x) || 0, Number(msg.y) || 0);
     }
     if (msg.type === "review-surface:restoreReviewState") restoreReviewState(msg.state);
-    if (msg.type === "review-surface:revealElement") revealElement(msg.selector);
+    if (msg.type === "review-surface:revealElement")
+      revealElement(msg.selector, { text: String(msg.text || ""), scroll: msg.scroll !== false });
     if (msg.type === "review-surface:outlineElement")
       outlineNoteTarget(msg.selector ? safeQuerySelector(msg.selector) : null, msg.target || null);
     if (msg.type === "review-surface:annotationMarkers") setNoteMarkers(msg.markers);
@@ -7587,6 +7589,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       });
     }
     if (msg.type === "review-surface:footerPanel") footerPanelOpen = msg.open === true;
+    if (msg.type === "review-surface:pinnedWindows") pinnedWindowsOpen = msg.open === true;
     if (msg.type === "review-surface:visibleArea") {
       const bottom = Number(msg.bottom);
       hostVisibleBottom = Number.isFinite(bottom) && bottom > 0 ? bottom : null;
@@ -8187,10 +8190,11 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
   window.addEventListener("load", () => {
     if (noteMarkers.length) drawNoteMarkers();
   });
-  function revealElement(selector2) {
-    const target = selector2 === "html" ? document.documentElement : safeQuerySelector(selector2);
-    if (!(target instanceof Element)) return;
-    target.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
+  function revealElement(selector2, how = {}) {
+    const element = selector2 === "html" ? document.documentElement : safeQuerySelector(selector2);
+    if (!(element instanceof Element)) return;
+    const target = how.text && findTextRange(element, how.text) || element;
+    if (how.scroll !== false) element.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
     const root = ensureShadow();
     for (const el of [...root.querySelectorAll(".review-surface-reveal-marker")]) el.remove();
     const marker = document.createElement("div");
@@ -8541,6 +8545,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
         postArtifactMessage("review-surface:closeFooterPanels");
         return;
       }
+      if (pinnedWindowsOpen && !isReviewSurfaceUi(event.target)) postArtifactMessage("review-surface:clickedOutside");
       if (previewPinned && !isReviewSurfaceUi(event.target)) {
         event.preventDefault();
         event.stopPropagation();

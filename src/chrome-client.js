@@ -128,6 +128,8 @@ const queueList = /** @type {HTMLDivElement} */ (document.getElementById("queueL
 const queueMenuSend = /** @type {HTMLButtonElement} */ (document.getElementById("queueMenuSend"));
 // Whether the page was last told a footer panel (This page, Queued) is open: see syncFooterPanel.
 let footerPanelPosted = false;
+// Whether the page was last told a pinned window is open (syncFooterPanel).
+let pinnedWindowsPosted = false;
 // Set once the threads footer has been wired, so render() can ask it to re-show itself.
 let footerReady = false;
 const chatLog = /** @type {HTMLDivElement} */ (document.getElementById("chatLog"));
@@ -3711,6 +3713,8 @@ window.addEventListener("message", (event) => {
   // The artifact spoke, so it rendered and ran its SDK - there is nothing fatal to probe for.
   if (navigator.userActivation?.isActive !== false) {
     if (msg.type === "review-surface:closeFooterPanels") closeFooterPanels();
+    // a click in the page with only pinned windows open: it annotates, and the pins glint
+    if (msg.type === "review-surface:clickedOutside") glintPinnedWindows();
     if (msg.type === "review-surface:editQueued")
       editQueuedFromPage(
         Number(msg.index),
@@ -4465,8 +4469,12 @@ frame.addEventListener("load", () => {
   if (lastReviewState) postToFrame({ type: "review-surface:restoreReviewState", state: lastReviewState });
   postAnnotationMarkers(true);
   postThreadMarkers(true);
+  pinnedWindowsPosted = false;
   if (footerPanelOpen()) syncFooterPanel(true);
-  else footerPanelPosted = false;
+  else {
+    footerPanelPosted = false;
+    syncFooterPanel();
+  }
   if (overlayIndex !== null) {
     inlineWhiteboardChannels.delete(overlayIndex);
     postToFrame({ type: "review-surface:suspendWhiteboard", diagramIndex: overlayIndex });
@@ -4761,7 +4769,7 @@ function setThreadsMenuOpen(open) {
   setMenuOpen(threadsButton, threadsMenu, open);
   // opened, it is in front of every window; pinned windows it would cover step aside (round 49)
   if (open) {
-    if (threadsWrap?.style) threadsWrap.style.zIndex = String(++chatWindowsTop);
+    bringToFront(threadsWrap);
     stepPinnedWindowsAside();
   } else {
     if (threadsWrap?.style) threadsWrap.style.zIndex = "";
@@ -4771,6 +4779,10 @@ function setThreadsMenuOpen(open) {
   // has got to, not from the beginning (driver, round 22; the Queued list does the same)
   if (open && endingThreads.size) renderThreads();
 }
+
+// A press on the Threads or Queued panel brings it in front of a window moved over it, as a press
+// on a window does (driver, round 51)
+threadsWrap?.addEventListener?.("pointerdown", () => bringToFront(threadsWrap), true);
 
 /** @param {any} thread */
 function threadItem(thread) {
@@ -5606,7 +5618,6 @@ if (chatWindowTemplate) {
 /** @type {Map<string, ChatWindow>} each thread's or run question's own window, by its key */
 const chatWindows = new Map();
 let currentWindow = pageWindow;
-let chatWindowsTop = 60;
 /** The window a chat is shown in, made the first time it is asked for. @param {string} key */
 function windowFor(key) {
   if (key === pageChatKey || !chatWindowTemplate) return pageWindow;
@@ -5715,7 +5726,37 @@ function flashWindow(el) {
 }
 /** Brings a window in front of the others. @param {ChatWindow} win */
 function raiseWindow(win) {
-  if (win.el.style) win.el.style.zIndex = String(++chatWindowsTop);
+  bringToFront(win.el);
+}
+// Windows and the footer's panels stack between 61 and 69: in front of the page and its notices,
+// behind the bar's menus (70), the note editor and dialogs (75). A count that only went up put a
+// window in front of all of those after twenty presses; the order is renumbered instead.
+const WINDOW_STACK_BASE = 61;
+const WINDOW_STACK_TOP = 69;
+/** @param {HTMLElement} el */
+function bringToFront(el) {
+  if (!el?.style) return;
+  const below = [...allChatWindows().map((win) => win.el), threadsWrap]
+    .filter((other) => other && other !== el && other.style && Number(other.style.zIndex) >= WINDOW_STACK_BASE)
+    .sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex));
+  below.forEach((other, i) => {
+    other.style.zIndex = String(Math.min(WINDOW_STACK_TOP - 1, WINDOW_STACK_BASE + i));
+  });
+  el.style.zIndex = String(Math.min(WINDOW_STACK_TOP, WINDOW_STACK_BASE + below.length));
+}
+/** A pinned window's pin glints: "this is why it stays" (driver, round 51). @param {ChatWindow} win */
+function glintPin(win) {
+  const pin = win.pin;
+  if (!pin || pin.hidden || !pin.classList) return;
+  pin.classList.remove("glint");
+  void pin.offsetWidth;
+  pin.classList.add("glint");
+  setTimeout(() => pin.classList.remove("glint"), 750);
+}
+/** Every open pinned window's pin glints: a click outside left them open. */
+function glintPinnedWindows() {
+  for (const win of openChatWindows())
+    if (pinnedChats.has(chatOf(win)) && !win.el.classList.contains("full")) glintPin(win);
 }
 /** Whatever happens in a window happens to that window: it becomes current first. @param {ChatWindow} win */
 function claimWindowEvents(win) {
@@ -5868,8 +5909,8 @@ function openChat(threadKey, how = {}) {
   // one spot, so the box stays put and only what is in it changes (round 46).
   const panelBox = !threadsMenu.hidden && threadsMenu.style?.width ? threadsMenu.getBoundingClientRect() : null;
   placeChat(thread);
-  if (panelBox && chatPlacement === "side" && !phoneLayout()) placeBox(chatPop, panelBox);
-  else if (!wasOpenHere) cascadeSideWindow();
+  const inPanelsPlace = Boolean(panelBox && chatPlacement === "side" && !phoneLayout());
+  if (inPanelsPlace) placeBox(chatPop, /** @type {DOMRect} */ (panelBox));
   if (chatPlacement === "anchored") tellActiveThread(thread.key);
   stashChatDraft();
   // Full screen belongs to the window it was asked for: another chat opens at its own size, not
@@ -5927,6 +5968,18 @@ function openChat(threadKey, how = {}) {
   threadsNewText.placeholder = "Explore a side idea or clarify something...";
   // One footer popup at a time: the chat and the queue's drop-up share the corner above the footer.
   setMenuOpen(queueOpen, queueMenu, false);
+  // measured now it shows, and with the panels it replaces closed
+  if (!wasOpenHere && !how.fromPanel && chatPlacement !== "anchored") placeClearOfWindows();
+  // the passage a thread is about lights up for a moment, as a queued note's does when pressed
+  // (driver, round 51); the page is not scrolled for it
+  if (!wasOpenHere && placed) {
+    postToFrame({
+      type: "review-surface:revealElement",
+      selector: thread.anchor.selector,
+      text: thread.anchor.text || "",
+      scroll: false,
+    });
+  }
   syncFooterPanel();
   markThreadSeen(thread);
   renderThreads();
@@ -6210,6 +6263,25 @@ function placeAnchoredCardIn(msg) {
       break;
     }
   }
+  // and clear of the other windows open, where there is a place clear of them and of the element
+  // (driver, round 51); with none, it stays at its passage, in front
+  const otherWindows = openChatWindows()
+    .filter((win) => win !== currentWindow && !win.el.classList.contains("full"))
+    .map((win) => win.el.getBoundingClientRect())
+    .filter((r) => r.width > 0)
+    .map((r) => ({ left: r.left - frameBox.left, top: r.top - frameBox.top, right: r.right - frameBox.left, bottom: r.bottom - frameBox.top }));
+  if (otherWindows.length) {
+    const content =
+      msg.element && Number.isFinite(msg.element.left)
+        ? [{ left: msg.element.left, top: msg.element.top - 12, right: msg.element.right + 14, bottom: msg.element.bottom }]
+        : [];
+    at = clearOfBoxes(at, width, height, [...otherWindows, ...content], {
+      left: 12,
+      top: viewTop + 12,
+      right: (frameBox.width || viewW) - 12,
+      bottom: viewBottom - 12,
+    });
+  }
   style.left = Math.round(frameBox.left + at.left) + "px";
   style.top = Math.round(frameBox.top + at.top) + "px";
   style.height = Math.round(Math.min(height, Math.max(220, viewBottom - at.top - 8))) + "px";
@@ -6305,26 +6377,57 @@ function glide(el) {
   setTimeout(() => el.classList?.remove("gliding"), 260);
 }
 /**
- * Thread windows opened in the same place step 28px right and down from the front one already
- * there, so none hides another (round 49); the bottom stays on the footer, so each is a little
- * shorter. Measured from the window already showing: the new one is still hidden at this point.
+ * A window opening where another already is goes beside it instead: the nearest place in view that
+ * covers no other window, 12px apart (driver, round 51: "windows should always default to
+ * attempting to avoid overlap with one another"). With no such place, a thread window cascades
+ * from its usual place (round 49), 28px right and down per window already there, at its usual
+ * width and a little shorter, its bottom on the footer; a window moved away from its spot no longer
+ * counts as being there (round 51). This session, with no room, stays in its corner, in front.
  */
-function cascadeSideWindow() {
-  if (phoneLayout() || chatPlacement !== "side" || !chatPop.style) return;
-  const others = openChatWindows().filter((win) => win !== currentWindow && win.el.classList.contains("side"));
-  if (!others.length) return;
-  const front = others.reduce((a, b) => (Number(b.el.style?.zIndex || 0) > Number(a.el.style?.zIndex || 0) ? b : a));
-  const box = front.el.getBoundingClientRect();
-  if (!(box.width > 0)) return;
+function placeClearOfWindows() {
+  if (phoneLayout() || !chatPop.style || !chatPop.getBoundingClientRect || chatPop.classList.contains("full")) return;
+  const others = openChatWindows()
+    .filter((win) => win !== currentWindow && !win.el.classList.contains("full"))
+    .map((win) => win.el.getBoundingClientRect())
+    .filter((r) => r.width > 0);
+  const box = chatPop.getBoundingClientRect();
+  if (!others.length || !(box.width > 0)) return;
+  const gap = 12;
+  const at = { left: box.left, top: box.top };
+  /** @param {{ left: number, top: number }} p */
+  const covers = (p) =>
+    others.some(
+      (o) =>
+        p.left < o.right + gap && p.left + box.width > o.left - gap && p.top < o.bottom + gap && p.top + box.height > o.top - gap,
+    );
+  if (!covers(at)) return;
+  const view = { left: DRAG_EDGE, top: dragTop(), right: (window.innerWidth || 0) - DRAG_EDGE, bottom: windowFloor() };
+  const clear = clearOfBoxes(at, box.width, box.height, others, view);
+  if (clear !== at && !covers(clear)) {
+    placeBox(chatPop, /** @type {any} */ ({ left: clear.left, top: clear.top, width: box.width, height: box.height }));
+    return;
+  }
+  if (chatPlacement !== "side") return;
   const step = 28;
-  const left = Math.min(box.left + step, (window.innerWidth || 0) - box.width - DRAG_EDGE);
-  const height = Math.max(RESIZE_MIN_H, box.height - step);
-  chatPop.style.left = Math.round(left) + "px";
-  chatPop.style.top = Math.round(box.bottom - height) + "px";
-  chatPop.style.width = Math.round(box.width) + "px";
-  chatPop.style.height = Math.round(height) + "px";
-  chatPop.style.right = "auto";
-  chatPop.style.bottom = "auto";
+  const taken = (/** @type {number} */ left, /** @type {number} */ top) =>
+    others.some((o) => Math.abs(o.left - left) < 6 && Math.abs(o.top - top) < 6);
+  let k = 1;
+  while (
+    taken(box.left + k * step, box.top + k * step) &&
+    box.left + (k + 1) * step + box.width <= view.right &&
+    box.height - (k + 1) * step >= RESIZE_MIN_H
+  )
+    k += 1;
+  const height = Math.max(RESIZE_MIN_H, box.height - k * step);
+  placeBox(
+    chatPop,
+    /** @type {any} */ ({
+      left: Math.min(box.left + k * step, view.right - box.width),
+      top: box.bottom - height,
+      width: box.width,
+      height,
+    }),
+  );
 }
 /** "‹ Threads" in a thread window. */
 function backToThreads() {
@@ -6523,7 +6626,9 @@ let lastChromeBoxesJson = "[]";
 function postChromeBoxes() {
   const area = frame.getBoundingClientRect?.() || { left: 0, top: 0 };
   const boxes = [];
-  for (const win of [...openChatWindows().map((w) => w.el), noteEditorOpen() ? noteEditor : null]) {
+  // the Threads and Queued panels too (driver, round 51: boxes and windows keep clear of each other)
+  const panels = [threadsMenu, queueMenu].filter((panel) => panel && !panel.hidden);
+  for (const win of [...openChatWindows().map((w) => w.el), ...panels, noteEditorOpen() ? noteEditor : null]) {
     const r = win?.getBoundingClientRect?.();
     if (!r || !(r.width > 0)) continue;
     boxes.push({
@@ -6552,6 +6657,8 @@ if (typeof window.MutationObserver === "function") {
     });
   });
   chromeBoxesWatch.observe(chatPop, { attributes: true, attributeFilter: ["style", "hidden", "class"] });
+  for (const panel of [threadsMenu, queueMenu])
+    if (panel) chromeBoxesWatch.observe(panel, { attributes: true, attributeFilter: ["style", "hidden", "class"] });
 }
 /** Every window counts for the page's own panels, which keep clear of them. @param {HTMLElement} el */
 function watchWindowBox(el) {
@@ -6618,6 +6725,7 @@ function closeChat(force) {
   if (chatPop.hidden) return;
   if (force !== true && pinnedChats.has(activeChat)) {
     flashWindow(chatPop);
+    glintPin(currentWindow);
     return;
   }
   // the page lights one window's passage: only that window's closing puts the light out
@@ -7411,6 +7519,12 @@ queueOpen.onclick = () => {
 function syncFooterPanel(force = false) {
   // Before the footer is wired the chat window does not exist yet, and nothing is open.
   if (!footerReady) return;
+  // the page tells us of its clicks while a pinned window is open, for its pin to glint
+  const pinned = openChatWindows().some((win) => pinnedChats.has(chatOf(win)) && !win.el.classList.contains("full"));
+  if (pinned !== pinnedWindowsPosted || force) {
+    pinnedWindowsPosted = pinned;
+    postToFrame({ type: "review-surface:pinnedWindows", open: pinned });
+  }
   const open = footerPanelOpen();
   if (open === footerPanelPosted && !force) return;
   footerPanelPosted = open;
@@ -7452,7 +7566,10 @@ function closeChatWindow() {
   // full-screen one, which has no outside
   for (const win of openChatWindows())
     inWindow(win, () => {
-      if (!pinnedChats.has(activeChat) && !chatPop.classList.contains("full")) closeChat();
+      if (chatPop.classList.contains("full")) return;
+      // a pinned one stays, and its pin glints to say why (driver, round 51)
+      if (pinnedChats.has(activeChat)) glintPin(currentWindow);
+      else closeChat();
     });
 }
 function closeFooterPanels() {

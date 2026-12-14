@@ -9577,8 +9577,14 @@ test("a pinned thread window stays open when clicking outside it, until unpinned
   assert.equal(chrome.element("chatPopExpand").hidden, true, "and stays out of reach for now (round 47)");
   pin.onclick();
   assert.equal(pin.getAttribute("aria-pressed"), "true");
+  assert.equal(
+    chrome.postedToFrame.filter((m) => m.type === "review-surface:pinnedWindows").at(-1)?.open,
+    true,
+    "the page is told a pinned window is open, to report its clicks (round 51)",
+  );
   chrome.dispatchDocumentMousedown(chrome.element("artifact"));
   assert.equal(chrome.element("chatPop").hidden, false, "pinned: a click outside leaves it open");
+  assert.equal(pin.classList.contains("glint"), true, "and its pin glints to say why (round 51)");
   pin.onclick();
   chrome.dispatchDocumentMousedown(chrome.element("artifact"));
   assert.equal(chrome.element("chatPop").hidden, true, "unpinned: it folds as before");

@@ -1899,6 +1899,30 @@ body.layout-gate-active iframe#artifact {
     outline: 2px solid var(--accent);
   }
 }
+/* a pinned window's pin glints when something would have closed the window: a click outside it,
+   its tab, its minimize button, Escape (driver, round 51: "to let the user know why the window is
+   not being clicked out of") */
+.chat-pop-head .thread-action.glint {
+  animation: chat-pop-pin-glint 0.7s ease;
+}
+@keyframes chat-pop-pin-glint {
+  0%,
+  100% {
+    transform: none;
+    background: transparent;
+  }
+  35% {
+    transform: scale(1.18) rotate(-12deg);
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-pop-head .thread-action.glint {
+    animation: none;
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+}
 .chat-pop.gliding {
   transition:
     left 0.24s ease,
@@ -2687,24 +2711,56 @@ body.host-page #annotation {
   height: 0;
 }
 /* an icon alone, like the queued notes' edit and remove buttons: no box, a quiet colour, the
-   accent under the pointer (driver, round 50: "more minimalist") */
+   accent under the pointer (driver, round 50: "more minimalist"). Round 51 ("integrate a little
+   better, be better balanced ... a tiny bit of movement and life"): the conversation fades out
+   under it, so the arrow sits in the fade rather than beside a cut-off line; it bobs twice as it
+   appears, and leans down under the pointer. */
 .chat-pop-more.chat-pop-info-toggle {
   position: absolute;
   /* centred under the (i), which is 14px wide at 12px from the edge */
   right: 9px;
-  bottom: 6px;
+  bottom: 5px;
   z-index: 2;
   width: 20px;
   height: 20px;
   border-radius: 5px;
   background: transparent;
-  color: var(--fg-faint);
+  color: var(--fg-dim);
   opacity: 1;
-  transition: color 0.12s ease;
+  transition: color 0.15s ease;
+  animation: chat-pop-more-bob 1.1s ease-in-out 0.15s 2;
+}
+.chat-pop-more.chat-pop-info-toggle svg {
+  transition: transform 0.18s ease;
 }
 .chat-pop-more.chat-pop-info-toggle:hover,
 .chat-pop-more.chat-pop-info-toggle:focus-visible {
   color: var(--accent);
+}
+.chat-pop-more.chat-pop-info-toggle:hover svg,
+.chat-pop-more.chat-pop-info-toggle:focus-visible svg {
+  transform: translateY(2px);
+}
+@keyframes chat-pop-more-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  45% {
+    transform: translateY(3px);
+  }
+}
+/* the last lines fade into the reply box while there is more below */
+.chat-pop:has(.chat-pop-more:not([hidden])) .chat-pop-log {
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) calc(100% - 36px), transparent 100%);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) calc(100% - 36px), transparent 100%);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-pop-more.chat-pop-info-toggle,
+  .chat-pop-more.chat-pop-info-toggle svg {
+    animation: none;
+    transition: none;
+  }
 }
 .chat-pop-more[hidden] {
   display: none;
@@ -2772,7 +2828,7 @@ body.host-page #annotation {
   max-height: none;
   border-radius: 0;
   border: 0;
-  z-index: 72;
+  z-index: 72 !important; /* over the stacking order windows are given inline */
   background: var(--ink-950);
 }
 .chat-pop.full .chat-pop-log {
