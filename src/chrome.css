@@ -1876,6 +1876,12 @@ body.layout-gate-active iframe#artifact {
   font-size: var(--text-xs);
   color: var(--fg-dim);
 }
+/* The Threads panel opens over any open chat window, a pinned one included: it sits in the footer,
+   which is otherwise below the windows, and it used to open quietly behind a pinned thread in its
+   place (driver, round 47). */
+.threads-footer:has(> .threads-menu:not([hidden])) {
+  z-index: 65;
+}
 .threads-footer[hidden] {
   display: none;
 }

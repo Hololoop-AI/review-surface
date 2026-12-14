@@ -1047,14 +1047,17 @@ function renderRetiredDraft(text, stored = true) {
 
 // With the conversation panel not shown, the notes only the reader holds - a message that did
 // not send and a draft handed back - are shown in This page's chat, after its conversation.
-function showKeptNotesInPageChat() {
+/** @param {boolean} [scroll] go to the end to show them: not when redrawing the conversation */
+function showKeptNotesInPageChat(scroll = true) {
   if (activeChat !== pageChatKey) return;
-  // only when there is something to show: with none, scrolling to the end moved the reader off a
-  // reply they had just been shown from its start (round 46)
   if (!unsentBubbles.size && !retiredDraftNodes.length) return;
   for (const bubble of unsentBubbles) chatPopLog.appendChild(bubble);
   for (const note of retiredDraftNodes) chatPopLog.appendChild(note);
-  chatPopLog.scrollTop = chatPopLog.scrollHeight;
+  // A redraw decides its own scroll: notes kept in this browser (an unsent message, a draft) sit
+  // at the end of This session, and going to them on every redraw threw the reader off a new reply
+  // they had just been shown from its start - This session only, as threads keep no notes (driver,
+  // rounds 46-47: "Still misbehaves on this session; thread chats seem to behave correctly").
+  if (scroll) chatPopLog.scrollTop = chatPopLog.scrollHeight;
 }
 
 async function refreshChromeLoadHandoff(requestSequence) {
@@ -5611,9 +5614,10 @@ function openChat(threadKey) {
   chatPopInfo.hidden = !about;
   setChatInfoOpen(false);
   // "Open the thread with its page" lives under the (i) now: shown with the window's explanation
-  chatPopExpand.dataset.offered = thread.feed || thread.pageChat ? "" : "1";
   chatPopExpand.hidden = true;
-  if (chatPopPin) chatPopPin.hidden = Boolean(thread.feed || thread.pageChat);
+  // a window opens unpinned, every time (driver, round 47); This session has a pin too
+  pinnedChats.delete(threadKey);
+  if (chatPopPin) chatPopPin.hidden = Boolean(thread.feed);
   showPin();
   // files for This session and threads alike; a run's question takes none
   const takesFiles = !thread.feed && !(thread.status === "ended" && !thread.pageChat);
@@ -5976,9 +5980,8 @@ function placeBox(win, box) {
   win.style.maxHeight = "none";
 }
 
-// Any chat window, and the Threads list, moves by its title bar; it stays where it was put until
-// it closes.
-/** @param {HTMLElement} win @param {HTMLElement} handle */
+// The edges every window keeps clear of when resized: 12px from the sides and under the page frame's
+// top, 4px above the footer.
 const DRAG_EDGE = 12;
 const DRAG_BOTTOM = 4;
 /** The highest a window may be dragged: 12px under the top of the page frame, below the bar. */
@@ -5986,56 +5989,9 @@ function dragTop() {
   const frameTop = Number(frame.getBoundingClientRect?.().top) || 0;
   return Math.max(0, frameTop) + DRAG_EDGE;
 }
-function makeDraggable(win, handle) {
-  if (!handle?.addEventListener) return;
-  // The handle takes the pointer for the drag (as the annotation box's heading does): moves and
-  // the release reach it wherever the pointer goes, and nothing else on the page reacts meanwhile.
-  /** @type {{ id: number, dx: number, dy: number } | null} */
-  let drag = null;
-  handle.addEventListener("pointerdown", (event) => {
-    const target = /** @type {Element | null} */ (event.target);
-    if (drag || event.button !== 0 || target?.closest?.("button, input, textarea, a")) return;
-    // This page's chat stays in its corner by design; only thread windows move
-    if (win === chatPop && chatPlacement === "page") return;
-    const start = win.getBoundingClientRect();
-    drag = { id: event.pointerId, dx: event.clientX - start.left, dy: event.clientY - start.top };
-    handle.setPointerCapture?.(event.pointerId);
-    event.preventDefault();
-  });
-  handle.addEventListener("pointermove", (event) => {
-    if (!drag || event.pointerId !== drag.id) return;
-    // a release the window never heard (let go over the page's frame): the drag is over
-    if (event.buttons === 0) {
-      drag = null;
-      return;
-    }
-    // The annotation box's drag rules, for every window (driver, round 16): 12px from the sides and
-    // the top, and down to 4px above what shows - here the footer, so no window covers its tabs.
-    const box = win.getBoundingClientRect();
-    const footer = threadsWrap && !threadsWrap.hidden ? threadsWrap.getBoundingClientRect().top : 0;
-    const bottom = footer > 0 ? footer : window.innerHeight || 0;
-    const left = Math.max(
-      DRAG_EDGE,
-      Math.min(event.clientX - drag.dx, (window.innerWidth || 0) - box.width - DRAG_EDGE),
-    );
-    // and never over the bar above the page, as the annotation box stays inside the page (round 17)
-    const top = Math.max(dragTop(), Math.min(event.clientY - drag.dy, bottom - box.height - DRAG_BOTTOM));
-    win.style.left = Math.round(left) + "px";
-    win.style.top = Math.round(top) + "px";
-    win.style.right = "auto";
-    win.style.bottom = "auto";
-    win.classList.add("moved");
-  });
-  const end = (/** @type {PointerEvent} */ event) => {
-    if (!drag || event.pointerId !== drag.id) return;
-    drag = null;
-    handle.releasePointerCapture?.(event.pointerId);
-  };
-  handle.addEventListener("pointerup", end);
-  handle.addEventListener("pointercancel", end);
-  handle.addEventListener("lostpointercapture", end);
-}
-makeDraggable(chatPop, chatPopHead);
+// Windows and panels stay where they open: no window is dragged by its title bar any more, as This
+// session and Queued never were (driver, round 47: "Let's make threads undraggable"). That also ends
+// the Threads panel reopening wherever a moved thread window had been.
 
 // Chat windows resize from any edge or corner, on a computer only (driver, round 42: "make those
 // chat windows dynamically size-adjustable (via corner drag)"; round 43: "by all sides and
@@ -6219,7 +6175,6 @@ function clearOfBoxes(at, width, height, boxes, view) {
   }
   return best || at;
 }
-makeDraggable(threadsMenu, /** @type {HTMLElement} */ (document.getElementById("threadsMenuHead")));
 
 // The page highlights the marker of the thread that is open, and holds its preview back meanwhile
 // (driver, 12 Dec 2026).
@@ -6287,6 +6242,10 @@ function scrollChatToNewestReply() {
     .reverse()
     .find((node) => String(node.className).includes("from-you"));
   const place = () => {
+    // A redraw since may have replaced these lines; measuring a detached line reads zeros and threw
+    // the view to a meaningless place (round 47, seen in This session, which redraws on several
+    // events at once). The newer redraw places the view itself.
+    if (reply.isConnected === false || (asked && asked.isConnected === false)) return;
     const logTop = chatPopLog.getBoundingClientRect().top - chatPopLog.scrollTop;
     const replyTop = reply.getBoundingClientRect().top - logTop;
     const askedTop = asked?.getBoundingClientRect ? asked.getBoundingClientRect().top - logTop : replyTop;
@@ -6511,7 +6470,8 @@ function placeInfoButton() {
 /** @param {boolean} open */
 function setChatInfoOpen(open) {
   chatPopInfoText.hidden = !open;
-  chatPopExpand.hidden = !open || !chatPopExpand.dataset.offered;
+  // "Open the thread with its page" is out of reach for now (driver, round 47)
+  chatPopExpand.hidden = true;
   chatPopInfo.setAttribute("aria-expanded", String(open));
   chatPopInfo.setAttribute("aria-label", open ? "Hide what this chat is" : "About this chat");
   chatPopInfo.classList.toggle("is-open", open);
@@ -6590,6 +6550,10 @@ async function claimPushedNotes(notes) {
 
 /** @type {ReturnType<typeof setTimeout> | null} */
 let thinkingExpiryTimer = null;
+// Only the newest redraw draws. This session redraws on several events at once (a reply, the
+// agent's presence, the round's end, the queue), and an older fetch answered after a newer one
+// put an older conversation back over the new reply (round 47).
+let chatRefreshSeq = 0;
 async function refreshChat() {
   const threadKey = activeChat;
   if (!threadKey) return;
@@ -6597,6 +6561,7 @@ async function refreshChat() {
     await refreshFeedChat(threadKey);
     return;
   }
+  const seq = ++chatRefreshSeq;
   let conversation;
   try {
     const response = await fetch("/api/" + chatSessionKey(threadKey) + "/conversation");
@@ -6605,6 +6570,7 @@ async function refreshChat() {
   } catch {
     return;
   }
+  if (seq !== chatRefreshSeq) return;
   if (threadKey !== activeChat) return;
   if (threadKey === pageChatKey) chatPopPresence.textContent = threadPresenceLabel(pageChatThread());
   const thread = threads.find((candidate) => candidate.key === threadKey);
@@ -6652,7 +6618,7 @@ async function refreshChat() {
   [...chatPopLog.children].forEach((node, index) => {
     if (openFolds.has(index) && node.className === "chat-pop-thought") node.setAttribute("open", "");
   });
-  showKeptNotesInPageChat();
+  showKeptNotesInPageChat(false);
   const replies = (conversation.chat || []).filter((entry) => entry.role === "agent").length;
   const drawnBefore = repliesDrawn.get(threadKey);
   repliesDrawn.set(threadKey, replies);

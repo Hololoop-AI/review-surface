@@ -9573,7 +9573,7 @@ test("a pinned thread window stays open when clicking outside it, until unpinned
   assert.equal(pin.hidden, false, "a thread window has a pin");
   assert.equal(chrome.element("chatPopExpand").hidden, true, "open-with-its-page waits under the (i)");
   chrome.element("chatPopInfo").onclick();
-  assert.equal(chrome.element("chatPopExpand").hidden, false, "and shows with the window's explanation");
+  assert.equal(chrome.element("chatPopExpand").hidden, true, "and stays out of reach for now (round 47)");
   pin.onclick();
   assert.equal(pin.getAttribute("aria-pressed"), "true");
   chrome.dispatchDocumentMousedown(chrome.element("artifact"));
@@ -9581,6 +9581,20 @@ test("a pinned thread window stays open when clicking outside it, until unpinned
   pin.onclick();
   chrome.dispatchDocumentMousedown(chrome.element("artifact"));
   assert.equal(chrome.element("chatPop").hidden, true, "unpinned: it folds as before");
+  // pinned, then closed by its own button: it reopens unpinned (round 47)
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  pin.onclick();
+  chrome.element("chatPopClose").onclick();
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  assert.equal(pin.getAttribute("aria-pressed"), "false", "a reopened window is unpinned");
 });
 
 // Driver, round 46: the Threads and Queued panels resize too, and open at their usual size again.
