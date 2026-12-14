@@ -1878,6 +1878,27 @@ body.layout-gate-active iframe#artifact {
 }
 /* A window that steps aside for the Threads panel, and back, glides there (round 49); the panel
    itself is brought in front of the windows by chrome-client.js when it opens. */
+/* a pinned window asked to close, or pressed for by its tab: "here it is" */
+.chat-pop.flash {
+  animation: chat-pop-flash 0.8s ease;
+}
+@keyframes chat-pop-flash {
+  0%,
+  100% {
+    box-shadow: var(--shadow-floating);
+  }
+  30% {
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--accent) 70%, transparent),
+      var(--shadow-floating);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-pop.flash {
+    animation-duration: 0.01s;
+    outline: 2px solid var(--accent);
+  }
+}
 .chat-pop.gliding {
   transition:
     left 0.24s ease,
@@ -2434,7 +2455,9 @@ body.host-page #annotation {
   order: 2;
   margin-left: 12px;
 }
-.chat-pop-compose #chatPopSend {
+/* by its type, not its id: a thread's window is a copy without the ids (round 50: Send had moved
+   to the left in thread windows) */
+.chat-pop-compose .chat-pop-actions button[type="submit"] {
   order: 3;
   margin-left: auto;
 }
@@ -2663,18 +2686,25 @@ body.host-page #annotation {
   position: relative;
   height: 0;
 }
+/* an icon alone, like the queued notes' edit and remove buttons: no box, a quiet colour, the
+   accent under the pointer (driver, round 50: "more minimalist") */
 .chat-pop-more.chat-pop-info-toggle {
   position: absolute;
   /* centred under the (i), which is 14px wide at 12px from the edge */
-  right: 8px;
-  bottom: 8px;
+  right: 9px;
+  bottom: 6px;
   z-index: 2;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: var(--hairline-subtle);
-  background: var(--bg-panel);
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg-faint);
   opacity: 1;
+  transition: color 0.12s ease;
+}
+.chat-pop-more.chat-pop-info-toggle:hover,
+.chat-pop-more.chat-pop-info-toggle:focus-visible {
+  color: var(--accent);
 }
 .chat-pop-more[hidden] {
   display: none;

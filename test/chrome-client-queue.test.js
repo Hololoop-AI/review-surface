@@ -6769,10 +6769,12 @@ test("a thread started on a passage opens as a card at it, from its tab or the l
   assert.equal(active(), "t1", "its marker is highlighted while it is open");
   chrome.element("chatPopClose").onclick();
   assert.equal(active(), "", "and no longer once it closes");
-  // from the list, it opens at its place too (driver, 12 Dec 2026)
+  // from the list, it opens in the list's place (driver, round 50, replacing 12 Dec 2026's "at its
+  // place too"): picked from the panel, it takes the panel's place
   chrome.element("threadsButton").onclick();
   chrome.element("threadsList").children[0].children[0].onclick();
-  assert.equal(pop.classList.contains("anchored"), true);
+  assert.equal(pop.classList.contains("side"), true);
+  assert.equal(pop.classList.contains("anchored"), false);
 });
 
 test("an agent's question waits in the footer unread, opens as a chat, and the reply answers it", async () => {
@@ -9555,6 +9557,7 @@ test("on a phone, pressing a button in the chat window while typing keeps the te
 // pin takes the place of "Open the thread with its page", which moved under the (i).
 test("a pinned thread window stays open when clicking outside it, until unpinned", async () => {
   const chrome = await createChromeHarness({
+    viewportWidth: 1200,
     initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
     fetchImpl: async (url) =>
       String(url) === "/api/t1/conversation"
@@ -9585,6 +9588,16 @@ test("a pinned thread window stays open when clicking outside it, until unpinned
     .children.find((child) => child.dataset.threadKey === "t1")
     .onclick();
   await flushPromises();
+  pin.onclick();
+  // round 50: nothing closes a pinned window - its minimize button and its tab only flash it
+  chrome.element("chatPopClose").onclick();
+  assert.equal(chrome.element("chatPop").hidden, false, "minimize does not close a pinned window");
+  assert.equal(chrome.element("chatPop").classList.contains("flash"), true, "it flashes instead");
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  assert.equal(chrome.element("chatPop").hidden, false, "nor does its tab");
   pin.onclick();
   chrome.element("chatPopClose").onclick();
   chrome

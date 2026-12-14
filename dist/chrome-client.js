@@ -4421,10 +4421,11 @@ document.addEventListener("keydown", (event) => {
       minimizeThread();
     } else if (openChatWindows().length) {
       // the window in front (the one pressed or opened last)
-      const front = openChatWindows().reduce((a, b) =>
-        Number(b.el.style?.zIndex || 0) > Number(a.el.style?.zIndex || 0) ? b : a,
-      );
-      inWindow(front, closeChat);
+      const byFront = (/** @type {ChatWindow} */ a, /** @type {ChatWindow} */ b) =>
+        Number(b.el.style?.zIndex || 0) > Number(a.el.style?.zIndex || 0) ? b : a;
+      const unpinned = openChatWindows().filter((win) => !pinnedChats.has(chatOf(win)));
+      // the front window that can close; with only pinned ones open, the front one flashes
+      inWindow((unpinned.length ? unpinned : openChatWindows()).reduce(byFront), closeChat);
     } else if (warningsDrawerOpen) {
       closeWarningsDrawer({ restoreFocus: true });
     } else if (!moreMenu.hidden) {
@@ -4799,7 +4800,12 @@ function threadItem(thread) {
   }
   // a thread tied to a place opens there from the list too, beside its marker (driver, 12 Dec
   // 2026: from the footer or the list it "usually overlaps the marker")
-  item.onclick = () => openChat(thread.key);
+  // picked from the panel, it opens in the panel's place (driver, round 50), and pinned windows that
+  // stepped aside for the panel stay aside rather than slide back under it
+  item.onclick = () => {
+    for (const win of allChatWindows()) win.state.beforePanel = null;
+    openChat(thread.key, { fromPanel: true });
+  };
   row.appendChild(item);
   // Ending a thread happens here, where threads are managed: an icon button like the Queued
   // list's, and the same Undo - the thread ends only once its Undo has run out (driver, round 21).
@@ -4877,8 +4883,11 @@ function threadTab(thread) {
   // A second click on an open chat's tab folds it away again, like the queue's button.
   tab.onclick = () => {
     const open = openWindowOf(thread.key);
-    if (open) inWindow(open, closeChat);
-    else openChat(thread.key);
+    // a pinned window is not folded by its tab: it comes in front and flashes (round 50)
+    if (open) {
+      if (pinnedChats.has(thread.key)) raiseWindow(open);
+      inWindow(open, closeChat);
+    } else openChat(thread.key);
   };
   return tab;
 }
@@ -5002,7 +5011,8 @@ const endingThreads = new Map();
 function endThreadSoon(threadKey) {
   if (endingThreads.has(threadKey)) return;
   const open = openWindowOf(threadKey);
-  if (open) inWindow(open, closeChat);
+  // the thread is being put away: its window goes too, pinned or not
+  if (open) inWindow(open, () => closeChat(true));
   endingThreads.set(threadKey, {
     at: Date.now(),
     timer: setTimeout(() => finishEndingThread(threadKey), UNDO_REMOVE_MS),
@@ -5696,6 +5706,13 @@ function inWindow(win, fn) {
     useWindow(was);
   }
 }
+/** A brief accent ring: "here it is". @param {HTMLElement} el */
+function flashWindow(el) {
+  el.classList?.remove("flash");
+  void el.offsetWidth;
+  el.classList?.add("flash");
+  setTimeout(() => el.classList?.remove("flash"), 900);
+}
 /** Brings a window in front of the others. @param {ChatWindow} win */
 function raiseWindow(win) {
   if (win.el.style) win.el.style.zIndex = String(++chatWindowsTop);
@@ -5825,14 +5842,14 @@ wireChatAttachments({
 /** @type {"page" | "side" | "anchored"} */
 let chatPlacement = "page";
 
-/** @param {string} threadKey */
-function openChat(threadKey) {
+/** @param {string} threadKey @param {{ fromPanel?: boolean }} [how] */
+function openChat(threadKey, how = {}) {
   const thread = listedThreads().find((candidate) => candidate.key === threadKey);
   if (!thread) return;
   undoEndingThread(threadKey);
   // Each chat in its own window; on a phone, where each takes the full width, one at a time.
   if (phoneLayout()) {
-    for (const other of openChatWindows()) if (other !== windowFor(threadKey)) inWindow(other, closeChat);
+    for (const other of openChatWindows()) if (other !== windowFor(threadKey)) inWindow(other, () => closeChat(true));
   }
   useWindow(windowFor(threadKey));
   raiseWindow(currentWindow);
@@ -5844,7 +5861,7 @@ function openChat(threadKey) {
   const was = chatPopOpen() ? chatPlacement : "";
   // a whole-page thread opens like one from the Threads list, where its window was last left
   const placed = thread.anchor?.selector && !wholePageSelector(thread.anchor.selector);
-  chatPlacement = thread.pageChat ? "page" : placed ? "anchored" : "side";
+  chatPlacement = thread.pageChat ? "page" : placed && !how.fromPanel ? "anchored" : "side";
   // leaving a passage (another thread, or this one into the Threads window) unlights it
   if (was === "anchored" && (chatPlacement !== "anchored" || activeChat !== threadKey)) clearAnchorOutline();
   // A thread opened from a resized Threads panel takes the panel's place and size: the two share
@@ -5853,7 +5870,7 @@ function openChat(threadKey) {
   placeChat(thread);
   if (panelBox && chatPlacement === "side" && !phoneLayout()) placeBox(chatPop, panelBox);
   else if (!wasOpenHere) cascadeSideWindow();
-  if (placed) tellActiveThread(thread.key);
+  if (chatPlacement === "anchored") tellActiveThread(thread.key);
   stashChatDraft();
   // Full screen belongs to the window it was asked for: another chat opens at its own size, not
   // full screen because the last one was (driver, round 41).
@@ -5879,7 +5896,8 @@ function openChat(threadKey) {
   // a window opens unpinned, every time (driver, round 47); This session has a pin too. A press on
   // the tab or marker of the window already open is not a reopen and keeps its pin.
   if (!wasOpenHere) pinnedChats.delete(threadKey);
-  if (chatPopPin) chatPopPin.hidden = Boolean(thread.feed);
+  // a phone shows one window at a time, so there is nothing for a pin to keep open
+  if (chatPopPin) chatPopPin.hidden = Boolean(thread.feed) || phoneLayout();
   showPin();
   // files for This session and threads alike; a run's question takes none
   const takesFiles = !thread.feed && !(thread.status === "ended" && !thread.pageChat);
@@ -6286,15 +6304,25 @@ function glide(el) {
   el.classList?.add("gliding");
   setTimeout(() => el.classList?.remove("gliding"), 260);
 }
-/** Thread windows opened in the same place step down and right of each other, so none hides another. */
+/**
+ * Thread windows opened in the same place step 28px right and down from the front one already
+ * there, so none hides another (round 49); the bottom stays on the footer, so each is a little
+ * shorter. Measured from the window already showing: the new one is still hidden at this point.
+ */
 function cascadeSideWindow() {
-  if (phoneLayout() || chatPlacement !== "side" || !chatPop.getBoundingClientRect) return;
+  if (phoneLayout() || chatPlacement !== "side" || !chatPop.style) return;
   const others = openChatWindows().filter((win) => win !== currentWindow && win.el.classList.contains("side"));
   if (!others.length) return;
-  const box = chatPop.getBoundingClientRect();
-  const step = 28 * others.length;
-  chatPop.style.left = Math.round(Math.min(box.left + step, (window.innerWidth || 0) - box.width - DRAG_EDGE)) + "px";
-  chatPop.style.top = Math.round(Math.max(dragTop(), box.top - step)) + "px";
+  const front = others.reduce((a, b) => (Number(b.el.style?.zIndex || 0) > Number(a.el.style?.zIndex || 0) ? b : a));
+  const box = front.el.getBoundingClientRect();
+  if (!(box.width > 0)) return;
+  const step = 28;
+  const left = Math.min(box.left + step, (window.innerWidth || 0) - box.width - DRAG_EDGE);
+  const height = Math.max(RESIZE_MIN_H, box.height - step);
+  chatPop.style.left = Math.round(left) + "px";
+  chatPop.style.top = Math.round(box.bottom - height) + "px";
+  chatPop.style.width = Math.round(box.width) + "px";
+  chatPop.style.height = Math.round(height) + "px";
   chatPop.style.right = "auto";
   chatPop.style.bottom = "auto";
 }
@@ -6579,8 +6607,19 @@ function tellActiveThread(threadKey) {
   postToFrame({ type: "review-surface:activeThread", key: litThread });
 }
 
-function closeChat() {
+/**
+ * Closes the current window. A pinned one does not close, whatever asks (its tab, its minimize
+ * button, Escape): it flashes to show where it is, until it is unpinned (driver, round 50:
+ * "Nothing should be able to close a pinned window until it is unpinned"). `force` is for the
+ * thread itself going away (archived or ended) and for a phone's one window at a time.
+ * @param {unknown} [force]
+ */
+function closeChat(force) {
   if (chatPop.hidden) return;
+  if (force !== true && pinnedChats.has(activeChat)) {
+    flashWindow(chatPop);
+    return;
+  }
   // the page lights one window's passage: only that window's closing puts the light out
   if (litThread === activeChat) {
     tellActiveThread("");
@@ -6927,7 +6966,7 @@ function threadNoteNodes(threadKey) {
 }
 
 function openQueueFromChat() {
-  closeChat();
+  if (!pinnedChats.has(activeChat)) closeChat();
   setMenuOpen(queueOpen, queueMenu, true);
   syncFooterPanel();
 }
