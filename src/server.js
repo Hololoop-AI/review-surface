@@ -1524,7 +1524,12 @@ export async function serve({
         status: session.status,
         state: derivePageState(session, Date.now()),
         presence: computePresence(session.key, activePolls, deliveredFeedback),
-        chat: (session.chat || []).map((entry) => ({ role: entry.role, text: entry.text, at: entry.at || null })),
+        chat: (session.chat || []).map((entry) => ({
+          role: entry.role,
+          text: entry.text,
+          at: entry.at || null,
+          ...(Array.isArray(entry.attachments) && entry.attachments.length ? { attachments: entry.attachments } : {}),
+        })),
         turn_ended_at: session.turn_ended_at || null,
       });
     } catch (error) {

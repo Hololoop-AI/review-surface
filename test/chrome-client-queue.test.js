@@ -9497,3 +9497,58 @@ test("a side thread's window opens in its own place, and the position an older c
   assert.equal(chrome.element("chatPop").style.left || "", "", "it opens where the CSS puts it");
   assert.equal(chrome.element("chatPop").style.top || "", "");
 });
+
+// Driver, round 45: the files sent with a message show under it in the chat window.
+test("a message's files show under it in the chat window: a picture as a thumbnail, a file by its name", async () => {
+  const chat = [
+    {
+      role: "user",
+      text: "Have a look",
+      attachments: [
+        { id: "a".repeat(64) + ".png", name: "shot.png" },
+        { id: "b".repeat(64) + ".pdf", name: "plan.pdf" },
+      ],
+    },
+  ];
+  const chrome = await createChromeHarness({
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? { ok: true, json: async () => ({ title: "Thread: why", status: "open", chat }) }
+        : { ok: true, json: async () => ({ threads: [] }) },
+  });
+  await flushPromises();
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  await flushPromises();
+  const mine = chrome.element("chatPopLog").children.find((line) => line.className === "chat-pop-line from-you");
+  const files = mine.children.find((child) => child.className === "chat-pop-files");
+  assert.ok(files, "the files sit under the message");
+  const [picture, document] = files.children;
+  assert.match(picture.href, /^\/api\/t1\/attachments\/a+\.png$/, "stored under the thread's own session");
+  assert.equal(picture.children[0].tagName?.toLowerCase?.() || "img", "img");
+  assert.equal(document.title, "plan.pdf");
+});
+
+// Driver, round 45: on a phone, tapping Send while typing first closed the keyboard and took a second tap.
+test("on a phone, pressing a button in the chat window while typing keeps the text box's focus", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT, viewportWidth: 390 });
+  await flushPromises();
+  chrome.element("threadsPageTab").children[0].onclick();
+  await flushPromises();
+  // in the page the box is inside the window; the harness's elements are flat
+  chrome.element("chatPopInput").parentElement = chrome.element("chatPop");
+  chrome.element("chatPopInput").dispatch("focus", {});
+  let prevented = false;
+  const send = chrome.element("chatPopSend");
+  chrome.element("chatPop").dispatch("pointerdown", {
+    target: { closest: (selector) => (selector === "button" ? send : null) },
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true, "the press does not take the focus, so the keyboard and the window stay put");
+});

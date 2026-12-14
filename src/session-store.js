@@ -266,7 +266,15 @@ export class SessionStore {
       ? []
       : acceptedPrompts
           .filter((prompt) => prompt.tag === "message" && prompt.prompt)
-          .map((prompt) => ({ role: "user", text: prompt.prompt, at: new Date().toISOString() }));
+          .map((prompt) => ({
+            role: "user",
+            text: prompt.prompt,
+            at: new Date().toISOString(),
+            // the files sent with it show under the message in the chat (driver, round 45)
+            ...(Array.isArray(prompt.attachments) && prompt.attachments.length
+              ? { attachments: prompt.attachments.map((a) => ({ id: a.id, name: a.name || "" })) }
+              : {}),
+          }));
     const existingPrompts = Array.isArray(session.prompts) ? session.prompts : [];
     session.prompts = restoring ? [...acceptedPrompts, ...existingPrompts] : [...existingPrompts, ...acceptedPrompts];
     session.chat = [...(session.chat || []), ...userMessages];

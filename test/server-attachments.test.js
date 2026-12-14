@@ -392,3 +392,29 @@ test("the server sweeps an expired, unreferenced attachment at startup", async (
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+// Driver, round 45: the files sent with a message show under it in the chat, in every chat window.
+test("a message sent with files keeps them on its chat entry, and the conversation returns them", async () => {
+  await withSession(async ({ base, key }) => {
+    const { attachment } = await (await uploadImage(base, key, PNG_2x1)).json();
+    await fetch(`${base}/api/${key}/prompts`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base },
+      body: JSON.stringify({
+        prompts: [
+          {
+            prompt: "Here is the screenshot",
+            tag: "message",
+            text: "Freeform message",
+            channel: "chat",
+            attachments: [{ id: attachment.id, name: "shot.png" }],
+          },
+        ],
+      }),
+    });
+    const conversation = await (await fetch(`${base}/api/${key}/conversation`, { headers: { origin: base } })).json();
+    const mine = conversation.chat.find((entry) => entry.role === "user");
+    assert.equal(mine.text, "Here is the screenshot");
+    assert.deepEqual(mine.attachments, [{ id: attachment.id, name: "shot.png" }]);
+  });
+});

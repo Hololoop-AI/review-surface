@@ -9958,7 +9958,13 @@ var SessionStore = class {
       }
     }
     session.layout_warnings = warnings;
-    const userMessages = restoring ? [] : acceptedPrompts.filter((prompt) => prompt.tag === "message" && prompt.prompt).map((prompt) => ({ role: "user", text: prompt.prompt, at: (/* @__PURE__ */ new Date()).toISOString() }));
+    const userMessages = restoring ? [] : acceptedPrompts.filter((prompt) => prompt.tag === "message" && prompt.prompt).map((prompt) => ({
+      role: "user",
+      text: prompt.prompt,
+      at: (/* @__PURE__ */ new Date()).toISOString(),
+      // the files sent with it show under the message in the chat (driver, round 45)
+      ...Array.isArray(prompt.attachments) && prompt.attachments.length ? { attachments: prompt.attachments.map((a) => ({ id: a.id, name: a.name || "" })) } : {}
+    }));
     const existingPrompts = Array.isArray(session.prompts) ? session.prompts : [];
     session.prompts = restoring ? [...acceptedPrompts, ...existingPrompts] : [...existingPrompts, ...acceptedPrompts];
     session.chat = [...session.chat || [], ...userMessages];
@@ -12313,7 +12319,12 @@ data: ${JSON.stringify({ threads })}
         status: session.status,
         state: derivePageState(session, Date.now()),
         presence: computePresence(session.key, activePolls, deliveredFeedback),
-        chat: (session.chat || []).map((entry) => ({ role: entry.role, text: entry.text, at: entry.at || null })),
+        chat: (session.chat || []).map((entry) => ({
+          role: entry.role,
+          text: entry.text,
+          at: entry.at || null,
+          ...Array.isArray(entry.attachments) && entry.attachments.length ? { attachments: entry.attachments } : {}
+        })),
         turn_ended_at: session.turn_ended_at || null
       });
     } catch (error) {

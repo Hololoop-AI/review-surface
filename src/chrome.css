@@ -2644,6 +2644,41 @@ body.host-page #annotation {
 .chat-pop-text {
   white-space: pre-wrap;
 }
+/* The files sent with a message, under it (round 45): a picture as a thumbnail, another file by
+   its glyph and name; each opens in a new tab. */
+.chat-pop-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  white-space: normal;
+}
+.chat-pop-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  color: var(--fg-dim);
+  font-size: var(--text-xs);
+  text-decoration: none;
+}
+.chat-pop-file:hover {
+  color: var(--accent);
+}
+.chat-pop-file img {
+  display: block;
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: var(--hairline-subtle);
+}
+.chat-pop-file span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
 
 /* Full screen: the chat as a terminal session. Every line reads top to bottom in one column, in a
    monospace face; your lines carry a prompt mark instead of sitting on the right. */

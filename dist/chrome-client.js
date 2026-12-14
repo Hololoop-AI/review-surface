@@ -5911,6 +5911,24 @@ function watchTyping(field) {
 }
 watchTyping(chatPopInput);
 watchTyping(threadsNewText);
+// A button pressed while its window's text box is being typed in keeps the box's focus. On a phone
+// the press used to take the focus first, the keyboard started to close, the window shrank to its
+// size without one, and the button moved out from under the finger before the tap landed, so Send,
+// "‹ Threads" and Attach files each took two taps (driver, round 45). The tap still lands; the
+// keyboard stays up, as in a chat app, until the box is left another way.
+/** @param {HTMLElement} win */
+function keepTypingFocusOnButtons(win) {
+  /** @param {Event} event */
+  const hold = (event) => {
+    const target = /** @type {Element | null} */ (event.target);
+    if (!typingField || !win.contains?.(typingField) || !target?.closest?.("button")) return;
+    event.preventDefault();
+  };
+  win.addEventListener?.("pointerdown", hold);
+  win.addEventListener?.("mousedown", hold);
+}
+keepTypingFocusOnButtons(chatPop);
+keepTypingFocusOnButtons(threadsMenu);
 chatPopBack.onclick = () => {
   closeChat();
   setThreadsMenuOpen(true);
@@ -6196,6 +6214,36 @@ function scrollChatToBottom() {
   }
 }
 
+// A new reply opens at its first line, not its last, with a little of the message it answers still
+// in view above it, so a long answer is read from the top without scrolling back for its start
+// (driver, round 45). A short reply that fits is simply at the bottom.
+const REPLY_LEAD_PX = 64;
+/** @type {Map<string, number>} how many agent replies each chat showed when last drawn */
+const repliesDrawn = new Map();
+function scrollChatToNewestReply() {
+  const lines = chatPopLog.children ? [...chatPopLog.children] : [];
+  let at = lines.length - 1;
+  while (at >= 0 && !String(lines[at].className).includes("from-agent")) at -= 1;
+  const reply = at >= 0 ? lines[at] : null;
+  if (!reply?.getBoundingClientRect || !chatPopLog.getBoundingClientRect) return scrollChatToBottom();
+  // the message it answers: all of it when it is short, otherwise its last lines
+  const asked = lines
+    .slice(0, at)
+    .reverse()
+    .find((node) => String(node.className).includes("from-you"));
+  const place = () => {
+    const logTop = chatPopLog.getBoundingClientRect().top - chatPopLog.scrollTop;
+    const replyTop = reply.getBoundingClientRect().top - logTop;
+    const askedTop = asked?.getBoundingClientRect ? asked.getBoundingClientRect().top - logTop : replyTop;
+    const room = (chatPopLog.clientHeight || 0) / 2;
+    const target = replyTop - askedTop <= room ? askedTop - 8 : replyTop - REPLY_LEAD_PX;
+    const bottom = chatPopLog.scrollHeight - (chatPopLog.clientHeight || 0);
+    chatPopLog.scrollTop = Math.max(0, Math.min(target, bottom));
+  };
+  place();
+  if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(place);
+}
+
 // Under the last message of a thread you put away, a quiet line by "You": it was you, not an error
 // or a timeout (driver, round 24).
 /** @param {string} threadKey @param {any} conversation */
@@ -6211,7 +6259,12 @@ function threadStateNodes(threadKey, conversation) {
 }
 
 /** @param {string} role @param {string} text */
-function chatMessageNode(role, text) {
+/**
+ * @param {string} role @param {string} text
+ * @param {{ id: string, name?: string }[]} [attachments] files sent with the message
+ * @param {string} [sessionKey] the session they were stored under
+ */
+function chatMessageNode(role, text, attachments = [], sessionKey = key) {
   const line = document.createElement("div");
   line.className = "chat-pop-line " + (role === "agent" ? "from-agent" : "from-you");
   const who = document.createElement("span");
@@ -6222,6 +6275,35 @@ function chatMessageNode(role, text) {
   body.textContent = text;
   line.appendChild(who);
   line.appendChild(body);
+  // The files sent with a message show under it, in every chat window: a picture as a small
+  // thumbnail, any other file by its glyph and name; each opens in a new tab (driver, round 45).
+  if (Array.isArray(attachments) && attachments.length) {
+    const files = document.createElement("span");
+    files.className = "chat-pop-files";
+    for (const attachment of attachments) {
+      if (!attachment?.id) continue;
+      const name = String(attachment.name || "file");
+      const link = document.createElement("a");
+      link.className = "chat-pop-file";
+      link.href = "/api/" + encodeURIComponent(sessionKey) + "/attachments/" + encodeURIComponent(attachment.id);
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.title = name;
+      if (isImageAttachment(attachment)) {
+        const img = document.createElement("img");
+        img.src = link.href;
+        img.alt = name;
+        link.appendChild(img);
+      } else {
+        link.innerHTML = FILE_CHIP_ICON;
+        const label = document.createElement("span");
+        label.textContent = name;
+        link.appendChild(label);
+      }
+      files.appendChild(link);
+    }
+    line.appendChild(files);
+  }
   line.dataset.text = text;
   return line;
 }
@@ -6310,12 +6392,13 @@ function secondsBetween(from, to) {
 /**
  * The conversation as the window shows it. `working`: the agent is answering now, so thinking at
  * the end of the conversation is live rather than folded.
- * @param {{ role: string, text: string, at?: string }[]} chat
+ * @param {{ role: string, text: string, at?: string, attachments?: { id: string, name?: string }[] }[]} chat
  * @param {boolean} working
  * @param {string} [presence] the agent's presence, for what a message of yours waits on
  * @param {string | null} [turnEndedAt] when the agent's last turn ended, if the server knows
+ * @param {string} [sessionKey] the session its files are stored under
  */
-function chatEntryNodes(chat, working, presence = "", turnEndedAt = null) {
+function chatEntryNodes(chat, working, presence = "", turnEndedAt = null, sessionKey = key) {
   /** @type {any[]} */
   const nodes = [];
   /** @type {string[]} */
@@ -6330,7 +6413,7 @@ function chatEntryNodes(chat, working, presence = "", turnEndedAt = null) {
     }
     if (thoughts.length) nodes.push(thoughtFold(thoughts, secondsBetween(firstThought, entry)));
     thoughts = [];
-    nodes.push(chatMessageNode(entry.role, String(entry.text || "")));
+    nodes.push(chatMessageNode(entry.role, String(entry.text || ""), entry.attachments, sessionKey));
   }
   const last = chat[chat.length - 1];
   if (working || thoughts.length) {
@@ -6498,7 +6581,13 @@ async function refreshChat() {
       if (activeChat === threadKey && !chatPop.hidden) void refreshChat();
     }, liveLeft + 1000);
   chatPopLog.replaceChildren(
-    ...chatEntryNodes(conversation.chat || [], working, presence, conversation.turn_ended_at || null),
+    ...chatEntryNodes(
+      conversation.chat || [],
+      working,
+      presence,
+      conversation.turn_ended_at || null,
+      chatSessionKey(threadKey),
+    ),
     ...threadStateNodes(threadKey, conversation),
     ...threadNoteNodes(threadKey),
   );
@@ -6506,7 +6595,11 @@ async function refreshChat() {
     if (openFolds.has(index) && node.className === "chat-pop-thought") node.setAttribute("open", "");
   });
   showKeptNotesInPageChat();
-  if (stick) scrollChatToBottom();
+  const replies = (conversation.chat || []).filter((entry) => entry.role === "agent").length;
+  const drawnBefore = repliesDrawn.get(threadKey);
+  repliesDrawn.set(threadKey, replies);
+  if (stick && drawnBefore !== undefined && replies > drawnBefore) scrollChatToNewestReply();
+  else if (stick) scrollChatToBottom();
   else chatPopLog.scrollTop = keptScroll;
   const ended = conversation.status === "ended";
   chatPopInput.disabled = ended;
