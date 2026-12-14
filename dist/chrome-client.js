@@ -6278,6 +6278,8 @@ function scrollChatToBottom() {
 const REPLY_LEAD_PX = 64;
 /** @type {Map<string, number>} how many agent replies each chat showed when last drawn */
 const repliesDrawn = new Map();
+/** @type {Map<string, number>} how many entries each chat showed when last drawn */
+const linesDrawn = new Map();
 function scrollChatToNewestReply() {
   const lines = chatPopLog.children ? [...chatPopLog.children] : [];
   let at = lines.length - 1;
@@ -6640,7 +6642,8 @@ async function refreshChat() {
   chatSeenTurnEnded = thread?.turn_ended_at || "";
   chatPopTitle.textContent = conversation.title || thread?.title || "";
   // After you send, the window follows the conversation down to your message and its answer.
-  const stick = chatLogAtBottom() || chatFollowNext;
+  const following = chatFollowNext;
+  const stick = chatLogAtBottom() || following;
   chatFollowNext = false;
   // A redraw keeps where the reader was and which thinking they opened: replacing the lines
   // otherwise drops a reader scrolled up to read back onto the top of the conversation.
@@ -6680,11 +6683,19 @@ async function refreshChat() {
     if (openFolds.has(index) && node.className === "chat-pop-thought") node.setAttribute("open", "");
   });
   showKeptNotesInPageChat(false);
-  const replies = (conversation.chat || []).filter((entry) => entry.role === "agent").length;
+  const chat = conversation.chat || [];
+  const replies = chat.filter((entry) => entry.role === "agent").length;
   const drawnBefore = repliesDrawn.get(threadKey);
+  const linesBefore = linesDrawn.get(threadKey);
   repliesDrawn.set(threadKey, replies);
+  linesDrawn.set(threadKey, chat.length);
+  // A redraw that brings nothing new leaves the view where it is. It used to follow the end
+  // whenever the view was within 48px of it, which is where a reply placed with your message on
+  // top often ends - so the next redraw (This session gets several at once) snapped it to the end
+  // (round 48, seen on teal).
+  const grew = linesBefore === undefined || chat.length !== linesBefore;
   if (stick && drawnBefore !== undefined && replies > drawnBefore) scrollChatToNewestReply();
-  else if (stick) scrollChatToBottom();
+  else if ((stick && grew) || following) scrollChatToBottom();
   else chatPopLog.scrollTop = keptScroll;
   showMoreBelow();
   const ended = conversation.status === "ended";

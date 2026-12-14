@@ -9670,3 +9670,40 @@ test("'More below' shows while the conversation goes on under the view, and goes
   log.dispatch("scroll", {});
   assert.equal(more.hidden, true, "at the end there is nothing more");
 });
+
+// Round 48, seen on teal: a reply placed with your message on top often ends within 48px of the
+// bottom; the next redraw, with nothing new, snapped it to the end.
+test("a redraw that brings nothing new leaves the view where it is, even close to the end", async () => {
+  const chat = [
+    { role: "user", text: "Why?" },
+    { role: "agent", text: "Because." },
+  ];
+  const chrome = await createChromeHarness({
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? { ok: true, json: async () => ({ title: "Thread: why", status: "open", chat }) }
+        : { ok: true, json: async () => ({}) },
+  });
+  await flushPromises();
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  await flushPromises();
+  const log = chrome.element("chatPopLog");
+  log.scrollHeight = 1000;
+  log.clientHeight = 300;
+  log.scrollTop = 670; // 30px from the end: where a placed reply can end
+  chrome.threadsStream().listeners.get("threads")({
+    data: JSON.stringify({
+      threads: [
+        footerThread({ key: "t1", title: "Thread: why", agent_replies: 1, updated_at: "2026-12-14T10:00:00Z" }),
+      ],
+    }),
+  });
+  await flushPromises();
+  await flushPromises();
+  assert.equal(log.scrollTop, 670, "not snapped to the end");
+});
