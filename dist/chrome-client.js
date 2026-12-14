@@ -5461,6 +5461,21 @@ const chatPopHint = /** @type {HTMLSpanElement} */ (document.getElementById("cha
 const chatPopSend = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopSend"));
 const chatPopExpand = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopExpand"));
 const chatPopPin = /** @type {HTMLButtonElement | null} */ (document.getElementById("chatPopPin"));
+// "More below": shown while the conversation goes on under the view, so a reply opened at its start
+// says it has more (driver, round 48). A press goes to the end.
+const chatPopMore = /** @type {HTMLButtonElement | null} */ (document.getElementById("chatPopMore"));
+function showMoreBelow() {
+  if (!chatPopMore) return;
+  const below = chatPopLog.scrollHeight - chatPopLog.scrollTop - (chatPopLog.clientHeight || 0);
+  chatPopMore.hidden = !(below > 48);
+}
+if (chatPopMore) {
+  chatPopMore.onclick = () => {
+    scrollChatToBottom();
+    chatPopMore.hidden = true;
+  };
+}
+chatPopLog?.addEventListener?.("scroll", showMoreBelow);
 // Pinned thread windows stay open through a click outside, until unpinned or closed by their own
 // button (driver, round 46: the pin takes the title-bar place of "Open the thread with its page",
 // which moved under the window's (i)).
@@ -5962,11 +5977,11 @@ function keepTypingFocusOnButtons(win) {
 keepTypingFocusOnButtons(chatPop);
 keepTypingFocusOnButtons(threadsMenu);
 chatPopBack.onclick = () => {
-  // ...and back: a resized thread window returns to the list at its size (round 46)
-  const windowBox = chatPop.style?.width && !phoneLayout() ? chatPop.getBoundingClientRect() : null;
+  // ...and back: the Threads panel does not move, so it opens in its own place and at its own size
+  // whatever was done to the thread window (round 48: a moved window gave it back its default place,
+  // a moved and resized one its own box, which was the inconsistency)
   closeChat();
   setThreadsMenuOpen(true);
-  if (windowBox) placeBox(threadsMenu, windowBox);
 };
 /** Puts `win` exactly where `box` is, as a resize leaves it. @param {HTMLElement} win @param {DOMRect} box */
 function placeBox(win, box) {
@@ -5989,9 +6004,59 @@ function dragTop() {
   const frameTop = Number(frame.getBoundingClientRect?.().top) || 0;
   return Math.max(0, frameTop) + DRAG_EDGE;
 }
-// Windows and panels stay where they open: no window is dragged by its title bar any more, as This
-// session and Queued never were (driver, round 47: "Let's make threads undraggable"). That also ends
-// the Threads panel reopening wherever a moved thread window had been.
+// A thread window moves by its title bar; This session, Queued and the Threads panel stay where they
+// open (driver, round 48: "I meant just the threads panel, individual thread windows must be
+// mobile"). Where a thread window was moved does not last past its closing (round 43).
+function makeDraggable(win, handle) {
+  if (!handle?.addEventListener) return;
+  // The handle takes the pointer for the drag (as the annotation box's heading does): moves and
+  // the release reach it wherever the pointer goes, and nothing else on the page reacts meanwhile.
+  /** @type {{ id: number, dx: number, dy: number } | null} */
+  let drag = null;
+  handle.addEventListener("pointerdown", (event) => {
+    const target = /** @type {Element | null} */ (event.target);
+    if (drag || event.button !== 0 || target?.closest?.("button, input, textarea, a")) return;
+    // This page's chat stays in its corner by design; only thread windows move
+    if (win === chatPop && chatPlacement === "page") return;
+    const start = win.getBoundingClientRect();
+    drag = { id: event.pointerId, dx: event.clientX - start.left, dy: event.clientY - start.top };
+    handle.setPointerCapture?.(event.pointerId);
+    event.preventDefault();
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    // a release the window never heard (let go over the page's frame): the drag is over
+    if (event.buttons === 0) {
+      drag = null;
+      return;
+    }
+    // The annotation box's drag rules, for every window (driver, round 16): 12px from the sides and
+    // the top, and down to 4px above what shows - here the footer, so no window covers its tabs.
+    const box = win.getBoundingClientRect();
+    const footer = threadsWrap && !threadsWrap.hidden ? threadsWrap.getBoundingClientRect().top : 0;
+    const bottom = footer > 0 ? footer : window.innerHeight || 0;
+    const left = Math.max(
+      DRAG_EDGE,
+      Math.min(event.clientX - drag.dx, (window.innerWidth || 0) - box.width - DRAG_EDGE),
+    );
+    // and never over the bar above the page, as the annotation box stays inside the page (round 17)
+    const top = Math.max(dragTop(), Math.min(event.clientY - drag.dy, bottom - box.height - DRAG_BOTTOM));
+    win.style.left = Math.round(left) + "px";
+    win.style.top = Math.round(top) + "px";
+    win.style.right = "auto";
+    win.style.bottom = "auto";
+    win.classList.add("moved");
+  });
+  const end = (/** @type {PointerEvent} */ event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    drag = null;
+    handle.releasePointerCapture?.(event.pointerId);
+  };
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+  handle.addEventListener("lostpointercapture", end);
+}
+makeDraggable(chatPop, chatPopHead);
 
 // Chat windows resize from any edge or corner, on a computer only (driver, round 42: "make those
 // chat windows dynamically size-adjustable (via corner drag)"; round 43: "by all sides and
@@ -6255,6 +6320,7 @@ function scrollChatToNewestReply() {
     const target = replyTop - askedTop <= room ? askedTop - 8 : replyTop - REPLY_LEAD_PX;
     const bottom = chatPopLog.scrollHeight - (chatPopLog.clientHeight || 0);
     chatPopLog.scrollTop = Math.max(0, Math.min(target, bottom));
+    showMoreBelow();
   };
   place();
   if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(place);
@@ -6625,6 +6691,7 @@ async function refreshChat() {
   if (stick && drawnBefore !== undefined && replies > drawnBefore) scrollChatToNewestReply();
   else if (stick) scrollChatToBottom();
   else chatPopLog.scrollTop = keptScroll;
+  showMoreBelow();
   const ended = conversation.status === "ended";
   chatPopInput.disabled = ended;
   if (ended) stopTyping(chatPopInput);

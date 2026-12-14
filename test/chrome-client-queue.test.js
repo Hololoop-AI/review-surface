@@ -9617,7 +9617,7 @@ test("the Threads and Queued panels have resize grips and open at their usual si
 
 // Driver, round 46: the Threads panel and a thread opened from it share one spot; a resized panel
 // hands its size to the thread window, and "‹ Threads" hands the window's size back.
-test("a thread opened from a resized Threads panel takes its size, and going back hands the size back", async () => {
+test("a thread opened from a resized Threads panel takes its size, and going back opens the panel in its own place", async () => {
   const chrome = await createChromeHarness({
     viewportWidth: 1280,
     windowExtras: { innerWidth: 1280, innerHeight: 800 },
@@ -9642,5 +9642,32 @@ test("a thread opened from a resized Threads panel takes its size, and going bac
   );
   win.getBoundingClientRect = () => ({ left: 20, top: 100, width: 600, height: 660, right: 620, bottom: 760 });
   chrome.element("chatPopBack").onclick();
-  assert.deepEqual([menu.style.width, menu.style.height], ["600px", "660px"], "back to the list at the window's size");
+  // round 48: the panel does not move, so it comes back in its own place and size, whatever the
+  // thread window became
+  assert.deepEqual(
+    [menu.style.left, menu.style.width, menu.style.height],
+    ["", "", ""],
+    "back to the list as it opens",
+  );
+});
+
+// Driver, round 48: a reply opened at its start says there is more of it below.
+test("'More below' shows while the conversation goes on under the view, and goes to the end", async () => {
+  const chrome = await createChromeHarness();
+  await flushPromises();
+  chrome.element("threadsPageTab").children[0].onclick();
+  await flushPromises();
+  const log = chrome.element("chatPopLog");
+  const more = chrome.element("chatPopMore");
+  log.scrollHeight = 1200;
+  log.clientHeight = 300;
+  log.scrollTop = 200;
+  log.dispatch("scroll", {});
+  assert.equal(more.hidden, false, "900px still below");
+  more.onclick();
+  assert.equal(log.scrollTop, 1200, "a press goes to the end");
+  assert.equal(more.hidden, true);
+  log.scrollTop = 880;
+  log.dispatch("scroll", {});
+  assert.equal(more.hidden, true, "at the end there is nothing more");
 });

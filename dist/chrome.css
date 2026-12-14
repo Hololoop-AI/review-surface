@@ -2347,6 +2347,11 @@ body.host-page #annotation {
   padding: 6px 8px 6px 12px;
   border-bottom: var(--hairline-subtle);
   background: var(--bg-bar);
+}
+/* Only a thread window moves by its title bar, so only its bar shows the grab cursor (round 48: the
+   cursor promised a drag on This session and the Threads panel, which do not move). */
+.chat-pop.side .chat-pop-head,
+.chat-pop.anchored .chat-pop-head {
   cursor: grab;
 }
 /* The status is a few words and always readable; the title gives way. */
@@ -2650,6 +2655,29 @@ body.host-page #annotation {
 .chat-pop-text {
   white-space: pre-wrap;
 }
+/* "More below", over the bottom of the conversation, just above the text box (round 48) */
+.chat-pop-more-wrap {
+  position: relative;
+  height: 0;
+}
+.chat-pop-more {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  padding: 3px 10px;
+  border: var(--hairline-subtle);
+  border-radius: 999px;
+  background: var(--bg-panel);
+  color: var(--accent);
+  font-size: var(--text-xs);
+  box-shadow: var(--shadow-floating);
+  cursor: pointer;
+}
+.chat-pop-more[hidden] {
+  display: none;
+}
 /* The files sent with a message, under it (round 45): a picture as a thumbnail, another file by
    its glyph and name; each opens in a new tab. */
 .chat-pop-files {
@@ -2767,7 +2795,6 @@ body.host-page #annotation {
 .threads-menu-head {
   display: flex;
   gap: 8px;
-  cursor: grab;
   align-items: center;
   justify-content: space-between;
   padding: 12px 10px 6px 14px;
@@ -2875,8 +2902,8 @@ body.host-page #annotation {
   height: min(400px, calc(var(--vv-height, 100vh) - var(--bar-h) - var(--foot-h) - 24px));
   border-color: var(--accent);
 }
-.chat-pop-head:active,
-.threads-menu-head:active {
+.chat-pop.side .chat-pop-head:active,
+.chat-pop.anchored .chat-pop-head:active {
   cursor: grabbing;
 }
 /* With the back link and the window's buttons beside it, the title keeps a readable minimum. */
