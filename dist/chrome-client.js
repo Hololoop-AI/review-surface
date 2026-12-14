@@ -467,6 +467,9 @@ function postThreadMarkers(freshPage = false) {
     .map((thread) => ({
       key: thread.key,
       selector: thread.anchor.selector,
+      // the words it was started on: a page rewritten in a later round can put other content at
+      // the same selector, and the marker must not land there (driver, round 46)
+      text: String(thread.anchor.text || ""),
       // the opening message, which the marker previews (driver, 10 Dec 2026)
       preview: String(thread.title || "").replace(/^Thread:\s*/, ""),
     }));
@@ -834,6 +837,8 @@ function hideSendHint() {
 }
 
 function setMenuOpen(button, menu, open) {
+  // a resized or moved panel opens at its usual place and size next time (round 46)
+  if (!open && typeof resetPanelBox === "function") resetPanelBox(menu);
   menu.hidden = !open;
   button.setAttribute("aria-expanded", String(open));
   syncFooterPanel();
@@ -1044,6 +1049,9 @@ function renderRetiredDraft(text, stored = true) {
 // not send and a draft handed back - are shown in This page's chat, after its conversation.
 function showKeptNotesInPageChat() {
   if (activeChat !== pageChatKey) return;
+  // only when there is something to show: with none, scrolling to the end moved the reader off a
+  // reply they had just been shown from its start (round 46)
+  if (!unsentBubbles.size && !retiredDraftNodes.length) return;
   for (const bubble of unsentBubbles) chatPopLog.appendChild(bubble);
   for (const note of retiredDraftNodes) chatPopLog.appendChild(note);
   chatPopLog.scrollTop = chatPopLog.scrollHeight;
@@ -5449,6 +5457,18 @@ const chatPopInfoText = /** @type {HTMLParagraphElement} */ (document.getElement
 const chatPopHint = /** @type {HTMLSpanElement} */ (document.getElementById("chatPopHint"));
 const chatPopSend = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopSend"));
 const chatPopExpand = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopExpand"));
+const chatPopPin = /** @type {HTMLButtonElement | null} */ (document.getElementById("chatPopPin"));
+// Pinned thread windows stay open through a click outside, until unpinned or closed by their own
+// button (driver, round 46: the pin takes the title-bar place of "Open the thread with its page",
+// which moved under the window's (i)).
+/** @type {Set<string>} */
+const pinnedChats = new Set();
+function showPin() {
+  if (!chatPopPin) return;
+  const pinned = pinnedChats.has(activeChat);
+  chatPopPin.setAttribute("aria-pressed", String(pinned));
+  chatPopPin.classList?.toggle("is-pinned", pinned);
+}
 const chatPopClose = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopClose"));
 const chatPopFull = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopFull"));
 const chatPopAttachments = /** @type {HTMLDivElement} */ (document.getElementById("chatPopAttachments"));
@@ -5565,7 +5585,11 @@ function openChat(threadKey) {
   chatPlacement = thread.pageChat ? "page" : placed ? "anchored" : "side";
   // leaving a passage (another thread, or this one into the Threads window) unlights it
   if (was === "anchored" && (chatPlacement !== "anchored" || activeChat !== threadKey)) clearAnchorOutline();
+  // A thread opened from a resized Threads panel takes the panel's place and size: the two share
+  // one spot, so the box stays put and only what is in it changes (round 46).
+  const panelBox = !threadsMenu.hidden && threadsMenu.style?.width ? threadsMenu.getBoundingClientRect() : null;
   placeChat(thread);
+  if (panelBox && chatPlacement === "side" && !phoneLayout()) placeBox(chatPop, panelBox);
   tellActiveThread(placed ? thread.key : "");
   stashChatDraft();
   // Full screen belongs to the window it was asked for: another chat opens at its own size, not
@@ -5586,7 +5610,11 @@ function openChat(threadKey) {
   chatPopInfoText.textContent = about;
   chatPopInfo.hidden = !about;
   setChatInfoOpen(false);
-  chatPopExpand.hidden = Boolean(thread.feed || thread.pageChat);
+  // "Open the thread with its page" lives under the (i) now: shown with the window's explanation
+  chatPopExpand.dataset.offered = thread.feed || thread.pageChat ? "" : "1";
+  chatPopExpand.hidden = true;
+  if (chatPopPin) chatPopPin.hidden = Boolean(thread.feed || thread.pageChat);
+  showPin();
   // files for This session and threads alike; a run's question takes none
   const takesFiles = !thread.feed && !(thread.status === "ended" && !thread.pageChat);
   chatPopAttach.hidden = !takesFiles;
@@ -5930,9 +5958,23 @@ function keepTypingFocusOnButtons(win) {
 keepTypingFocusOnButtons(chatPop);
 keepTypingFocusOnButtons(threadsMenu);
 chatPopBack.onclick = () => {
+  // ...and back: a resized thread window returns to the list at its size (round 46)
+  const windowBox = chatPop.style?.width && !phoneLayout() ? chatPop.getBoundingClientRect() : null;
   closeChat();
   setThreadsMenuOpen(true);
+  if (windowBox) placeBox(threadsMenu, windowBox);
 };
+/** Puts `win` exactly where `box` is, as a resize leaves it. @param {HTMLElement} win @param {DOMRect} box */
+function placeBox(win, box) {
+  if (!win?.style) return;
+  win.style.left = Math.round(box.left) + "px";
+  win.style.top = Math.round(box.top) + "px";
+  win.style.width = Math.round(box.width) + "px";
+  win.style.height = Math.round(box.height) + "px";
+  win.style.right = "auto";
+  win.style.bottom = "auto";
+  win.style.maxHeight = "none";
+}
 
 // Any chat window, and the Threads list, moves by its title bar; it stays where it was put until
 // it closes.
@@ -6044,7 +6086,10 @@ function makeResizable(win) {
         right: box.right,
         bottom: box.bottom,
       };
-      // from here the window is placed by its own box, as a drag places it
+      // from here the window is placed by its own box, as a drag places it; a panel placed inside
+      // the footer (the Queued list) is taken out to the screen's coordinates for it
+      if (window.getComputedStyle?.(win)?.position !== "fixed") win.style.position = "fixed";
+      win.style.maxHeight = "none";
       win.style.left = Math.round(box.left) + "px";
       win.style.top = Math.round(box.top) + "px";
       win.style.width = Math.round(box.width) + "px";
@@ -6091,6 +6136,16 @@ function makeResizable(win) {
   }
 }
 makeResizable(chatPop);
+// The Threads and Queued panels resize the same way, and open at their usual size again (round 46).
+makeResizable(threadsMenu);
+makeResizable(queueMenu);
+/** A panel closed by hand goes back to its usual place and size. @param {HTMLElement} panel */
+function resetPanelBox(panel) {
+  if (!panel?.style) return;
+  for (const prop of ["left", "top", "right", "bottom", "width", "height", "position", "maxHeight"])
+    panel.style[prop] = "";
+  panel.classList?.remove("moved");
+}
 
 // The page frame keeps its own panels (annotation box, previews) clear of the chrome's windows over
 // it: a thread's window and the annotation editor, in the frame's coordinates (driver, round 16).
@@ -6214,9 +6269,9 @@ function scrollChatToBottom() {
   }
 }
 
-// A new reply opens at its first line, not its last, with a little of the message it answers still
-// in view above it, so a long answer is read from the top without scrolling back for its start
-// (driver, round 45). A short reply that fits is simply at the bottom.
+// A new reply opens with the message it answers at the top of the view and the reply from its first
+// line under it, so a long answer is read from the top without scrolling back for its start
+// (driver, rounds 45-46). A short exchange that fits simply ends at the bottom.
 const REPLY_LEAD_PX = 64;
 /** @type {Map<string, number>} how many agent replies each chat showed when last drawn */
 const repliesDrawn = new Map();
@@ -6235,7 +6290,9 @@ function scrollChatToNewestReply() {
     const logTop = chatPopLog.getBoundingClientRect().top - chatPopLog.scrollTop;
     const replyTop = reply.getBoundingClientRect().top - logTop;
     const askedTop = asked?.getBoundingClientRect ? asked.getBoundingClientRect().top - logTop : replyTop;
-    const room = (chatPopLog.clientHeight || 0) / 2;
+    // your message at the top of the view (driver, round 46); one taller than two thirds of the
+    // window shows its end instead, so the reply still starts in view
+    const room = ((chatPopLog.clientHeight || 0) * 2) / 3;
     const target = replyTop - askedTop <= room ? askedTop - 8 : replyTop - REPLY_LEAD_PX;
     const bottom = chatPopLog.scrollHeight - (chatPopLog.clientHeight || 0);
     chatPopLog.scrollTop = Math.max(0, Math.min(target, bottom));
@@ -6454,6 +6511,7 @@ function placeInfoButton() {
 /** @param {boolean} open */
 function setChatInfoOpen(open) {
   chatPopInfoText.hidden = !open;
+  chatPopExpand.hidden = !open || !chatPopExpand.dataset.offered;
   chatPopInfo.setAttribute("aria-expanded", String(open));
   chatPopInfo.setAttribute("aria-label", open ? "Hide what this chat is" : "About this chat");
   chatPopInfo.classList.toggle("is-open", open);
@@ -6848,6 +6906,14 @@ if (usable(sendPageAndEndButton))
     closeMenus();
     sendQueued(true, pageChatOffered() ? pageChatComposer : sidebarComposer);
   };
+if (chatPopPin)
+  chatPopPin.onclick = () => {
+    if (pinnedChats.has(activeChat)) pinnedChats.delete(activeChat);
+    else if (activeChat) pinnedChats.add(activeChat);
+    showPin();
+    // the page lets its clicks through while only a pinned window is open
+    syncFooterPanel();
+  };
 chatPopExpand.onclick = () => {
   const threadKey = activeChat;
   closeChat();
@@ -6904,7 +6970,8 @@ function popoverMenuOpen() {
 function footerPanelOpen() {
   return (
     footerReady &&
-    ((!chatPop.hidden && !chatPop.classList.contains("full")) ||
+    // a pinned window is not something a click in the page closes: the page takes that click
+    ((!chatPop.hidden && !chatPop.classList.contains("full") && !pinnedChats.has(activeChat)) ||
       !queueMenu.hidden ||
       popoverMenuOpen() ||
       warningsDrawerOpen ||
@@ -6916,6 +6983,8 @@ function closePageChat() {
 }
 /** Any chat window but a full-screen one, which has no outside to click. */
 function closeChatWindow() {
+  // a pinned window stays through any click outside, in the page or the chrome (round 46)
+  if (pinnedChats.has(activeChat)) return;
   if (!chatPop.hidden && !chatPop.classList.contains("full")) closeChat();
 }
 function closeFooterPanels() {

@@ -9067,7 +9067,7 @@ test("threads started on the page are marked there, and a marker's click opens t
   const posted = chrome.postedToFrame.filter((m) => m.type === "review-surface:threadMarkers").at(-1);
   assert.equal(
     JSON.stringify(posted.markers),
-    JSON.stringify([{ key: "aaaaaaaaaaaaaaa1", selector: "p#x", preview: "why" }]),
+    JSON.stringify([{ key: "aaaaaaaaaaaaaaa1", selector: "p#x", text: "why", preview: "why" }]),
     "only a live thread with a place on the page: not an ended one, nor one the reader archived",
   );
   chrome.sendFrameMessage({ type: "review-surface:openThread", key: "aaaaaaaaaaaaaaa1" });
@@ -9551,4 +9551,82 @@ test("on a phone, pressing a button in the chat window while typing keeps the te
     },
   });
   assert.equal(prevented, true, "the press does not take the focus, so the keyboard and the window stay put");
+});
+
+// Driver, round 46: a pin in a thread window's title bar keeps it open through a click outside; the
+// pin takes the place of "Open the thread with its page", which moved under the (i).
+test("a pinned thread window stays open when clicking outside it, until unpinned", async () => {
+  const chrome = await createChromeHarness({
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? { ok: true, json: async () => ({ title: "Thread: why", status: "open", chat: [] }) }
+        : { ok: true, json: async () => ({ threads: [] }) },
+  });
+  await flushPromises();
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  const pin = chrome.element("chatPopPin");
+  assert.equal(pin.hidden, false, "a thread window has a pin");
+  assert.equal(chrome.element("chatPopExpand").hidden, true, "open-with-its-page waits under the (i)");
+  chrome.element("chatPopInfo").onclick();
+  assert.equal(chrome.element("chatPopExpand").hidden, false, "and shows with the window's explanation");
+  pin.onclick();
+  assert.equal(pin.getAttribute("aria-pressed"), "true");
+  chrome.dispatchDocumentMousedown(chrome.element("artifact"));
+  assert.equal(chrome.element("chatPop").hidden, false, "pinned: a click outside leaves it open");
+  pin.onclick();
+  chrome.dispatchDocumentMousedown(chrome.element("artifact"));
+  assert.equal(chrome.element("chatPop").hidden, true, "unpinned: it folds as before");
+});
+
+// Driver, round 46: the Threads and Queued panels resize too, and open at their usual size again.
+test("the Threads and Queued panels have resize grips and open at their usual size after closing", async () => {
+  const chrome = await createChromeHarness({ viewportWidth: 1280 });
+  await flushPromises();
+  for (const id of ["threadsMenu", "queueMenu"]) {
+    const grips = chrome.element(id).children.filter((child) => String(child.className).startsWith("chat-pop-grip"));
+    assert.equal(grips.length, 8, id + " has a grip on every edge and corner");
+  }
+  const menu = chrome.element("threadsMenu");
+  chrome.element("threadsButton").onclick();
+  menu.style.width = "520px";
+  menu.style.height = "600px";
+  chrome.element("threadsButton").onclick();
+  assert.equal(menu.hidden, true);
+  assert.equal(menu.style.width, "", "closed: its size is forgotten");
+  assert.equal(menu.style.height, "");
+});
+
+// Driver, round 46: the Threads panel and a thread opened from it share one spot; a resized panel
+// hands its size to the thread window, and "‹ Threads" hands the window's size back.
+test("a thread opened from a resized Threads panel takes its size, and going back hands the size back", async () => {
+  const chrome = await createChromeHarness({
+    viewportWidth: 1280,
+    windowExtras: { innerWidth: 1280, innerHeight: 800 },
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1, anchor: undefined })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? { ok: true, json: async () => ({ title: "Thread: why", status: "open", chat: [] }) }
+        : { ok: true, json: async () => ({ threads: [] }) },
+  });
+  await flushPromises();
+  const menu = chrome.element("threadsMenu");
+  chrome.element("threadsButton").onclick();
+  menu.style.width = "540px";
+  menu.getBoundingClientRect = () => ({ left: 16, top: 124, width: 540, height: 640, right: 556, bottom: 764 });
+  const row = chrome.element("threadsList").children[0];
+  (row.children.find((child) => typeof child.onclick === "function") || row).onclick();
+  await flushPromises();
+  const win = chrome.element("chatPop");
+  assert.deepEqual(
+    [win.style.left, win.style.top, win.style.width, win.style.height],
+    ["16px", "124px", "540px", "640px"],
+  );
+  win.getBoundingClientRect = () => ({ left: 20, top: 100, width: 600, height: 660, right: 620, bottom: 760 });
+  chrome.element("chatPopBack").onclick();
+  assert.deepEqual([menu.style.width, menu.style.height], ["600px", "660px"], "back to the list at the window's size");
 });

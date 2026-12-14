@@ -3504,6 +3504,24 @@ body.keyboard-open .chat-pop-compose .chat-pop-info {
 .chat-pop-info-top[hidden] {
   display: none;
 }
+/* "Open the thread with its page", under the window's (i) explanation (round 46: the pin took its
+   place in the title bar) */
+.chat-pop-info-link {
+  align-self: flex-start;
+  margin: 0 38px 6px 12px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.chat-pop-info-link:hover {
+  text-decoration: underline;
+}
+.chat-pop-info-link[hidden] {
+  display: none;
+}
 .threads-menu-head .threads-menu-title {
   font-size: 10.5px;
   line-height: 16px;

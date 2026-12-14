@@ -3826,14 +3826,37 @@ export function createArtifactSdk(
   let threadPreview = null;
   const THREAD_MARKER_ICON =
     '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>';
+  /** Whether the element at `selector` still holds the words a thread was started on. */
+  function threadStillOn(selector, text) {
+    const words = (s) =>
+      String(s || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+    const wanted = words(text).slice(0, 80);
+    if (!wanted) return true;
+    let el;
+    try {
+      el = document.querySelector(selector);
+    } catch {
+      return false;
+    }
+    return Boolean(el) && words(el.textContent).includes(wanted);
+  }
   function setThreadMarkers(list) {
     threadMarkers = (Array.isArray(list) ? list : [])
       .filter((m) => m && typeof m.key === "string" && /^[0-9a-f]{16}$/.test(m.key) && typeof m.selector === "string")
       .map((m) => ({
         key: m.key,
         selector: m.selector,
+        text: typeof m.text === "string" ? m.text : "",
         preview: String(m.preview || m.title || "Thread").slice(0, 200),
-      }));
+      }))
+      // A thread belongs to the content it was started on. When a later round rewrites the page,
+      // the same selector can name other content; a thread whose words are no longer in that
+      // element gets no marker here (it stays in the Threads list) (driver, round 46: threads
+      // "bleed into the following round").
+      .filter((m) => threadStillOn(m.selector, m.text));
     for (const item of threadMarkerEls) item.el.remove();
     threadMarkerEls = [];
     hideThreadPreview();
