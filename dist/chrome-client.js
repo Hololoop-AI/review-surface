@@ -596,9 +596,11 @@ function openNoteEditor(prompt, left, top) {
     top: Math.min(maxTop, Math.max(minTop, area.top + top)),
   };
   // never over an open thread's window (driver, round 16: text panels never cover one another)
-  const pop = chatPopOpen() ? chatPop.getBoundingClientRect() : null;
-  if (pop && pop.width > 0)
-    at = clearOfBoxes(at, width, height, [pop], {
+  const pops = openChatWindows()
+    .map((win) => win.el.getBoundingClientRect())
+    .filter((r) => r && r.width > 0);
+  if (pops.length)
+    at = clearOfBoxes(at, width, height, pops, {
       left: minLeft,
       top: minTop,
       right: maxLeft + width,
@@ -4417,8 +4419,12 @@ document.addEventListener("keydown", (event) => {
       threadsButton.focus();
     } else if (!threadModal.hidden) {
       minimizeThread();
-    } else if (activeChat) {
-      closeChat();
+    } else if (openChatWindows().length) {
+      // the window in front (the one pressed or opened last)
+      const front = openChatWindows().reduce((a, b) =>
+        Number(b.el.style?.zIndex || 0) > Number(a.el.style?.zIndex || 0) ? b : a,
+      );
+      inWindow(front, closeChat);
     } else if (warningsDrawerOpen) {
       closeWarningsDrawer({ restoreFocus: true });
     } else if (!moreMenu.hidden) {
@@ -5603,9 +5609,16 @@ function windowFor(key) {
   const made = { el, state: {} };
   for (const [name, part] of Object.entries(CHAT_WINDOW_PARTS)) made[name] = el.querySelector(`[data-part="${part}"]`);
   win = /** @type {ChatWindow} */ (made);
+  // its own names for assistive tech: the copied labels pointed at This session's title
+  const n = chatWindows.size + 1;
+  win.title.id = "chatWindowTitle" + n;
+  win.infoText.id = "chatWindowInfo" + n;
+  el.setAttribute("aria-labelledby", win.title.id);
+  win.info.setAttribute("aria-controls", win.infoText.id);
   chatPop.parentElement?.insertBefore(el, chatPop.nextSibling);
   chatWindows.set(key, win);
   wireChatWindow(win);
+  watchWindowBox(el);
   return win;
 }
 /** Every window, This session's first. */
@@ -5703,7 +5716,6 @@ function claimWindowEvents(win) {
     "dragover",
     "drop",
     "change",
-    "scroll",
   ])
     win.el.addEventListener?.(type, claim, true);
   win.el.addEventListener?.("pointerdown", () => raiseWindow(win), true);
@@ -5716,7 +5728,7 @@ const sendPageAndEndButton = /** @type {HTMLButtonElement} */ (document.getEleme
 const chatPopAttachmentController = createChatAttachmentsController({
   list: chatPopAttachments,
   notice: chatPopAttachmentNotice,
-  shows: () => activeChat === pageChatKey,
+  shows: () => Boolean(openWindowOf(pageChatKey)),
 });
 /** @type {RoundComposer} */
 const pageChatComposer = {
@@ -5772,7 +5784,8 @@ function threadFiles(threadKey) {
       list: win.attachments,
       notice: win.attachmentNotice,
       sessionKey: threadKey,
-      shows: () => activeChat === threadKey,
+      // its window may be open without being the current one: its chips keep up all the same
+      shows: () => Boolean(openWindowOf(threadKey)),
     });
     threadAttachmentControllers.set(threadKey, controller);
   }
@@ -5840,7 +5853,7 @@ function openChat(threadKey) {
   placeChat(thread);
   if (panelBox && chatPlacement === "side" && !phoneLayout()) placeBox(chatPop, panelBox);
   else if (!wasOpenHere) cascadeSideWindow();
-  tellActiveThread(placed ? thread.key : "");
+  if (placed) tellActiveThread(thread.key);
   stashChatDraft();
   // Full screen belongs to the window it was asked for: another chat opens at its own size, not
   // full screen because the last one was (driver, round 41).
@@ -6118,8 +6131,13 @@ function placeAnchoredCard(msg) {
   const asking = anchorRequestWindows.get(msg.id);
   anchorRequestWindows.delete(msg.id);
   if (!asking || asking.state.anchorRequest !== msg.id) return;
-  useWindow(asking);
+  inWindow(asking, () => placeAnchoredCardIn(msg));
+}
+/** @param {any} msg */
+function placeAnchoredCardIn(msg) {
   if (chatPlacement !== "anchored" || chatPop.hidden) return;
+  // placed after all: it is a card at its passage, not the fallback beside the Threads list
+  chatPop.classList.remove("side");
   // On a phone every chat takes the full-width place above the footer (and above the keyboard
   // while typing); a card at its passage is a desktop thing. It placed a card off the screen.
   if (phoneLayout()) {
@@ -6493,16 +6511,23 @@ function postChromeBoxes() {
   postToFrame({ type: "review-surface:chromeBoxes", boxes });
 }
 // the window moves, opens, closes, resizes and goes full screen in many places: watch it instead
+/** @type {MutationObserver | null} */
+let chromeBoxesWatch = null;
 if (typeof window.MutationObserver === "function") {
   let queuedBoxes = false;
-  new window.MutationObserver(() => {
+  chromeBoxesWatch = new window.MutationObserver(() => {
     if (queuedBoxes) return;
     queuedBoxes = true;
     (window.requestAnimationFrame || ((fn) => setTimeout(fn, 16)))(() => {
       queuedBoxes = false;
       postChromeBoxes();
     });
-  }).observe(chatPop, { attributes: true, attributeFilter: ["style", "hidden", "class"] });
+  });
+  chromeBoxesWatch.observe(chatPop, { attributes: true, attributeFilter: ["style", "hidden", "class"] });
+}
+/** Every window counts for the page's own panels, which keep clear of them. @param {HTMLElement} el */
+function watchWindowBox(el) {
+  chromeBoxesWatch?.observe(el, { attributes: true, attributeFilter: ["style", "hidden", "class"] });
 }
 
 // The nearest place for a panel of this size that covers none of the boxes (12px apart) and stays
@@ -6547,14 +6572,20 @@ function clearOfBoxes(at, width, height, boxes, view) {
 // The page highlights the marker of the thread that is open, and holds its preview back meanwhile
 // (driver, 12 Dec 2026).
 /** @param {string} threadKey */
+/** The thread whose passage the page lights, if any. */
+let litThread = "";
 function tellActiveThread(threadKey) {
-  postToFrame({ type: "review-surface:activeThread", key: threadKey || "" });
+  litThread = threadKey || "";
+  postToFrame({ type: "review-surface:activeThread", key: litThread });
 }
 
 function closeChat() {
   if (chatPop.hidden) return;
-  tellActiveThread("");
-  if (chatPlacement === "anchored") clearAnchorOutline();
+  // the page lights one window's passage: only that window's closing puts the light out
+  if (litThread === activeChat) {
+    tellActiveThread("");
+    if (chatPlacement === "anchored") clearAnchorOutline();
+  }
   chatPop.hidden = true;
   if (chatPopMore) chatPopMore.hidden = true;
   stopTyping(chatPopInput);
@@ -6958,7 +6989,17 @@ async function refreshChat() {
   } catch {
     return;
   }
+  const resumeTo = currentWindow;
   useWindow(drawingIn);
+  try {
+    drawConversation(conversation, seq, threadKey);
+  } finally {
+    useWindow(resumeTo);
+  }
+}
+/** The rest of refreshChat, in the window the redraw is for. @param {any} conversation @param {number} seq @param {string} threadKey */
+function drawConversation(conversation, seq, threadKey) {
+  const drawingIn = currentWindow;
   // an older answer arriving after a newer one has drawn is dropped; one whose newer sibling
   // failed still draws
   if (seq < chatRefreshDrawn) return;
@@ -7363,7 +7404,8 @@ function footerPanelOpen() {
   );
 }
 function closePageChat() {
-  if (activeChat === pageChatKey) closeChat();
+  const open = openWindowOf(pageChatKey);
+  if (open) inWindow(open, closeChat);
 }
 /** Any chat window but a full-screen one, which has no outside to click. */
 function closeChatWindow() {
