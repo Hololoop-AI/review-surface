@@ -9447,11 +9447,9 @@ test("a resized chat window opens at its usual size next time, and old remembere
 // Driver, round 43: "hovering over the top left corner ... started triggering uncontrolled
 // fractional resizes". A release the grip never heard left the resize armed.
 test("a resize whose release was never heard stops at the next move with no button held", async () => {
-  const sizes = new Map();
-  const localStorage = { getItem: (k) => sizes.get(k) ?? null, setItem: (k, v) => sizes.set(k, String(v)) };
   const chrome = await createChromeHarness({
     viewportWidth: 1280,
-    windowExtras: { innerWidth: 1280, innerHeight: 800, localStorage },
+    windowExtras: { innerWidth: 1280, innerHeight: 800 },
   });
   await flushPromises();
   chrome.element("threadsPageTab").children[0].onclick();
@@ -9615,8 +9613,8 @@ test("the Threads and Queued panels have resize grips and open at their usual si
   assert.equal(menu.style.height, "");
 });
 
-// Driver, round 46: the Threads panel and a thread opened from it share one spot; a resized panel
-// hands its size to the thread window, and "‹ Threads" hands the window's size back.
+// Driver, rounds 46 and 48: a thread opened from a resized Threads panel takes the panel's box; the
+// panel does not move, so "‹ Threads" opens it in its own place and size again.
 test("a thread opened from a resized Threads panel takes its size, and going back opens the panel in its own place", async () => {
   const chrome = await createChromeHarness({
     viewportWidth: 1280,
@@ -9659,6 +9657,7 @@ test("'More below' shows while the conversation goes on under the view, and goes
   await flushPromises();
   const log = chrome.element("chatPopLog");
   const more = chrome.element("chatPopMore");
+  log.appendChild(chrome.element("a-long-reply"));
   log.scrollHeight = 1200;
   log.clientHeight = 300;
   log.scrollTop = 200;

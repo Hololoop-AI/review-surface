@@ -2699,6 +2699,11 @@ body.host-page #annotation {
 .chat-pop-file:hover {
   color: var(--accent);
 }
+.chat-pop-file.expired,
+.chat-pop-file.expired:hover {
+  color: var(--fg-faint);
+  cursor: default;
+}
 .chat-pop-file img {
   display: block;
   width: 64px;
@@ -3535,24 +3540,6 @@ body.keyboard-open .chat-pop-compose .chat-pop-info {
   margin: 8px 38px 4px 12px;
 }
 .chat-pop-info-top[hidden] {
-  display: none;
-}
-/* "Open the thread with its page", under the window's (i) explanation (round 46: the pin took its
-   place in the title bar) */
-.chat-pop-info-link {
-  align-self: flex-start;
-  margin: 0 38px 6px 12px;
-  padding: 2px 0;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  font-size: var(--text-xs);
-  cursor: pointer;
-}
-.chat-pop-info-link:hover {
-  text-decoration: underline;
-}
-.chat-pop-info-link[hidden] {
   display: none;
 }
 .threads-menu-head .threads-menu-title {

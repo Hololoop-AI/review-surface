@@ -244,6 +244,26 @@ export function findStableLayoutFindings(first, second) {
   );
 }
 
+/**
+ * Whether an element's text still holds the words a thread was started on (round 46: a page
+ * rewritten in a later round must not inherit an old thread's marker). Compared without any
+ * whitespace: the words were captured with a space between blocks (innerText), while textContent
+ * runs adjacent blocks together ("<li>a</li><li>b</li>" is "ab"), so with spaces a valid thread's
+ * marker could vanish from an unchanged page. A trailing ellipsis from a shortened capture is
+ * dropped, and only the first 60 letters are compared, as a shortened capture may end anywhere.
+ * No words at all (an older thread) always matches.
+ * @param {string | null | undefined} elementText @param {string | null | undefined} anchorText
+ */
+export function anchorWordsStillIn(elementText, anchorText) {
+  const letters = (/** @type {any} */ s) =>
+    String(s || "")
+      .replace(/(\u2026|\.\.\.)\s*$/, "")
+      .replace(/\s+/g, "")
+      .toLowerCase();
+  const wanted = letters(anchorText).slice(0, 60);
+  return !wanted || letters(elementText).includes(wanted);
+}
+
 export function isNearTotalOcclusion({ occludedSamples, totalSamples, minSamples = 5, minRatio = 0.9 }) {
   const occluded = Number(occludedSamples);
   const total = Number(totalSamples);
@@ -3828,20 +3848,16 @@ export function createArtifactSdk(
     '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>';
   /** Whether the element at `selector` still holds the words a thread was started on. */
   function threadStillOn(selector, text) {
-    const words = (s) =>
-      String(s || "")
-        .replace(/\s+/g, " ")
-        .trim()
-        .toLowerCase();
-    const wanted = words(text).slice(0, 80);
-    if (!wanted) return true;
+    // a thread with no words (an older one) keeps its marker, as before
+    if (!String(text || "").trim()) return true;
     let el;
     try {
       el = document.querySelector(selector);
     } catch {
+      // a selector this browser cannot parse names nothing here
       return false;
     }
-    return Boolean(el) && words(el.textContent).includes(wanted);
+    return Boolean(el) && anchorWordsStillIn(el.textContent, text);
   }
   function setThreadMarkers(list) {
     threadMarkers = (Array.isArray(list) ? list : [])

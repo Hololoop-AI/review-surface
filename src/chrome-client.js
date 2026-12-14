@@ -750,6 +750,10 @@ function attachmentCount(prompt) {
   return Array.isArray(prompt.attachments) ? prompt.attachments.length : 0;
 }
 // The server stores an image under its own extension and every other file under another, so the
+/** Where a stored attachment is served, under the session it was stored for. */
+function attachmentUrl(sessionKey, id) {
+  return "/api/" + encodeURIComponent(sessionKey) + "/attachments/" + encodeURIComponent(id);
+}
 // id says which attachments have a picture to show.
 /** @param {{ id?: string }} attachment */
 function isImageAttachment(attachment) {
@@ -793,10 +797,8 @@ function pillAttachmentsHtml(prompt) {
           );
         }
         return (
-          '<img class="pill-attachment" src="/api/' +
-          encodeURIComponent(key) +
-          "/attachments/" +
-          encodeURIComponent(attachment.id) +
+          '<img class="pill-attachment" src="' +
+          attachmentUrl(key, attachment.id) +
           '" alt="' +
           alt +
           '" title="' +
@@ -837,8 +839,8 @@ function hideSendHint() {
 }
 
 function setMenuOpen(button, menu, open) {
-  // a resized or moved panel opens at its usual place and size next time (round 46)
-  if (!open && typeof resetPanelBox === "function") resetPanelBox(menu);
+  // a resized panel opens at its usual place and size next time (round 46)
+  if (!open) resetPanelBox(menu);
   menu.hidden = !open;
   button.setAttribute("aria-expanded", String(open));
   syncFooterPanel();
@@ -4748,16 +4750,8 @@ function setThreadsMenuOpen(open) {
     document.getElementById("threadsInfo")?.classList.remove("is-open");
     stopTyping(threadsNewText);
   }
-  // closed, it goes back to its place: a move by its title bar lasts while it is open
-  if (!open && threadsMenu.style) {
-    threadsMenu.style.left = "";
-    threadsMenu.style.top = "";
-    threadsMenu.style.right = "";
-    threadsMenu.style.bottom = "";
-    threadsMenu.classList?.remove("moved");
-  }
+  // closing it puts it back in its place at its size (setMenuOpen); it does not move (round 48)
   setMenuOpen(threadsButton, threadsMenu, open);
-  // the Threads panel opens in its own place every time, wherever it was dragged (driver, round 24)
   // a hidden list runs no animation: drawn again on opening, an Undo's bar starts where its time
   // has got to, not from the beginning (driver, round 22; the Queued list does the same)
   if (open && endingThreads.size) renderThreads();
@@ -5466,8 +5460,7 @@ const chatPopPin = /** @type {HTMLButtonElement | null} */ (document.getElementB
 const chatPopMore = /** @type {HTMLButtonElement | null} */ (document.getElementById("chatPopMore"));
 function showMoreBelow() {
   if (!chatPopMore) return;
-  const below = chatPopLog.scrollHeight - chatPopLog.scrollTop - (chatPopLog.clientHeight || 0);
-  chatPopMore.hidden = !(below > 48);
+  chatPopMore.hidden = chatLogAtBottom();
 }
 if (chatPopMore) {
   chatPopMore.onclick = () => {
@@ -5485,7 +5478,6 @@ function showPin() {
   if (!chatPopPin) return;
   const pinned = pinnedChats.has(activeChat);
   chatPopPin.setAttribute("aria-pressed", String(pinned));
-  chatPopPin.classList?.toggle("is-pinned", pinned);
 }
 const chatPopClose = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopClose"));
 const chatPopFull = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopFull"));
@@ -5597,6 +5589,7 @@ function openChat(threadKey) {
   // anywhere else would; a click in the page never reaches the editor's own click-away (driver,
   // round 16: the two must not overlap).
   closeNoteEditor(true);
+  const wasOpenHere = chatPopOpen() && activeChat === threadKey;
   const was = chatPopOpen() ? chatPlacement : "";
   // a whole-page thread opens like one from the Threads list, where its window was last left
   const placed = thread.anchor?.selector && !wholePageSelector(thread.anchor.selector);
@@ -5620,6 +5613,7 @@ function openChat(threadKey) {
   chatPopPresence.textContent = threadPresenceLabel(thread);
   chatPopHint.textContent = "";
   chatPopLog.replaceChildren();
+  if (chatPopMore) chatPopMore.hidden = true;
   showKeptNotesInPageChat();
   // Behind the (i) at the end of the line under the title: what this chat does. A
   // thread's is the page server's one text, so every thread says the same, old ones included
@@ -5628,10 +5622,11 @@ function openChat(threadKey) {
   chatPopInfoText.textContent = about;
   chatPopInfo.hidden = !about;
   setChatInfoOpen(false);
-  // "Open the thread with its page" lives under the (i) now: shown with the window's explanation
+  // "Open the thread with its page" is parked: the button stays hidden (driver, round 47)
   chatPopExpand.hidden = true;
-  // a window opens unpinned, every time (driver, round 47); This session has a pin too
-  pinnedChats.delete(threadKey);
+  // a window opens unpinned, every time (driver, round 47); This session has a pin too. A press on
+  // the tab or marker of the window already open is not a reopen and keeps its pin.
+  if (!wasOpenHere) pinnedChats.delete(threadKey);
   if (chatPopPin) chatPopPin.hidden = Boolean(thread.feed);
   showPin();
   // files for This session and threads alike; a run's question takes none
@@ -5689,6 +5684,7 @@ function placeChat(thread) {
     style.bottom = "";
     style.height = "";
     style.width = "";
+    style.maxHeight = "";
   }
   chatPop.classList.toggle("side", chatPlacement === "side");
   chatPop.classList.toggle("anchored", chatPlacement === "anchored");
@@ -5700,15 +5696,6 @@ function placeChat(thread) {
     locateAnchor(thread);
     setTimeout(() => chatPop.classList.remove("placing"), 800);
   }
-}
-
-// Every window opens in its own place every time: a side thread's window no longer remembers where
-// it was dragged to (driver, round 43: "That feature has officially failed"). The position it used
-// to keep is cleared once, so an old one cannot come back.
-try {
-  window.localStorage?.removeItem?.("review-surface:window-position:side");
-} catch {
-  // storage unavailable: nothing to clear
 }
 
 // The anchored card: the page finds the passage (scrolling it into view), lights it, and says where
@@ -6000,6 +5987,11 @@ function placeBox(win, box) {
 const DRAG_EDGE = 12;
 const DRAG_BOTTOM = 4;
 /** The highest a window may be dragged: 12px under the top of the page frame, below the bar. */
+/** The lowest a window may reach: 4px above the footer, or the window's bottom without one. */
+function windowFloor() {
+  const footer = threadsWrap && !threadsWrap.hidden ? Number(threadsWrap.getBoundingClientRect?.().top) || 0 : 0;
+  return (footer > 0 ? footer : window.innerHeight || 0) - DRAG_BOTTOM;
+}
 function dragTop() {
   const frameTop = Number(frame.getBoundingClientRect?.().top) || 0;
   return Math.max(0, frameTop) + DRAG_EDGE;
@@ -6030,22 +6022,19 @@ function makeDraggable(win, handle) {
       drag = null;
       return;
     }
-    // The annotation box's drag rules, for every window (driver, round 16): 12px from the sides and
-    // the top, and down to 4px above what shows - here the footer, so no window covers its tabs.
+    // The annotation box's drag rules (driver, round 16): 12px from the sides and the top, and down
+    // to 4px above what shows - here the footer, so no window covers its tabs.
     const box = win.getBoundingClientRect();
-    const footer = threadsWrap && !threadsWrap.hidden ? threadsWrap.getBoundingClientRect().top : 0;
-    const bottom = footer > 0 ? footer : window.innerHeight || 0;
     const left = Math.max(
       DRAG_EDGE,
       Math.min(event.clientX - drag.dx, (window.innerWidth || 0) - box.width - DRAG_EDGE),
     );
     // and never over the bar above the page, as the annotation box stays inside the page (round 17)
-    const top = Math.max(dragTop(), Math.min(event.clientY - drag.dy, bottom - box.height - DRAG_BOTTOM));
+    const top = Math.max(dragTop(), Math.min(event.clientY - drag.dy, windowFloor() - box.height));
     win.style.left = Math.round(left) + "px";
     win.style.top = Math.round(top) + "px";
     win.style.right = "auto";
     win.style.bottom = "auto";
-    win.classList.add("moved");
   });
   const end = (/** @type {PointerEvent} */ event) => {
     if (!drag || event.pointerId !== drag.id) return;
@@ -6064,12 +6053,12 @@ makeDraggable(chatPop, chatPopHead);
 // under the top bar, above the footer. The size lasts while the window is open (round 44).
 const RESIZE_MIN_W = 280;
 const RESIZE_MIN_H = 240;
-// A resized window opens at its usual size next time; nothing is remembered (driver, round 44:
-// "make sure that windows return to their default size when reopened"). Sizes an earlier build
-// kept are cleared once.
+// Windows remember neither where they were dragged (driver, round 43: "That feature has officially
+// failed") nor their size (round 44); what builds between 11 and 13 Dec 2026 stored is cleared once.
+// Safe to delete this block after the end of January 2027.
 try {
-  for (const which of ["page", "side", "anchored"])
-    window.localStorage?.removeItem?.("review-surface:window-size:" + which);
+  for (const old of ["window-position:side", "window-size:page", "window-size:side", "window-size:anchored"])
+    window.localStorage?.removeItem?.("review-surface:" + old);
 } catch {
   // storage unavailable: nothing to clear
 }
@@ -6110,13 +6099,7 @@ function makeResizable(win) {
       // from here the window is placed by its own box, as a drag places it; a panel placed inside
       // the footer (the Queued list) is taken out to the screen's coordinates for it
       if (window.getComputedStyle?.(win)?.position !== "fixed") win.style.position = "fixed";
-      win.style.maxHeight = "none";
-      win.style.left = Math.round(box.left) + "px";
-      win.style.top = Math.round(box.top) + "px";
-      win.style.width = Math.round(box.width) + "px";
-      win.style.height = Math.round(box.height) + "px";
-      win.style.right = "auto";
-      win.style.bottom = "auto";
+      placeBox(win, box);
       // a pointer the browser no longer tracks throws here; the resize goes on without capture
       try {
         grip.setPointerCapture?.(event.pointerId);
@@ -6137,8 +6120,7 @@ function makeResizable(win) {
       }
       const dx = event.clientX - size.x;
       const dy = event.clientY - size.y;
-      const footer = threadsWrap && !threadsWrap.hidden ? Number(threadsWrap.getBoundingClientRect?.().top) || 0 : 0;
-      const floor = (footer > 0 ? footer : window.innerHeight || 0) - DRAG_BOTTOM;
+      const floor = windowFloor();
       const viewRight = (window.innerWidth || 0) - DRAG_EDGE;
       let { left, top, right, bottom } = size;
       if (sides.includes("n")) top = Math.max(dragTop(), Math.min(size.top + dy, size.bottom - RESIZE_MIN_H));
@@ -6150,6 +6132,8 @@ function makeResizable(win) {
       win.style.top = Math.round(top) + "px";
       win.style.width = Math.round(right - left) + "px";
       win.style.height = Math.round(bottom - top) + "px";
+      // a taller window may now show the end of the conversation
+      if (win === chatPop) showMoreBelow();
     });
     grip.addEventListener("pointerup", finish);
     grip.addEventListener("pointercancel", finish);
@@ -6165,7 +6149,6 @@ function resetPanelBox(panel) {
   if (!panel?.style) return;
   for (const prop of ["left", "top", "right", "bottom", "width", "height", "position", "maxHeight"])
     panel.style[prop] = "";
-  panel.classList?.remove("moved");
 }
 
 // The page frame keeps its own panels (annotation box, previews) clear of the chrome's windows over
@@ -6253,8 +6236,8 @@ function closeChat() {
   tellActiveThread("");
   if (chatPlacement === "anchored") clearAnchorOutline();
   chatPop.hidden = true;
+  if (chatPopMore) chatPopMore.hidden = true;
   stopTyping(chatPopInput);
-  chatPop.classList.remove("moved");
   // the explanation closes with its window, so it opens again without it (driver, round 23)
   setChatInfoOpen(false);
   syncFooterPanel();
@@ -6320,7 +6303,6 @@ function scrollChatToNewestReply() {
     const target = replyTop - askedTop <= room ? askedTop - 8 : replyTop - REPLY_LEAD_PX;
     const bottom = chatPopLog.scrollHeight - (chatPopLog.clientHeight || 0);
     chatPopLog.scrollTop = Math.max(0, Math.min(target, bottom));
-    showMoreBelow();
   };
   place();
   if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(place);
@@ -6367,7 +6349,7 @@ function chatMessageNode(role, text, attachments = [], sessionKey = key) {
       const name = String(attachment.name || "file");
       const link = document.createElement("a");
       link.className = "chat-pop-file";
-      link.href = "/api/" + encodeURIComponent(sessionKey) + "/attachments/" + encodeURIComponent(attachment.id);
+      link.href = attachmentUrl(sessionKey, attachment.id);
       link.target = "_blank";
       link.rel = "noopener";
       link.title = name;
@@ -6375,6 +6357,17 @@ function chatMessageNode(role, text, attachments = [], sessionKey = key) {
         const img = document.createElement("img");
         img.src = link.href;
         img.alt = name;
+        // stored files are swept after their time (seven days by default): say so, rather than a
+        // broken picture under an old message
+        img.onerror = () => {
+          link.removeAttribute?.("href");
+          link.classList?.add("expired");
+          link.title = name + " (no longer stored)";
+          link.innerHTML = FILE_CHIP_ICON;
+          const label = document.createElement("span");
+          label.textContent = name + " · no longer stored";
+          link.appendChild(label);
+        };
         link.appendChild(img);
       } else {
         link.innerHTML = FILE_CHIP_ICON;
@@ -6536,8 +6529,6 @@ function placeInfoButton() {
 /** @param {boolean} open */
 function setChatInfoOpen(open) {
   chatPopInfoText.hidden = !open;
-  // "Open the thread with its page" is out of reach for now (driver, round 47)
-  chatPopExpand.hidden = true;
   chatPopInfo.setAttribute("aria-expanded", String(open));
   chatPopInfo.setAttribute("aria-label", open ? "Hide what this chat is" : "About this chat");
   chatPopInfo.classList.toggle("is-open", open);
@@ -6620,6 +6611,7 @@ let thinkingExpiryTimer = null;
 // agent's presence, the round's end, the queue), and an older fetch answered after a newer one
 // put an older conversation back over the new reply (round 47).
 let chatRefreshSeq = 0;
+let chatRefreshDrawn = 0;
 async function refreshChat() {
   const threadKey = activeChat;
   if (!threadKey) return;
@@ -6636,7 +6628,10 @@ async function refreshChat() {
   } catch {
     return;
   }
-  if (seq !== chatRefreshSeq) return;
+  // an older answer arriving after a newer one has drawn is dropped; one whose newer sibling
+  // failed still draws
+  if (seq < chatRefreshDrawn) return;
+  chatRefreshDrawn = seq;
   if (threadKey !== activeChat) return;
   if (threadKey === pageChatKey) chatPopPresence.textContent = threadPresenceLabel(pageChatThread());
   const thread = threads.find((candidate) => candidate.key === threadKey);
@@ -6865,6 +6860,7 @@ async function refreshFeedChat(threadKey) {
     }),
   );
   scrollChatToBottom();
+  showMoreBelow();
   chatPopInput.disabled = false;
   chatPopSend.disabled = false;
   chatPopHint.textContent = "";

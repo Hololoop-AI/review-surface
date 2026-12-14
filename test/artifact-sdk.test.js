@@ -12,6 +12,7 @@ import {
   isModeToggleHotkeyEvent,
   isNativeInteractiveControl,
   isNearTotalOcclusion,
+  anchorWordsStillIn,
 } from "../src/artifact-sdk.js";
 
 function node(tag, attrs = {}, children = []) {
@@ -350,4 +351,20 @@ test("annotationActionPrompt prefixes the note, falls back, or sends nothing", (
   assert.equal(annotationActionPrompt({ prefix: "study: " }, "  why WAL? "), "study: why WAL?");
   assert.equal(annotationActionPrompt({ prefix: "study: ", fallback: "this passage" }, ""), "study: this passage");
   assert.equal(annotationActionPrompt({ prefix: "study: " }, "   "), "");
+});
+
+// Round 46-48: a thread's marker shows only where its words still are, so a page rewritten in a later
+// round does not inherit it, and an unchanged page never loses it.
+test("anchorWordsStillIn keeps a thread on unchanged text and drops it from rewritten text", () => {
+  assert.equal(anchorWordsStillIn("Why it isn’t a quick change: today…", "Why it isn’t a quick change"), true);
+  assert.equal(
+    anchorWordsStillIn("When a reply arrives while you’re at the end", "Why it isn’t a quick change"),
+    false,
+  );
+  // innerText put a space between the list items; textContent runs them together
+  assert.equal(anchorWordsStillIn("AlphaBeta", "Alpha Beta"), true, "blocks run together in textContent");
+  // a shortened capture ends in an ellipsis
+  assert.equal(anchorWordsStillIn("Two tablespoons of ketchup and a dash", "Two tablespoons of…"), true);
+  assert.equal(anchorWordsStillIn("anything", ""), true, "an older thread with no words keeps its marker");
+  assert.equal(anchorWordsStillIn("", "words"), false);
 });

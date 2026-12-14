@@ -4938,6 +4938,11 @@ function findStableLayoutFindings(first, second) {
     (finding) => finding?.severity === "error" && firstKeys.has(key(finding))
   );
 }
+function anchorWordsStillIn(elementText, anchorText) {
+  const letters = (s) => String(s || "").replace(/(\u2026|\.\.\.)\s*$/, "").replace(/\s+/g, "").toLowerCase();
+  const wanted = letters(anchorText).slice(0, 60);
+  return !wanted || letters(elementText).includes(wanted);
+}
 function isNearTotalOcclusion({ occludedSamples, totalSamples, minSamples = 5, minRatio = 0.9 }) {
   const occluded = Number(occludedSamples);
   const total = Number(totalSamples);
@@ -7602,16 +7607,14 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
   let threadPreview = null;
   const THREAD_MARKER_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>';
   function threadStillOn(selector2, text) {
-    const words = (s) => String(s || "").replace(/\s+/g, " ").trim().toLowerCase();
-    const wanted = words(text).slice(0, 80);
-    if (!wanted) return true;
+    if (!String(text || "").trim()) return true;
     let el;
     try {
       el = document.querySelector(selector2);
     } catch {
       return false;
     }
-    return Boolean(el) && words(el.textContent).includes(wanted);
+    return Boolean(el) && anchorWordsStillIn(el.textContent, text);
   }
   function setThreadMarkers(list) {
     threadMarkers = (Array.isArray(list) ? list : []).filter((m) => m && typeof m.key === "string" && /^[0-9a-f]{16}$/.test(m.key) && typeof m.selector === "string").map((m) => ({
@@ -12336,7 +12339,7 @@ data: ${JSON.stringify({ threads })}
           role: entry.role,
           text: entry.text,
           at: entry.at || null,
-          ...Array.isArray(entry.attachments) && entry.attachments.length ? { attachments: entry.attachments } : {}
+          ...Array.isArray(entry.attachments) && entry.attachments.length ? { attachments: entry.attachments.map((a) => ({ id: String(a?.id || ""), name: String(a?.name || "") })) } : {}
         })),
         turn_ended_at: session.turn_ended_at || null
       });

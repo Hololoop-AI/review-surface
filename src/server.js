@@ -1528,7 +1528,9 @@ export async function serve({
           role: entry.role,
           text: entry.text,
           at: entry.at || null,
-          ...(Array.isArray(entry.attachments) && entry.attachments.length ? { attachments: entry.attachments } : {}),
+          ...(Array.isArray(entry.attachments) && entry.attachments.length
+            ? { attachments: entry.attachments.map((a) => ({ id: String(a?.id || ""), name: String(a?.name || "") })) }
+            : {}),
         })),
         turn_ended_at: session.turn_ended_at || null,
       });
