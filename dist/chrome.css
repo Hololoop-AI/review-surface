@@ -1876,11 +1876,12 @@ body.layout-gate-active iframe#artifact {
   font-size: var(--text-xs);
   color: var(--fg-dim);
 }
-/* The Threads panel opens over any open chat window, a pinned one included: it sits in the footer,
-   which is otherwise below the windows, and it used to open quietly behind a pinned thread in its
-   place (driver, round 47). */
-.threads-footer:has(> .threads-menu:not([hidden])) {
-  z-index: 65;
+/* A window that steps aside for the Threads panel, and back, glides there (round 49); the panel
+   itself is brought in front of the windows by chrome-client.js when it opens. */
+.chat-pop.gliding {
+  transition:
+    left 0.24s ease,
+    top 0.24s ease;
 }
 .threads-footer[hidden] {
   display: none;
@@ -2655,25 +2656,25 @@ body.host-page #annotation {
 .chat-pop-text {
   white-space: pre-wrap;
 }
-/* "More below", over the bottom of the conversation, just above the text box (round 48) */
+/* "More below": the fleet dropdowns' chevron in the (i)'s round button, at the bottom right of the
+   conversation, lined up under the (i) (driver, round 49: "a minimalist down arrow ... on the right
+   side, aligned with the (i)") */
 .chat-pop-more-wrap {
   position: relative;
   height: 0;
 }
-.chat-pop-more {
+.chat-pop-more.chat-pop-info-toggle {
   position: absolute;
+  /* centred under the (i), which is 14px wide at 12px from the edge */
+  right: 8px;
   bottom: 8px;
-  left: 50%;
-  transform: translateX(-50%);
   z-index: 2;
-  padding: 3px 10px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
   border: var(--hairline-subtle);
-  border-radius: 999px;
   background: var(--bg-panel);
-  color: var(--accent);
-  font-size: var(--text-xs);
-  box-shadow: var(--shadow-floating);
-  cursor: pointer;
+  opacity: 1;
 }
 .chat-pop-more[hidden] {
   display: none;
@@ -2703,6 +2704,15 @@ body.host-page #annotation {
 .chat-pop-file.expired:hover {
   color: var(--fg-faint);
   cursor: default;
+}
+/* the file's name shortens; that it is gone always shows */
+.chat-pop-file-gone {
+  flex: 0 0 auto;
+  font-style: normal;
+  white-space: nowrap;
+}
+.chat-pop-file-gone::before {
+  content: "· ";
 }
 .chat-pop-file img {
   display: block;

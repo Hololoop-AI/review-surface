@@ -353,3 +353,11 @@ test("the SDK bundle renders once per multi-file batch (D7)", () => {
   // addFiles routes the whole list through the classifier instead of per-file add().
   assert.match(sdk, /classifyAttachmentBatch\(/);
 });
+
+// Round 49: a helper the page's runtime calls must be shipped into it; anchorWordsStillIn was
+// exported for tests but not copied into the served SDK, so marking threads threw in the page.
+test("the served SDK carries the helpers its runtime calls", () => {
+  const served = createSdkJs("0123456789abcdef");
+  assert.match(served, /const anchorWordsStillIn=function anchorWordsStillIn\(/);
+  assert.doesNotThrow(() => new Function(served), "it parses");
+});

@@ -4684,7 +4684,7 @@ function markThreadSeen(thread) {
 }
 
 function chatShowing() {
-  return activeChat !== "" && !document.hidden;
+  return !document.hidden && openChatWindows().length > 0;
 }
 
 function threadWindowShowing() {
@@ -4694,7 +4694,7 @@ function threadWindowShowing() {
 /** @param {any} thread */
 function threadUnread(thread) {
   if (thread.key === activeThread && threadWindowShowing()) return false;
-  if (thread.key === activeChat && chatShowing()) return false;
+  if (openWindowOf(thread.key) && !document.hidden) return false;
   if (thread.feed) return Boolean(thread.feedUnread);
   return (thread.agent_replies || 0) > threadSeenCount(thread.key);
 }
@@ -4752,6 +4752,14 @@ function setThreadsMenuOpen(open) {
   }
   // closing it puts it back in its place at its size (setMenuOpen); it does not move (round 48)
   setMenuOpen(threadsButton, threadsMenu, open);
+  // opened, it is in front of every window; pinned windows it would cover step aside (round 49)
+  if (open) {
+    if (threadsWrap?.style) threadsWrap.style.zIndex = String(++chatWindowsTop);
+    stepPinnedWindowsAside();
+  } else {
+    if (threadsWrap?.style) threadsWrap.style.zIndex = "";
+    stepPinnedWindowsBack();
+  }
   // a hidden list runs no animation: drawn again on opening, an Undo's bar starts where its time
   // has got to, not from the beginning (driver, round 22; the Queued list does the same)
   if (open && endingThreads.size) renderThreads();
@@ -4844,7 +4852,7 @@ function threadTab(thread) {
     "thread-tab" +
     (thread.pageChat ? " page-tab" : "") +
     (threadUnread(thread) ? " unread" : "") +
-    (thread.key === activeThread || thread.key === activeChat ? " active" : "");
+    (thread.key === activeThread || openWindowOf(thread.key) ? " active" : "");
   tab.dataset.threadKey = thread.key;
   // counted by "+N" when out of view: a thread of this page, not a message from the feed
   if (threadHere(thread) && !thread.feed && !thread.pageChat) tab.dataset.here = "1";
@@ -4861,7 +4869,11 @@ function threadTab(thread) {
   title.textContent = thread.title;
   tab.appendChild(title);
   // A second click on an open chat's tab folds it away again, like the queue's button.
-  tab.onclick = () => (activeChat === thread.key && !chatPop.hidden ? closeChat() : openChat(thread.key));
+  tab.onclick = () => {
+    const open = openWindowOf(thread.key);
+    if (open) inWindow(open, closeChat);
+    else openChat(thread.key);
+  };
   return tab;
 }
 
@@ -4983,7 +4995,8 @@ const endingThreads = new Map();
 /** @param {string} threadKey */
 function endThreadSoon(threadKey) {
   if (endingThreads.has(threadKey)) return;
-  if (activeChat === threadKey) closeChat();
+  const open = openWindowOf(threadKey);
+  if (open) inWindow(open, closeChat);
   endingThreads.set(threadKey, {
     at: Date.now(),
     timer: setTimeout(() => finishEndingThread(threadKey), UNDO_REMOVE_MS),
@@ -5332,6 +5345,12 @@ function receiveThreads(next) {
   }
   const active = next.find((thread) => thread.key === activeThread);
   if (active && threadWindowShowing()) markThreadSeen(active);
+  for (const win of openChatWindows()) inWindow(win, () => followChatInWindow(next));
+  renderThreads();
+  if (next.length === 0 || (document.hidden && !next.some(threadHeldWhileHidden))) closeThreadsStream();
+}
+/** The open window's chat, kept up with the threads stream. @param {any[]} next */
+function followChatInWindow(next) {
   const chatting = next.find((thread) => thread.key === activeChat);
   if (chatting) {
     if (chatShowing()) markThreadSeen(chatting);
@@ -5346,8 +5365,6 @@ function receiveThreads(next) {
     )
       void refreshChat();
   }
-  renderThreads();
-  if (next.length === 0 || (document.hidden && !next.some(threadHeldWhileHidden))) closeThreadsStream();
 }
 
 function openThreadsStream() {
@@ -5440,24 +5457,24 @@ document.addEventListener("visibilitychange", () => {
 // this is where a tab opens; "open with its page" moves to the big thread window for a thread whose
 // page matters. It holds no stream: the threads stream already says when this thread moved, and
 // the conversation is then fetched once.
-const chatPop = /** @type {HTMLDivElement} */ (document.getElementById("chatPop"));
-const chatPopTitle = /** @type {HTMLSpanElement} */ (document.getElementById("chatPopTitle"));
-const chatPopPresence = /** @type {HTMLSpanElement} */ (document.getElementById("chatPopPresence"));
-const chatPopLog = /** @type {HTMLDivElement} */ (document.getElementById("chatPopLog"));
-const chatPopForm = /** @type {HTMLFormElement} */ (document.getElementById("chatPopForm"));
-const chatPopInput = /** @type {HTMLTextAreaElement} */ (document.getElementById("chatPopInput"));
-const chatPopHead = /** @type {HTMLDivElement} */ (document.getElementById("chatPopHead"));
+let chatPop = /** @type {HTMLDivElement} */ (document.getElementById("chatPop"));
+let chatPopTitle = /** @type {HTMLSpanElement} */ (document.getElementById("chatPopTitle"));
+let chatPopPresence = /** @type {HTMLSpanElement} */ (document.getElementById("chatPopPresence"));
+let chatPopLog = /** @type {HTMLDivElement} */ (document.getElementById("chatPopLog"));
+let chatPopForm = /** @type {HTMLFormElement} */ (document.getElementById("chatPopForm"));
+let chatPopInput = /** @type {HTMLTextAreaElement} */ (document.getElementById("chatPopInput"));
+let chatPopHead = /** @type {HTMLDivElement} */ (document.getElementById("chatPopHead"));
 
-const chatPopBack = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopBack"));
-const chatPopInfo = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopInfo"));
-const chatPopInfoText = /** @type {HTMLParagraphElement} */ (document.getElementById("chatPopInfoText"));
-const chatPopHint = /** @type {HTMLSpanElement} */ (document.getElementById("chatPopHint"));
-const chatPopSend = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopSend"));
-const chatPopExpand = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopExpand"));
-const chatPopPin = /** @type {HTMLButtonElement | null} */ (document.getElementById("chatPopPin"));
+let chatPopBack = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopBack"));
+let chatPopInfo = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopInfo"));
+let chatPopInfoText = /** @type {HTMLParagraphElement} */ (document.getElementById("chatPopInfoText"));
+let chatPopHint = /** @type {HTMLSpanElement} */ (document.getElementById("chatPopHint"));
+let chatPopSend = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopSend"));
+let chatPopExpand = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopExpand"));
+let chatPopPin = /** @type {HTMLButtonElement | null} */ (document.getElementById("chatPopPin"));
 // "More below": shown while the conversation goes on under the view, so a reply opened at its start
 // says it has more (driver, round 48). A press goes to the end.
-const chatPopMore = /** @type {HTMLButtonElement | null} */ (document.getElementById("chatPopMore"));
+let chatPopMore = /** @type {HTMLButtonElement | null} */ (document.getElementById("chatPopMore"));
 function showMoreBelow() {
   if (!chatPopMore) return;
   chatPopMore.hidden = chatLogAtBottom();
@@ -5479,13 +5496,219 @@ function showPin() {
   const pinned = pinnedChats.has(activeChat);
   chatPopPin.setAttribute("aria-pressed", String(pinned));
 }
-const chatPopClose = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopClose"));
-const chatPopFull = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopFull"));
-const chatPopAttachments = /** @type {HTMLDivElement} */ (document.getElementById("chatPopAttachments"));
-const chatPopAttachBar = /** @type {HTMLDivElement} */ (document.getElementById("chatPopAttachBar"));
-const chatPopAttach = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopAttach"));
-const chatPopAttachInput = /** @type {HTMLInputElement} */ (document.getElementById("chatPopAttachInput"));
-const chatPopAttachmentNotice = /** @type {HTMLSpanElement} */ (document.getElementById("chatPopAttachmentNotice"));
+let chatPopClose = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopClose"));
+let chatPopFull = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopFull"));
+let chatPopAttachments = /** @type {HTMLDivElement} */ (document.getElementById("chatPopAttachments"));
+let chatPopAttachBar = /** @type {HTMLDivElement} */ (document.getElementById("chatPopAttachBar"));
+let chatPopAttach = /** @type {HTMLButtonElement} */ (document.getElementById("chatPopAttach"));
+let chatPopAttachInput = /** @type {HTMLInputElement} */ (document.getElementById("chatPopAttachInput"));
+let chatPopAttachmentNotice = /** @type {HTMLSpanElement} */ (document.getElementById("chatPopAttachmentNotice"));
+
+// ---- Several chat windows (driver, rounds 45-49) ----
+// This session keeps the window the page server draws (#chatPop); every thread and run question gets
+// its own copy, made from a clean template and kept for as long as the page is open, so each keeps
+// its own conversation, draft, files, size, pin and place. The chat code works on the current
+// window through the chatPop* names; `useWindow` makes a window current. A press, key or scroll in
+// a window makes it current before its own handlers run, and a redraw for a window that is not in
+// front makes it current first, so nothing written for one window lands in another.
+/**
+ * @typedef {{ el: HTMLDivElement, title: HTMLSpanElement, presence: HTMLSpanElement,
+ *   log: HTMLDivElement, form: HTMLFormElement, input: HTMLTextAreaElement, head: HTMLDivElement,
+ *   back: HTMLButtonElement, info: HTMLButtonElement, infoText: HTMLParagraphElement,
+ *   hint: HTMLSpanElement, send: HTMLButtonElement, expand: HTMLButtonElement,
+ *   pin: HTMLButtonElement | null, more: HTMLButtonElement | null, close: HTMLButtonElement,
+ *   full: HTMLButtonElement, attachments: HTMLDivElement, attachBar: HTMLDivElement,
+ *   attach: HTMLButtonElement, attachInput: HTMLInputElement, attachmentNotice: HTMLSpanElement,
+ *   state: Record<string, any> }} ChatWindow
+ */
+/** The parts of a window, by the id the page server gives This session's. */
+const CHAT_WINDOW_PARTS = /** @type {const} */ ({
+  title: "chatPopTitle",
+  presence: "chatPopPresence",
+  log: "chatPopLog",
+  form: "chatPopForm",
+  input: "chatPopInput",
+  head: "chatPopHead",
+  back: "chatPopBack",
+  info: "chatPopInfo",
+  infoText: "chatPopInfoText",
+  hint: "chatPopHint",
+  send: "chatPopSend",
+  expand: "chatPopExpand",
+  pin: "chatPopPin",
+  more: "chatPopMore",
+  close: "chatPopClose",
+  full: "chatPopFull",
+  attachments: "chatPopAttachments",
+  attachBar: "chatPopAttachBar",
+  attach: "chatPopAttach",
+  attachInput: "chatPopAttachInput",
+  attachmentNotice: "chatPopAttachmentNotice",
+});
+/** @returns {ChatWindow} This session's window, the one the page server draws. */
+function pageWindowRecord() {
+  return /** @type {any} */ ({
+    el: chatPop,
+    title: chatPopTitle,
+    presence: chatPopPresence,
+    log: chatPopLog,
+    form: chatPopForm,
+    input: chatPopInput,
+    head: chatPopHead,
+    back: chatPopBack,
+    info: chatPopInfo,
+    infoText: chatPopInfoText,
+    hint: chatPopHint,
+    send: chatPopSend,
+    expand: chatPopExpand,
+    pin: chatPopPin,
+    more: chatPopMore,
+    close: chatPopClose,
+    full: chatPopFull,
+    attachments: chatPopAttachments,
+    attachBar: chatPopAttachBar,
+    attach: chatPopAttach,
+    attachInput: chatPopAttachInput,
+    attachmentNotice: chatPopAttachmentNotice,
+    state: {},
+  });
+}
+const pageWindow = pageWindowRecord();
+// A clean copy to make the others from, taken before This session's window gets any content. A page
+// without a real DOM to copy (the tests' harness) keeps one window for every chat, as before.
+const chatWindowTemplate =
+  typeof chatPop?.cloneNode === "function" && typeof document.createElement === "function"
+    ? /** @type {HTMLDivElement} */ (chatPop.cloneNode(true))
+    : null;
+if (chatWindowTemplate) {
+  for (const part of chatWindowTemplate.querySelectorAll?.("[id]") || []) {
+    part.setAttribute("data-part", part.id);
+    part.removeAttribute("id");
+  }
+  chatWindowTemplate.removeAttribute?.("id");
+}
+/** @type {Map<string, ChatWindow>} each thread's or run question's own window, by its key */
+const chatWindows = new Map();
+let currentWindow = pageWindow;
+let chatWindowsTop = 60;
+/** The window a chat is shown in, made the first time it is asked for. @param {string} key */
+function windowFor(key) {
+  if (key === pageChatKey || !chatWindowTemplate) return pageWindow;
+  let win = chatWindows.get(key);
+  if (win) return win;
+  const el = /** @type {HTMLDivElement} */ (chatWindowTemplate.cloneNode(true));
+  el.hidden = true;
+  el.classList.add("chat-pop-copy");
+  /** @type {any} */
+  const made = { el, state: {} };
+  for (const [name, part] of Object.entries(CHAT_WINDOW_PARTS)) made[name] = el.querySelector(`[data-part="${part}"]`);
+  win = /** @type {ChatWindow} */ (made);
+  chatPop.parentElement?.insertBefore(el, chatPop.nextSibling);
+  chatWindows.set(key, win);
+  wireChatWindow(win);
+  return win;
+}
+/** Every window, This session's first. */
+function allChatWindows() {
+  return [pageWindow, ...chatWindows.values()];
+}
+/** The chat a window shows ("" for none): the current window's is in the chat code's own names. @param {ChatWindow} win */
+function chatOf(win) {
+  return win === currentWindow ? activeChat : win.state.activeChat || "";
+}
+/** The windows showing now. */
+function openChatWindows() {
+  return allChatWindows().filter((win) => !win.el.hidden && chatOf(win));
+}
+/** Makes `win` the window the chat code works on. @param {ChatWindow} win */
+function useWindow(win) {
+  if (!win || win === currentWindow) return;
+  const was = currentWindow.state;
+  was.activeChat = activeChat;
+  was.chatPlacement = chatPlacement;
+  was.refreshSeq = chatRefreshSeq;
+  was.refreshDrawn = chatRefreshDrawn;
+  was.thinkingTimer = thinkingExpiryTimer;
+  was.followNext = chatFollowNext;
+  was.seenUpdate = chatSeenUpdate;
+  was.seenPresence = chatSeenPresence;
+  was.seenTurnEnded = chatSeenTurnEnded;
+  was.openQuestion = chatOpenQuestion;
+  currentWindow = win;
+  const now = win.state;
+  activeChat = now.activeChat || "";
+  chatPlacement = now.chatPlacement || "page";
+  chatRefreshSeq = now.refreshSeq || 0;
+  chatRefreshDrawn = now.refreshDrawn || 0;
+  thinkingExpiryTimer = now.thinkingTimer || null;
+  chatFollowNext = Boolean(now.followNext);
+  chatSeenUpdate = now.seenUpdate || "";
+  chatSeenPresence = now.seenPresence || "";
+  chatSeenTurnEnded = now.seenTurnEnded || "";
+  chatOpenQuestion = now.openQuestion || "";
+  chatPop = win.el;
+  chatPopTitle = win.title;
+  chatPopPresence = win.presence;
+  chatPopLog = win.log;
+  chatPopForm = win.form;
+  chatPopInput = win.input;
+  chatPopHead = win.head;
+  chatPopBack = win.back;
+  chatPopInfo = win.info;
+  chatPopInfoText = win.infoText;
+  chatPopHint = win.hint;
+  chatPopSend = win.send;
+  chatPopExpand = win.expand;
+  chatPopPin = win.pin;
+  chatPopMore = win.more;
+  chatPopClose = win.close;
+  chatPopFull = win.full;
+  chatPopAttachments = win.attachments;
+  chatPopAttachBar = win.attachBar;
+  chatPopAttach = win.attach;
+  chatPopAttachInput = win.attachInput;
+  chatPopAttachmentNotice = win.attachmentNotice;
+}
+/** The window showing `key`, if one is. @param {string} key */
+function openWindowOf(key) {
+  return openChatWindows().find((win) => chatOf(win) === key) || null;
+}
+/** Runs `fn` with `win` current, then goes back to the window that was. @param {ChatWindow} win @param {() => void} fn */
+function inWindow(win, fn) {
+  const was = currentWindow;
+  useWindow(win);
+  try {
+    fn();
+  } finally {
+    useWindow(was);
+  }
+}
+/** Brings a window in front of the others. @param {ChatWindow} win */
+function raiseWindow(win) {
+  if (win.el.style) win.el.style.zIndex = String(++chatWindowsTop);
+}
+/** Whatever happens in a window happens to that window: it becomes current first. @param {ChatWindow} win */
+function claimWindowEvents(win) {
+  const claim = () => useWindow(win);
+  for (const type of [
+    "pointerdown",
+    "mousedown",
+    "focusin",
+    "keydown",
+    "click",
+    "submit",
+    "input",
+    "paste",
+    "dragenter",
+    "dragover",
+    "drop",
+    "change",
+    "scroll",
+  ])
+    win.el.addEventListener?.(type, claim, true);
+  win.el.addEventListener?.("pointerdown", () => raiseWindow(win), true);
+}
+
 const sendPageAndEndButton = /** @type {HTMLButtonElement} */ (document.getElementById("sendPageAndEnd"));
 // This session's window has no Send review of its own (driver, round 26): Send is a direct chat
 // and carries its files; the review goes from the queue's Send. Its unsent text and files still go
@@ -5515,14 +5738,20 @@ const pageChatComposer = {
   },
 };
 function pageChatDraft() {
-  return (activeChat === pageChatKey ? chatPopInput.value : chatDrafts.get(pageChatKey) || "").trim();
+  return (
+    pageWindow.state.activeChat === pageChatKey || activeChat === pageChatKey
+      ? pageWindow.input.value
+      : chatDrafts.get(pageChatKey) || ""
+  ).trim();
 }
 function stashChatDraft() {
   if (activeChat) chatDrafts.set(activeChat, chatPopInput.value);
 }
 /** @param {string} threadKey */
 function clearChatDraft(threadKey) {
-  if (activeChat === threadKey) chatPopInput.value = "";
+  if (threadKey === pageChatKey) pageWindow.input.value = "";
+  else if (chatWindows.has(threadKey)) /** @type {ChatWindow} */ (chatWindows.get(threadKey)).input.value = "";
+  else if (activeChat === threadKey) chatPopInput.value = "";
   chatDrafts.delete(threadKey);
 }
 function showPageChat() {
@@ -5538,9 +5767,10 @@ const threadAttachmentControllers = new Map();
 function threadFiles(threadKey) {
   let controller = threadAttachmentControllers.get(threadKey);
   if (!controller) {
+    const win = windowFor(threadKey);
     controller = createChatAttachmentsController({
-      list: chatPopAttachments,
-      notice: chatPopAttachmentNotice,
+      list: win.attachments,
+      notice: win.attachmentNotice,
       sessionKey: threadKey,
       shows: () => activeChat === threadKey,
     });
@@ -5551,19 +5781,21 @@ function threadFiles(threadKey) {
 function chatPopFiles() {
   return activeChat === pageChatKey ? chatPopAttachmentController : threadFiles(activeChat);
 }
+/** The current window's files, whichever window that is. */
+const chatPopFilesFacade = {
+  addFiles: (files) => chatPopFiles().addFiles(files),
+  rejectUnreadableDrop: () => chatPopFiles().rejectUnreadableDrop(),
+  remove: (id) => chatPopFiles().remove(id),
+  retry: (id) => chatPopFiles().retry(id),
+  hasItems: () => chatPopFiles().hasItems(),
+  blocksSend: () => chatPopFiles().blocksSend(),
+  noteSendBlocked: () => chatPopFiles().noteSendBlocked(),
+  collectReady: () => chatPopFiles().collectReady(),
+  reset: () => chatPopFiles().reset(),
+  render: () => chatPopFiles().render(),
+};
 wireChatAttachments({
-  controller: {
-    addFiles: (files) => chatPopFiles().addFiles(files),
-    rejectUnreadableDrop: () => chatPopFiles().rejectUnreadableDrop(),
-    remove: (id) => chatPopFiles().remove(id),
-    retry: (id) => chatPopFiles().retry(id),
-    hasItems: () => chatPopFiles().hasItems(),
-    blocksSend: () => chatPopFiles().blocksSend(),
-    noteSendBlocked: () => chatPopFiles().noteSendBlocked(),
-    collectReady: () => chatPopFiles().collectReady(),
-    reset: () => chatPopFiles().reset(),
-    render: () => chatPopFiles().render(),
-  },
+  controller: chatPopFilesFacade,
   textarea: chatPopInput,
   dropZone: chatPopForm,
   list: chatPopAttachments,
@@ -5585,6 +5817,12 @@ function openChat(threadKey) {
   const thread = listedThreads().find((candidate) => candidate.key === threadKey);
   if (!thread) return;
   undoEndingThread(threadKey);
+  // Each chat in its own window; on a phone, where each takes the full width, one at a time.
+  if (phoneLayout()) {
+    for (const other of openChatWindows()) if (other !== windowFor(threadKey)) inWindow(other, closeChat);
+  }
+  useWindow(windowFor(threadKey));
+  raiseWindow(currentWindow);
   // One open window at a time: a thread opening saves and closes the annotation editor, as a click
   // anywhere else would; a click in the page never reaches the editor's own click-away (driver,
   // round 16: the two must not overlap).
@@ -5601,6 +5839,7 @@ function openChat(threadKey) {
   const panelBox = !threadsMenu.hidden && threadsMenu.style?.width ? threadsMenu.getBoundingClientRect() : null;
   placeChat(thread);
   if (panelBox && chatPlacement === "side" && !phoneLayout()) placeBox(chatPop, panelBox);
+  else if (!wasOpenHere) cascadeSideWindow();
   tellActiveThread(placed ? thread.key : "");
   stashChatDraft();
   // Full screen belongs to the window it was asked for: another chat opens at its own size, not
@@ -5694,16 +5933,27 @@ function placeChat(thread) {
   chatPop.classList.toggle("placing", chatPlacement === "anchored" && !phoneLayout());
   if (chatPlacement === "anchored") {
     locateAnchor(thread);
-    setTimeout(() => chatPop.classList.remove("placing"), 800);
+    const win = chatPop;
+    setTimeout(() => {
+      win.classList.remove("placing");
+      // A passage the page cannot find (rewritten since) leaves the card unplaced, in This session's
+      // corner, over it once both are open: it opens where a thread from the list does (round 49).
+      if (!win.style?.top && win.classList.contains("anchored")) win.classList.add("side");
+    }, 800);
   }
 }
 
 // The anchored card: the page finds the passage (scrolling it into view), lights it, and says where
 // it is; the card is placed just below it, or above when there is no room below.
 let anchorRequest = 0;
+/** @type {Map<number, ChatWindow>} which window asked the page where its passage is */
+const anchorRequestWindows = new Map();
 /** @param {any} thread */
 function locateAnchor(thread) {
   anchorRequest += 1;
+  // the answer comes later, when another window may be current: it places the one that asked
+  anchorRequestWindows.set(anchorRequest, currentWindow);
+  currentWindow.state.anchorRequest = anchorRequest;
   const { selector, text } = thread.anchor;
   postToFrame({
     type: "review-surface:locateAnchor",
@@ -5865,7 +6115,11 @@ function wholePageSelector(selector) {
 
 /** @param {any} msg */
 function placeAnchoredCard(msg) {
-  if (msg.id !== anchorRequest || chatPlacement !== "anchored" || chatPop.hidden) return;
+  const asking = anchorRequestWindows.get(msg.id);
+  anchorRequestWindows.delete(msg.id);
+  if (!asking || asking.state.anchorRequest !== msg.id) return;
+  useWindow(asking);
+  if (chatPlacement !== "anchored" || chatPop.hidden) return;
   // On a phone every chat takes the full-width place above the footer (and above the keyboard
   // while typing); a card at its passage is a desktop thing. It placed a card off the screen.
   if (phoneLayout()) {
@@ -5963,13 +6217,79 @@ function keepTypingFocusOnButtons(win) {
 }
 keepTypingFocusOnButtons(chatPop);
 keepTypingFocusOnButtons(threadsMenu);
-chatPopBack.onclick = () => {
-  // ...and back: the Threads panel does not move, so it opens in its own place and at its own size
-  // whatever was done to the thread window (round 48: a moved window gave it back its default place,
-  // a moved and resized one its own box, which was the inconsistency)
-  closeChat();
+/**
+ * The Threads panel opens in a fixed place at the left, where a thread opened from it also opens,
+ * so a pinned thread there would sit under it. While the panel is open such a window slides to the
+ * panel's right, and slides back when it closes, unless it was moved meanwhile. Where there is no
+ * room it stays, and whichever was pressed last is in front (driver, round 49: B first, and a mix
+ * of B and C).
+ */
+function stepPinnedWindowsAside() {
+  if (phoneLayout() || !threadsMenu.getBoundingClientRect) return;
+  const panel = threadsMenu.getBoundingClientRect();
+  for (const win of openChatWindows()) {
+    if (!pinnedChats.has(chatOf(win)) || win.el.classList.contains("full")) continue;
+    const box = win.el.getBoundingClientRect();
+    const covered =
+      box.left < panel.right && box.right > panel.left && box.top < panel.bottom && box.bottom > panel.top;
+    if (!covered) continue;
+    const left = panel.right + DRAG_EDGE;
+    if (left + box.width > (window.innerWidth || 0) - DRAG_EDGE) continue;
+    win.state.beforePanel = {
+      left: win.el.style.left,
+      top: win.el.style.top,
+      right: win.el.style.right,
+      bottom: win.el.style.bottom,
+      steppedTo: left,
+    };
+    glide(win.el);
+    win.el.style.left = Math.round(left) + "px";
+    win.el.style.top = Math.round(box.top) + "px";
+    win.el.style.right = "auto";
+    win.el.style.bottom = "auto";
+  }
+}
+function stepPinnedWindowsBack() {
+  for (const win of allChatWindows()) {
+    const before = win.state.beforePanel;
+    if (!before) continue;
+    win.state.beforePanel = null;
+    // moved by hand while the panel was open: it stays where it was put
+    if (parseFloat(win.el.style.left) !== Math.round(before.steppedTo)) continue;
+    glide(win.el);
+    win.el.style.left = before.left;
+    win.el.style.top = before.top;
+    win.el.style.right = before.right;
+    win.el.style.bottom = before.bottom;
+  }
+}
+/** A window that moves by itself glides there, so the eye can follow it. @param {HTMLElement} el */
+function glide(el) {
+  el.classList?.add("gliding");
+  setTimeout(() => el.classList?.remove("gliding"), 260);
+}
+/** Thread windows opened in the same place step down and right of each other, so none hides another. */
+function cascadeSideWindow() {
+  if (phoneLayout() || chatPlacement !== "side" || !chatPop.getBoundingClientRect) return;
+  const others = openChatWindows().filter((win) => win !== currentWindow && win.el.classList.contains("side"));
+  if (!others.length) return;
+  const box = chatPop.getBoundingClientRect();
+  const step = 28 * others.length;
+  chatPop.style.left = Math.round(Math.min(box.left + step, (window.innerWidth || 0) - box.width - DRAG_EDGE)) + "px";
+  chatPop.style.top = Math.round(Math.max(dragTop(), box.top - step)) + "px";
+  chatPop.style.right = "auto";
+  chatPop.style.bottom = "auto";
+}
+/** "‹ Threads" in a thread window. */
+function backToThreads() {
+  // The Threads panel does not move: it opens in its own place and at its own size, whatever was
+  // done to the thread window (round 48). A pinned window stays open beside it, the two side by
+  // side (driver, round 49: "the <threads button should just open the threads panel as a
+  // concurrent window").
+  if (!pinnedChats.has(activeChat)) closeChat();
   setThreadsMenuOpen(true);
-};
+}
+chatPopBack.onclick = backToThreads;
 /** Puts `win` exactly where `box` is, as a resize leaves it. @param {HTMLElement} win @param {DOMRect} box */
 function placeBox(win, box) {
   if (!win?.style) return;
@@ -6157,7 +6477,7 @@ let lastChromeBoxesJson = "[]";
 function postChromeBoxes() {
   const area = frame.getBoundingClientRect?.() || { left: 0, top: 0 };
   const boxes = [];
-  for (const win of [chatPopOpen() ? chatPop : null, noteEditorOpen() ? noteEditor : null]) {
+  for (const win of [...openChatWindows().map((w) => w.el), noteEditorOpen() ? noteEditor : null]) {
     const r = win?.getBoundingClientRect?.();
     if (!r || !(r.width > 0)) continue;
     boxes.push({
@@ -6367,8 +6687,11 @@ function chatMessageNode(role, text, attachments = [], sessionKey = key) {
           link.title = name + " (no longer stored)";
           link.innerHTML = FILE_CHIP_ICON;
           const label = document.createElement("span");
-          label.textContent = name + " · no longer stored";
-          link.appendChild(label);
+          label.textContent = name;
+          const gone = document.createElement("em");
+          gone.className = "chat-pop-file-gone";
+          gone.textContent = "no longer stored";
+          link.append(label, gone);
         };
         link.appendChild(img);
       } else {
@@ -6599,7 +6922,10 @@ async function claimPushedNotes(notes) {
     for (const note of Array.isArray(data?.notes) ? data.notes : []) {
       if (note?.prompt && typeof note.prompt === "object") enqueuePrompt(note.prompt);
     }
-    if (activeChat && activeChat !== pageChatKey && !chatPop.hidden) void refreshChat();
+    for (const win of openChatWindows())
+      inWindow(win, () => {
+        if (activeChat !== pageChatKey) void refreshChat();
+      });
   } catch {
     // the next push, or the next page load, offers them again
   } finally {
@@ -6622,6 +6948,8 @@ async function refreshChat() {
     return;
   }
   const seq = ++chatRefreshSeq;
+  // the window this redraw is for: other windows may be current by the time the answer comes
+  const drawingIn = currentWindow;
   let conversation;
   try {
     const response = await fetch("/api/" + chatSessionKey(threadKey) + "/conversation");
@@ -6630,6 +6958,7 @@ async function refreshChat() {
   } catch {
     return;
   }
+  useWindow(drawingIn);
   // an older answer arriving after a newer one has drawn is dropped; one whose newer sibling
   // failed still draws
   if (seq < chatRefreshDrawn) return;
@@ -6665,8 +6994,10 @@ async function refreshChat() {
     !working && lastEntry?.role === "thinking" ? thinkingLiveLeftMs(lastEntry, conversation.turn_ended_at) : 0;
   if (liveLeft > 0)
     thinkingExpiryTimer = setTimeout(() => {
-      thinkingExpiryTimer = null;
-      if (activeChat === threadKey && !chatPop.hidden) void refreshChat();
+      inWindow(drawingIn, () => {
+        thinkingExpiryTimer = null;
+        if (activeChat === threadKey && !chatPop.hidden) void refreshChat();
+      });
     }, liveLeft + 1000);
   chatPopLog.replaceChildren(
     ...chatEntryNodes(
@@ -6708,11 +7039,13 @@ async function refreshChat() {
 }
 
 async function sendChat() {
+  const ownWindow = currentWindow;
   const text = chatPopInput.value.trim();
   const threadKey = activeChat;
   if (!threadKey) return;
   if (threadKey.startsWith("feed:")) {
     if (text) await sendFeedChat(threadKey, text);
+    useWindow(ownWindow);
     return;
   }
   // the window's files go with its message, with or without words
@@ -6735,8 +7068,10 @@ async function sendChat() {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ prompts: [prompt] }),
     });
+    useWindow(ownWindow);
     if (!response.ok) throw new Error("refused");
   } catch {
+    useWindow(ownWindow);
     chatPopHint.textContent = "The message could not be sent. Your text has been kept; please try again.";
     chatPopSend.disabled = false;
     return;
@@ -6800,7 +7135,8 @@ function chatSessionKey(threadKey) {
   return threadKey === pageChatKey ? key : threadKey;
 }
 function refreshPageChat() {
-  if (activeChat === pageChatKey && !chatPop.hidden) void refreshChat();
+  const open = openWindowOf(pageChatKey);
+  if (open) inWindow(open, () => void refreshChat());
   if (footerReady) renderThreads();
 }
 
@@ -6842,13 +7178,17 @@ async function refreshFeed() {
 
 /** @param {string} threadKey */
 async function refreshFeedChat(threadKey) {
+  const ownWindow = currentWindow;
   const conv = threadKey.slice("feed:".length);
   let conversation;
   try {
     const response = await fetch(messageFeed + "/" + encodeURIComponent(conv));
+    useWindow(ownWindow);
     if (!response.ok) return;
     conversation = await response.json();
+    useWindow(ownWindow);
   } catch {
+    useWindow(ownWindow);
     return;
   }
   if (threadKey !== activeChat) return;
@@ -6887,6 +7227,7 @@ async function refreshFeedChat(threadKey) {
 
 /** @param {string} threadKey @param {string} text */
 async function sendFeedChat(threadKey, text) {
+  const ownWindow = currentWindow;
   const conv = threadKey.slice("feed:".length);
   const body = chatOpenQuestion
     ? { kind: "answer", refers_to: chatOpenQuestion, text, via: "footer" }
@@ -6898,8 +7239,10 @@ async function sendFeedChat(threadKey, text) {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
+    useWindow(ownWindow);
     if (!response.ok) throw new Error("refused");
   } catch {
+    useWindow(ownWindow);
     chatPopHint.textContent = "The message could not be sent. Your text has been kept; please try again.";
     chatPopSend.disabled = false;
     return;
@@ -6907,6 +7250,7 @@ async function sendFeedChat(threadKey, text) {
   chatPopSend.disabled = false;
   clearChatDraft(threadKey);
   await refreshFeedChat(threadKey);
+  useWindow(ownWindow);
   void refreshFeed();
 }
 
@@ -6946,14 +7290,14 @@ if (usable(sendPageAndEndButton))
     closeMenus();
     sendQueued(true, pageChatOffered() ? pageChatComposer : sidebarComposer);
   };
-if (chatPopPin)
-  chatPopPin.onclick = () => {
-    if (pinnedChats.has(activeChat)) pinnedChats.delete(activeChat);
-    else if (activeChat) pinnedChats.add(activeChat);
-    showPin();
-    // the page lets its clicks through while only a pinned window is open
-    syncFooterPanel();
-  };
+function togglePin() {
+  if (pinnedChats.has(activeChat)) pinnedChats.delete(activeChat);
+  else if (activeChat) pinnedChats.add(activeChat);
+  showPin();
+  // the page lets its clicks through while only pinned windows are open
+  syncFooterPanel();
+}
+if (chatPopPin) chatPopPin.onclick = togglePin;
 chatPopExpand.onclick = () => {
   const threadKey = activeChat;
   closeChat();
@@ -7011,7 +7355,7 @@ function footerPanelOpen() {
   return (
     footerReady &&
     // a pinned window is not something a click in the page closes: the page takes that click
-    ((!chatPop.hidden && !chatPop.classList.contains("full") && !pinnedChats.has(activeChat)) ||
+    (openChatWindows().some((win) => !win.el.classList.contains("full") && !pinnedChats.has(chatOf(win))) ||
       !queueMenu.hidden ||
       popoverMenuOpen() ||
       warningsDrawerOpen ||
@@ -7023,9 +7367,12 @@ function closePageChat() {
 }
 /** Any chat window but a full-screen one, which has no outside to click. */
 function closeChatWindow() {
-  // a pinned window stays through any click outside, in the page or the chrome (round 46)
-  if (pinnedChats.has(activeChat)) return;
-  if (!chatPop.hidden && !chatPop.classList.contains("full")) closeChat();
+  // every open window but a pinned one, which stays through any click outside (round 46), and a
+  // full-screen one, which has no outside
+  for (const win of openChatWindows())
+    inWindow(win, () => {
+      if (!pinnedChats.has(activeChat) && !chatPop.classList.contains("full")) closeChat();
+    });
 }
 function closeFooterPanels() {
   closeNoteEditor(true);
@@ -7043,9 +7390,51 @@ function closeFooterPanels() {
   closeWarningsDrawer();
   syncFooterPanel();
 }
+/** Gives a copied window the handlers This session's window got as the page loaded. @param {ChatWindow} win */
+function wireChatWindow(win) {
+  claimWindowEvents(win);
+  if (win.more) {
+    win.more.onclick = () => {
+      scrollChatToBottom();
+      if (chatPopMore) chatPopMore.hidden = true;
+    };
+  }
+  win.log.addEventListener("scroll", showMoreBelow);
+  watchTyping(win.input);
+  keepTypingFocusOnButtons(win.el);
+  win.back.onclick = backToThreads;
+  makeDraggable(win.el, win.head);
+  makeResizable(win.el);
+  win.info.onclick = () => setChatInfoOpen(chatPopInfoText.hidden);
+  win.form.onsubmit = (event) => {
+    event.preventDefault();
+    void sendChat();
+  };
+  win.input.addEventListener("keydown", (event) => {
+    if (enterSubmits(event)) {
+      event.preventDefault();
+      void sendChat();
+    }
+  });
+  win.close.onclick = closeChat;
+  win.full.onclick = () => setChatFull(!chatPop.classList.contains("full"));
+  if (win.pin) win.pin.onclick = togglePin;
+  wireChatAttachments({
+    controller: chatPopFilesFacade,
+    textarea: win.input,
+    dropZone: win.form,
+    list: win.attachments,
+    attachButton: win.attach,
+    fileInput: win.attachInput,
+    accepts: () => Boolean(activeChat) && !activeChat.startsWith("feed:"),
+  });
+}
+// with one window for every chat (no DOM to copy) there is nothing to switch between
+if (chatWindowTemplate) claimWindowEvents(pageWindow);
+
 document.addEventListener("mousedown", (event) => {
   const target = /** @type {Element | null} */ (event.target);
-  if (!target || chatPop.contains(target)) return;
+  if (!target || target.closest?.(".chat-pop")) return;
   // its own tab toggles it, and the threads list, a thread window and the queue open their own
   if (target.closest?.(".thread-tab, #threadsButton, #threadsMenu, #queueDock, .thread-modal")) return;
   // Every chat window folds on a click outside it, like the other panels (driver, 4 Dec 2026: "an
