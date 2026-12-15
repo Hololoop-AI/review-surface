@@ -1924,19 +1924,26 @@ body.layout-gate-active iframe#artifact {
     background: color-mix(in srgb, var(--accent) 7%, transparent);
   }
 }
-/* a thread window that went to a free place: its own 1px border starts in the accent and fades to
-   its usual colour, once (rounds 56-58: "clean, modern, subtle, and friendly"). Nothing grows past
-   the window's edge, and the drop shadow is not animated: changing it made the shadow swell and
-   shrink, a ripple well outside the window and a second pulse. */
+/* a thread window that went to a free place: its border is the accent, with a tight 2px halo just
+   outside it, held a moment and then faded together, once (rounds 56-59: "clean, modern, subtle,
+   and friendly", but seen). The drop shadow is listed unchanged at every step, so only the halo
+   fades and the shadow never swells (the ripple and double pulse of round 57). */
 .chat-pop.arrived {
-  animation: chat-pop-arrived 0.7s ease-out;
+  animation: chat-pop-arrived 0.9s ease-out;
 }
 @keyframes chat-pop-arrived {
-  from {
-    border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  0%,
+  20% {
+    border-color: var(--accent);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent),
+      var(--shadow-floating);
   }
-  to {
+  100% {
     border-color: var(--border-strong);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--accent) 0%, transparent),
+      var(--shadow-floating);
   }
 }
 @media (prefers-reduced-motion: reduce) {
