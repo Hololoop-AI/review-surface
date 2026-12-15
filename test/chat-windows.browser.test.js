@@ -107,7 +107,9 @@ async function openBrowser(chrome, userDataDir) {
   const send = (method, params = {}) =>
     new Promise((resolve, reject) => {
       const id = ++nextId;
-      waiting.set(id, (message) => (message.error ? reject(new Error(message.error.message)) : resolve(message.result)));
+      waiting.set(id, (message) =>
+        message.error ? reject(new Error(message.error.message)) : resolve(message.result),
+      );
       socket.send(JSON.stringify({ id, method, params }));
     });
   await send("Runtime.enable");
@@ -158,108 +160,127 @@ const closeFront = `() => {
   return true;
 }`;
 
-test("several thread windows open in their own place, push each other aside and back, and stack under the menus", {
-  timeout: 180_000,
-}, async (t) => {
-  const chrome = await chromePath();
-  if (!chrome) {
-    t.skip("Chrome or Chromium is required (set CHROME_PATH)");
-    return;
-  }
-  const temp = await mkdtemp(path.join(tmpdir(), "review-surface-windows-"));
-  const port = await freePort();
-  const env = {
-    REVIEW_SURFACE_PORT: String(port),
-    REVIEW_SURFACE_STATE_DIR: path.join(temp, "state"),
-    REVIEW_SURFACE_NO_OPEN: "1",
-    REVIEW_SURFACE_TELEMETRY: "0",
-    REVIEW_SURFACE_HOST: "127.0.0.1",
-    REVIEW_SURFACE_LINK_HOST: "127.0.0.1",
-  };
-  /** @type {Awaited<ReturnType<typeof openBrowser>> | null} */
-  let browser = null;
-  try {
-    const page = path.join(temp, "page.html");
-    await writeFile(page, "<!doctype html><html><head><title>A page</title></head><body><h1>A page</h1><p>Words.</p></body></html>");
-    const url = cli([page, "--no-open"], env).match(/url:\s*"([^"]+)"/)?.[1];
-    assert.ok(url);
-    for (const name of ["One", "Two", "Three", "Four"]) {
-      const file = path.join(temp, `thread-${name}.html`);
-      await writeFile(file, `<!doctype html><html><head><title>Thread ${name}</title></head><body><p>${name}</p></body></html>`);
-      cli([file, "--no-open"], env);
-      cli(["link", "thread-of", file, page], env);
+test(
+  "several thread windows open in their own place, push each other aside and back, and stack under the menus",
+  {
+    timeout: 180_000,
+  },
+  async (t) => {
+    const chrome = await chromePath();
+    if (!chrome) {
+      t.skip("Chrome or Chromium is required (set CHROME_PATH)");
+      return;
     }
-    browser = await openBrowser(chrome, path.join(temp, "chrome"));
-    await browser.goto(url);
+    const temp = await mkdtemp(path.join(tmpdir(), "review-surface-windows-"));
+    const port = await freePort();
+    const env = {
+      REVIEW_SURFACE_PORT: String(port),
+      REVIEW_SURFACE_STATE_DIR: path.join(temp, "state"),
+      REVIEW_SURFACE_NO_OPEN: "1",
+      REVIEW_SURFACE_TELEMETRY: "0",
+      REVIEW_SURFACE_HOST: "127.0.0.1",
+      REVIEW_SURFACE_LINK_HOST: "127.0.0.1",
+    };
+    /** @type {Awaited<ReturnType<typeof openBrowser>> | null} */
+    let browser = null;
+    try {
+      const page = path.join(temp, "page.html");
+      await writeFile(
+        page,
+        "<!doctype html><html><head><title>A page</title></head><body><h1>A page</h1><p>Words.</p></body></html>",
+      );
+      const url = cli([page, "--no-open"], env).match(/url:\s*"([^"]+)"/)?.[1];
+      assert.ok(url);
+      for (const name of ["One", "Two", "Three", "Four"]) {
+        const file = path.join(temp, `thread-${name}.html`);
+        await writeFile(
+          file,
+          `<!doctype html><html><head><title>Thread ${name}</title></head><body><p>${name}</p></body></html>`,
+        );
+        cli([file, "--no-open"], env);
+        cli(["link", "thread-of", file, page], env);
+      }
+      browser = await openBrowser(chrome, path.join(temp, "chrome"));
+      await browser.goto(url);
 
-    // The Threads panel opens in its own place: a window there glides aside, and back when it closes
-    await browser.run(tab("Thread One"));
-    await sleep(800);
-    const home = (await browser.run(WINDOWS))["Thread One"];
-    // pinned, as opening the panel closes an unpinned window
-    await browser.run(`() => { document.querySelector(".chat-pop-copy:not([hidden]) [data-part=chatPopPin]").click(); return true; }`);
-    await browser.run(`() => { document.getElementById("threadsButton").click(); return true; }`);
-    await sleep(600);
-    let at = await browser.run(WINDOWS);
-    assert.ok(at["Thread One"].left >= home.left + 380, `One glided clear of the panel: ${JSON.stringify(at)}`);
-    await browser.run(`() => { document.getElementById("threadsButton").click(); return true; }`);
-    await sleep(600);
-    at = await browser.run(WINDOWS);
-    assert.deepEqual([at["Thread One"].left, at["Thread One"].top], [home.left, home.top], "back where it was");
-
-    // At 1000px wide a row holds two. A thread window never moves the others: the new one goes to
-    // the first free place - along the row, then one cascade step (28px up and right) and along the
-    // next row - and it is the one in front (round 56)
-    await browser.resize(1000, 900);
-    await browser.goto(url);
-    const names = ["One", "Two", "Three", "Four"];
-    /** @type {Record<string, any>} */
-    let before = {};
-    for (const name of names) {
-      await browser.run(tab(`Thread ${name}`));
-      await sleep(900);
+      // The Threads panel opens in its own place: a window there glides aside, and back when it closes
+      await browser.run(tab("Thread One"));
+      await sleep(800);
+      const home = (await browser.run(WINDOWS))["Thread One"];
+      // pinned, as opening the panel closes an unpinned window
+      await browser.run(
+        `() => { document.querySelector(".chat-pop-copy:not([hidden]) [data-part=chatPopPin]").click(); return true; }`,
+      );
+      await browser.run(`() => { document.getElementById("threadsButton").click(); return true; }`);
+      await sleep(600);
+      let at = await browser.run(WINDOWS);
+      assert.ok(at["Thread One"].left >= home.left + 380, `One glided clear of the panel: ${JSON.stringify(at)}`);
+      await browser.run(`() => { document.getElementById("threadsButton").click(); return true; }`);
+      await sleep(600);
       at = await browser.run(WINDOWS);
-      for (const [title, w] of Object.entries(before))
-        assert.deepEqual([at[title].left, at[title].top], [w.left, w.top], `${title} did not move when ${name} opened`);
-      const newest = at[`Thread ${name}`];
-      assert.ok(Object.values(at).every((w) => w === newest || w.z < newest.z), `${name} in front: ${JSON.stringify(at)}`);
-      before = at;
-    }
-    const offset = (title) => [at[title].left - home.left, at[title].top - home.top];
-    assert.deepEqual(offset("Thread One"), [0, 0], "the first in the panel's place");
-    assert.deepEqual(offset("Thread Two"), [380 + 12, 0], "the second beside it, 12px apart");
-    assert.deepEqual(offset("Thread Three"), [28, -28], "the row full: one cascade step, up and right");
-    assert.deepEqual(offset("Thread Four"), [28 + 380 + 12, -28], "then along that row");
-    // closing one moves nothing else
-    await browser.run(closeFront);
-    await sleep(600);
-    const after = await browser.run(WINDOWS);
-    for (const title of ["Thread One", "Thread Two", "Thread Three"])
-      assert.deepEqual([after[title].left, after[title].top], [at[title].left, at[title].top], `${title} stayed`);
-    await browser.run(tab("Thread Four"));
-    await sleep(900);
+      assert.deepEqual([at["Thread One"].left, at["Thread One"].top], [home.left, home.top], "back where it was");
 
-    // pressed many times, windows stay under the bar's menus (z-index 70)
-    await browser.run(`() => {
+      // At 1000px wide a row holds two. A thread window never moves the others: the new one goes to
+      // the first free place - along the row, then one cascade step (28px up and right) and along the
+      // next row - and it is the one in front (round 56)
+      await browser.resize(1000, 900);
+      await browser.goto(url);
+      const names = ["One", "Two", "Three", "Four"];
+      /** @type {Record<string, any>} */
+      let before = {};
+      for (const name of names) {
+        await browser.run(tab(`Thread ${name}`));
+        await sleep(900);
+        at = await browser.run(WINDOWS);
+        for (const [title, w] of Object.entries(before))
+          assert.deepEqual(
+            [at[title].left, at[title].top],
+            [w.left, w.top],
+            `${title} did not move when ${name} opened`,
+          );
+        const newest = at[`Thread ${name}`];
+        assert.ok(
+          Object.values(at).every((w) => w === newest || w.z < newest.z),
+          `${name} in front: ${JSON.stringify(at)}`,
+        );
+        before = at;
+      }
+      const offset = (title) => [at[title].left - home.left, at[title].top - home.top];
+      assert.deepEqual(offset("Thread One"), [0, 0], "the first in the panel's place");
+      assert.deepEqual(offset("Thread Two"), [380 + 12, 0], "the second beside it, 12px apart");
+      assert.deepEqual(offset("Thread Three"), [28, -28], "the row full: one cascade step, up and right");
+      assert.deepEqual(offset("Thread Four"), [28 + 380 + 12, -28], "then along that row");
+      // closing one moves nothing else
+      await browser.run(closeFront);
+      await sleep(600);
+      const after = await browser.run(WINDOWS);
+      for (const title of ["Thread One", "Thread Two", "Thread Three"])
+        assert.deepEqual([after[title].left, after[title].top], [at[title].left, at[title].top], `${title} stayed`);
+      await browser.run(tab("Thread Four"));
+      await sleep(900);
+
+      // pressed many times, windows stay under the bar's menus (z-index 70)
+      await browser.run(`() => {
       const ws = [...document.querySelectorAll(".chat-pop-copy")].filter((w) => !w.hidden);
       for (let i = 0; i < 40; i++) ws[i % ws.length].dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       return true;
     }`);
-    at = await browser.run(WINDOWS);
-    assert.ok(Math.max(...Object.values(at).map((w) => w.z)) < 70, `under the menus: ${JSON.stringify(at)}`);
+      at = await browser.run(WINDOWS);
+      assert.ok(Math.max(...Object.values(at).map((w) => w.z)) < 70, `under the menus: ${JSON.stringify(at)}`);
 
-    // This session opens in its own corner whatever is near it
-    const session = await browser.run(`() => {
+      // This session opens in its own corner whatever is near it
+      const session = await browser.run(`() => {
       document.querySelector("#threadsPageTab .thread-tab, #threadsPageTab button").click();
       const r = document.getElementById("chatPop").getBoundingClientRect();
       return { right: Math.round(innerWidth - r.right), hidden: document.getElementById("chatPop").hidden };
     }`);
-    assert.equal(session.hidden, false);
-    assert.ok(session.right <= 24, `in its corner: ${JSON.stringify(session)}`);
-    assert.deepEqual(browser.errors, [], "no page errors");
-  } finally {
-    browser?.close();
-    cli(["stop", "--port", String(port)], env);
-    await rm(temp, { recursive: true, force: true });
-  }
-});
+      assert.equal(session.hidden, false);
+      assert.ok(session.right <= 24, `in its corner: ${JSON.stringify(session)}`);
+      assert.deepEqual(browser.errors, [], "no page errors");
+    } finally {
+      browser?.close();
+      cli(["stop", "--port", String(port)], env);
+      await rm(temp, { recursive: true, force: true });
+    }
+  },
+);

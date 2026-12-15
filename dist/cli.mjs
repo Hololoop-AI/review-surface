@@ -7555,8 +7555,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       window.scrollTo(Number(msg.x) || 0, Number(msg.y) || 0);
     }
     if (msg.type === "review-surface:restoreReviewState") restoreReviewState(msg.state);
-    if (msg.type === "review-surface:revealElement")
-      revealElement(msg.selector, { text: String(msg.text || "") });
+    if (msg.type === "review-surface:revealElement") revealElement(msg.selector, { text: String(msg.text || "") });
     if (msg.type === "review-surface:outlineElement") {
       const el = msg.selector ? safeQuerySelector(msg.selector) : null;
       if (typeof msg.passage === "string") outlineNoteTarget(el, null, passageRange(el, msg.passage));

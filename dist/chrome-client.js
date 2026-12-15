@@ -6015,7 +6015,11 @@ function openChat(threadKey, how = {}) {
   // only for a thread on the page in the frame: another page's passage, or a host page's frame,
   // is not this page's to light (and the frame may be another site)
   if (!wasOpenHere && placed && listed && threadHere(thread) && !sessionData.hostUrl) {
-    postToFrame({ type: "review-surface:revealElement", selector: thread.anchor.selector, text: thread.anchor.text || "" });
+    postToFrame({
+      type: "review-surface:revealElement",
+      selector: thread.anchor.selector,
+      text: thread.anchor.text || "",
+    });
   }
   syncFooterPanel();
   markThreadSeen(thread);
@@ -6293,11 +6297,23 @@ function placeAnchoredCardIn(msg) {
     .filter((win) => win !== currentWindow && !win.el.classList.contains("full"))
     .map((win) => win.el.getBoundingClientRect())
     .filter((r) => r.width > 0)
-    .map((r) => ({ left: r.left - frameBox.left, top: r.top - frameBox.top, right: r.right - frameBox.left, bottom: r.bottom - frameBox.top }));
+    .map((r) => ({
+      left: r.left - frameBox.left,
+      top: r.top - frameBox.top,
+      right: r.right - frameBox.left,
+      bottom: r.bottom - frameBox.top,
+    }));
   if (otherWindows.length) {
     const content =
       msg.element && Number.isFinite(msg.element.left)
-        ? [{ left: msg.element.left, top: msg.element.top - 12, right: msg.element.right + 14, bottom: msg.element.bottom }]
+        ? [
+            {
+              left: msg.element.left,
+              top: msg.element.top - 12,
+              right: msg.element.right + 14,
+              bottom: msg.element.bottom,
+            },
+          ]
         : [];
     at = clearOfBoxes(at, width, height, [...otherWindows, ...content], {
       left: 12,
@@ -6413,7 +6429,9 @@ function makeRoomFor(el) {
       const onStep = (/** @type {number} */ k) =>
         [...at].find(
           ([other, b]) =>
-            other !== win && Math.abs(b.left - (spot.left + (k - 1) * stepX)) < 6 && Math.abs(b.top - (spot.top + (k - 1) * stepY)) < 6,
+            other !== win &&
+            Math.abs(b.left - (spot.left + (k - 1) * stepX)) < 6 &&
+            Math.abs(b.top - (spot.top + (k - 1) * stepY)) < 6,
         );
       /** @type {[ChatWindow, Box][]} */
       const chain = [];
@@ -6467,7 +6485,10 @@ window.addEventListener?.("resize", () => {
  */
 function nudge(win, by, to) {
   const back = { left: win.el.style.left, top: win.el.style.top };
-  win.state.nudges = [...(win.state.nudges || []), { by, back, to: { left: Math.round(to.left), top: Math.round(to.top) } }];
+  win.state.nudges = [
+    ...(win.state.nudges || []),
+    { by, back, to: { left: Math.round(to.left), top: Math.round(to.top) } },
+  ];
   glide(win.el);
   win.el.style.left = Math.round(to.left) + "px";
   win.el.style.top = Math.round(to.top) + "px";
@@ -6938,7 +6959,11 @@ function relightOpenCard() {
   const thread = listedThreads().find((candidate) => candidate.key === chatOf(front));
   if (!thread?.anchor?.selector || !threadHere(thread) || sessionData.hostUrl) return;
   tellActiveThread(thread.key);
-  postToFrame({ type: "review-surface:outlineElement", selector: thread.anchor.selector, passage: thread.anchor.text || "" });
+  postToFrame({
+    type: "review-surface:outlineElement",
+    selector: thread.anchor.selector,
+    passage: thread.anchor.text || "",
+  });
 }
 
 // ---- The chat window's transcript ----

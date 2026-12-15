@@ -1400,7 +1400,10 @@ export function createArtifactSdk(
    */
   function passageRange(el, text) {
     if (!(el instanceof Element) || !text) return null;
-    const flat = (/** @type {string} */ s) => String(s || "").trim().replace(/\s+/g, " ");
+    const flat = (/** @type {string} */ s) =>
+      String(s || "")
+        .trim()
+        .replace(/\s+/g, " ");
     const own = flat(/** @type {HTMLElement} */ (el).innerText || el.textContent || "");
     const said = flat(text);
     // the element's own text is sent cut at ELEMENT_TEXT_CUT (context()); the runner flattens its
@@ -3783,8 +3786,7 @@ export function createArtifactSdk(
       window.scrollTo(Number(msg.x) || 0, Number(msg.y) || 0);
     }
     if (msg.type === "review-surface:restoreReviewState") restoreReviewState(msg.state);
-    if (msg.type === "review-surface:revealElement")
-      revealElement(msg.selector, { text: String(msg.text || "") });
+    if (msg.type === "review-surface:revealElement") revealElement(msg.selector, { text: String(msg.text || "") });
     if (msg.type === "review-surface:outlineElement") {
       const el = msg.selector ? safeQuerySelector(msg.selector) : null;
       // a thread's passage: its words, or its element when it was started on the element
