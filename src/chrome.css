@@ -1881,9 +1881,12 @@ body.layout-gate-active iframe#artifact {
   animation: chat-pop-flash 0.8s ease;
 }
 @keyframes chat-pop-flash {
+  /* the same two shadows at every step, so only the ring changes and the drop shadow holds still */
   0%,
   100% {
-    box-shadow: var(--shadow-floating);
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--accent) 0%, transparent),
+      var(--shadow-floating);
   }
   30% {
     box-shadow:
@@ -1921,20 +1924,19 @@ body.layout-gate-active iframe#artifact {
     background: color-mix(in srgb, var(--accent) 7%, transparent);
   }
 }
-/* a thread window that went to a free place: its edge warms faintly, once (rounds 56-57: "a
-   looooot subtler" than the pinned window's flash) */
+/* a thread window that went to a free place: its own 1px border starts in the accent and fades to
+   its usual colour, once (rounds 56-58: "clean, modern, subtle, and friendly"). Nothing grows past
+   the window's edge, and the drop shadow is not animated: changing it made the shadow swell and
+   shrink, a ripple well outside the window and a second pulse. */
 .chat-pop.arrived {
-  animation: chat-pop-arrived 0.9s ease-out;
+  animation: chat-pop-arrived 0.7s ease-out;
 }
 @keyframes chat-pop-arrived {
-  0%,
-  100% {
-    box-shadow: var(--shadow-floating);
+  from {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
   }
-  25% {
-    box-shadow:
-      0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent),
-      var(--shadow-floating);
+  to {
+    border-color: var(--border-strong);
   }
 }
 @media (prefers-reduced-motion: reduce) {

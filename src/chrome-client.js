@@ -6515,9 +6515,9 @@ function glide(el) {
 }
 /**
  * A thread window opens in the panel's place; when that place is taken, it is the new window that
- * moves, never the ones already open: it goes to the first free place (gliding there, while
- * GLIDE_TO_FREE_PLACE is on) and its edge warms faintly for a moment, so the eye finds the window
- * just opened (driver, round 56: "Maybe the latest
+ * moves, never the ones already open: it appears straight in the first free place, no glide
+ * (driver, round 58: "we're going to be fine without the glide"), and its border starts in the
+ * accent and fades, so the eye finds the window just opened (driver, round 56: "Maybe the latest
  * opened one should be the one sliding out"). The free places are rows: the first row runs right
  * from the panel's place, side by side, 12px apart; when it is full the next row starts one
  * cascade step (28px) up and to the right of it and fills the same way, and so on (driver, round
@@ -6544,21 +6544,10 @@ function moveToFreePlace() {
   chatPop.style.right = "auto";
   chatPop.style.bottom = "auto";
   const el = chatPop;
-  if (GLIDE_TO_FREE_PLACE) {
-    // it shows where it was asked for first, then glides, so the move reads as this window's own
-    el.style.left = Math.round(home.left) + "px";
-    el.style.top = Math.round(home.top) + "px";
-    void el.offsetWidth;
-    glide(el);
-    freePlaceGoing.set(el, slot);
-  }
   el.style.left = slot.left + "px";
   el.style.top = slot.top + "px";
   replayClass(el, "arrived", 900);
 }
-// Round 57, an experiment the driver asked for: the new window appears straight in its free place,
-// with no glide from the panel's place. `true` brings the glide back.
-const GLIDE_TO_FREE_PLACE = false;
 /** Restarts a class animation on `el` and takes the class off after `ms`. @param {HTMLElement} el @param {string} name @param {number} ms */
 function replayClass(el, name, ms) {
   el.classList?.remove(name);
@@ -6569,13 +6558,11 @@ function replayClass(el, name, ms) {
 /** Where a window is, or is gliding to. @param {ChatWindow} win */
 function goingBox(win) {
   const r = win.el.getBoundingClientRect();
-  const going = win.el.classList.contains("gliding") ? goingTo(win) || freePlaceGoing.get(win.el) : null;
+  const going = win.el.classList.contains("gliding") ? goingTo(win) : null;
   const left = going ? going.left : r.left;
   const top = going ? going.top : r.top;
   return { left, top, right: left + r.width, bottom: top + r.height };
 }
-/** @type {WeakMap<HTMLElement, { left: number, top: number }>} where a window moving to a free place is going */
-const freePlaceGoing = new WeakMap();
 /**
  * The first free place for a window the size of `home`, row by row (see moveToFreePlace), or null.
  * A place is taken when a window sits on it, or covers a third of it from its own row or above;
