@@ -418,3 +418,49 @@ test("a message sent with files keeps them on its chat entry, and the conversati
     assert.deepEqual(mine.attachments, [{ id: attachment.id, name: "shot.png" }]);
   });
 });
+
+test("a message sent with files and no words shows in the conversation, named for what it carries", async () => {
+  await withSession(async ({ base, key }) => {
+    const send = (attachments) =>
+      fetch(`${base}/api/${key}/prompts`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: base },
+        body: JSON.stringify({
+          prompts: [{ prompt: "", tag: "message", text: "Freeform message", channel: "chat", attachments }],
+        }),
+      });
+    const picture = (await (await uploadImage(base, key, PNG_2x1)).json()).attachment;
+    const upload = await fetch(`${base}/api/${key}/attachments`, {
+      method: "POST",
+      headers: { "content-type": "text/plain", origin: base, "x-attachment-name": encodeURIComponent("notes.txt") },
+      body: "plain notes",
+    });
+    const file = (await upload.json()).attachment;
+    assert.equal((await send([{ id: picture.id, name: "shot.png" }])).status, 200);
+    assert.equal(
+      (
+        await send([
+          { id: picture.id, name: "shot.png" },
+          { id: file.id, name: "notes.txt" },
+        ])
+      ).status,
+      200,
+    );
+    const conversation = await (await fetch(`${base}/api/${key}/conversation`, { headers: { origin: base } })).json();
+    assert.deepEqual(
+      conversation.chat
+        .filter((entry) => entry.role === "user")
+        .map(({ text, attachments }) => ({ text, attachments })),
+      [
+        { text: "Image message", attachments: [{ id: picture.id, name: "shot.png" }] },
+        {
+          text: "File message",
+          attachments: [
+            { id: picture.id, name: "shot.png" },
+            { id: file.id, name: "notes.txt" },
+          ],
+        },
+      ],
+    );
+  });
+});

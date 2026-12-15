@@ -9838,9 +9838,569 @@ ${script}`;
 }
 
 // src/session-store.js
+import crypto5 from "node:crypto";
+import { appendFile as appendFile3, readFile as readFile5, realpath as realpath3, stat as stat4, writeFile as writeFile3 } from "node:fs/promises";
+import path8 from "node:path";
+
+// src/attachment-store.js
 import crypto4 from "node:crypto";
-import { appendFile as appendFile3, readFile as readFile4, realpath as realpath3, stat as stat3, writeFile as writeFile2 } from "node:fs/promises";
+import { chmod, mkdir as mkdir5, readdir, readFile as readFile4, rename as rename2, rm as rm2, stat as stat3, utimes, writeFile as writeFile2 } from "node:fs/promises";
 import path7 from "node:path";
+var KEY_RE2 = /^[0-9a-f]{16}$/;
+var ID_RE = /^[0-9a-f]{64}\.([a-z0-9]{1,8})$/;
+var MIME_BY_EXT = { png: "image/png", jpg: "image/jpeg", webp: "image/webp" };
+var FILE_MIME_BY_EXT = {
+  pdf: "application/pdf",
+  txt: "text/plain",
+  md: "text/markdown",
+  csv: "text/csv",
+  json: "application/json",
+  html: "text/html",
+  xml: "application/xml",
+  zip: "application/zip",
+  gif: "image/gif",
+  svg: "image/svg+xml"
+};
+function isImageAttachmentId(id) {
+  const ext = String(id || "").slice(String(id || "").lastIndexOf(".") + 1);
+  return Object.hasOwn(MIME_BY_EXT, ext);
+}
+function mimeOfId(id) {
+  const ext = String(id).slice(String(id).lastIndexOf(".") + 1);
+  return MIME_BY_EXT[ext] || FILE_MIME_BY_EXT[ext] || "application/octet-stream";
+}
+function fileExtension(name) {
+  const match = /\.([A-Za-z0-9]{1,8})$/.exec(String(name || ""));
+  const ext = match ? match[1].toLowerCase() : "bin";
+  if (Object.hasOwn(MIME_BY_EXT, ext) || ext === "jpeg" || ext === "meta" || ext === "tmp") return "bin";
+  return ext;
+}
+function printableBaseName(name) {
+  const base = String(name || "").split(/[\\/]/).pop() || "";
+  return [...base].filter((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127).join("").trim();
+}
+function cleanAttachmentName(name) {
+  return [...printableBaseName(name)].slice(0, 120).join("");
+}
+var DEFAULT_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+var DEFAULT_MAX_ATTACHMENTS_PER_PROMPT = 4;
+var DEFAULT_MAX_PROMPT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+var DEFAULT_ATTACHMENT_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
+var DEFAULT_MAX_ATTACHMENT_DISK_BYTES = 512 * 1024 * 1024;
+var ATTACHMENT_EVICTION_GRACE_MS = 60 * 60 * 1e3;
+var ATTACHMENT_FILE_MODE = 384;
+var ATTACHMENT_DIR_MODE = 448;
+var ATTACHMENT_ALLOC_BLOCK_BYTES = 4096;
+function allocatedBytes(logicalBytes) {
+  const n = Math.max(0, Number(logicalBytes) || 0);
+  return Math.max(1, Math.ceil(n / ATTACHMENT_ALLOC_BLOCK_BYTES)) * ATTACHMENT_ALLOC_BLOCK_BYTES;
+}
+var TEMP_FILE_RE = /\.\d+\.\d+\.tmp$/;
+var ATTACHMENT_TEMP_GRACE_MS = 5 * 60 * 1e3;
+var SIDECAR_ORPHAN_RE = /^([0-9a-f]{64}\.[a-z0-9]{1,8})\.meta$/;
+var temporaryFileId2 = 0;
+function isValidAttachmentKey(key) {
+  return KEY_RE2.test(String(key || ""));
+}
+function isValidAttachmentId(id) {
+  return ID_RE.test(String(id || ""));
+}
+function attachmentsDir(stateDir2, key) {
+  return path7.join(stateDir2, "attachments", String(key));
+}
+function attachmentFile(stateDir2, key, id) {
+  return path7.join(attachmentsDir(stateDir2, key), id);
+}
+function resolveAttachmentConfig(env = process.env) {
+  const maxDiskBytes = diskCapEnv(env.REVIEW_SURFACE_MAX_ATTACHMENT_DISK_MB);
+  return {
+    maxBytes: positiveIntEnv(env.REVIEW_SURFACE_MAX_ATTACHMENT_BYTES, DEFAULT_MAX_ATTACHMENT_BYTES),
+    maxPerPrompt: positiveIntEnv(env.REVIEW_SURFACE_MAX_ATTACHMENTS_PER_PROMPT, DEFAULT_MAX_ATTACHMENTS_PER_PROMPT),
+    maxPromptBytes: positiveIntEnv(env.REVIEW_SURFACE_MAX_PROMPT_ATTACHMENT_BYTES, DEFAULT_MAX_PROMPT_ATTACHMENT_BYTES),
+    ttlMs: durationEnv(env.REVIEW_SURFACE_ATTACHMENT_TTL_MS, DEFAULT_ATTACHMENT_TTL_MS),
+    maxDiskBytes,
+    // DERIVED from the disk budget, never a separate knob: the most stored objects
+    // the byte cap could ever admit is the budget divided by the minimum per-object
+    // charge (an image block + a sidecar block). Deriving it means the object bound
+    // can only agree with the byte cap, never contradict it - avoiding a second
+    // hand-picked constant that could drift out of sync.
+    maxObjects: maxDiskBytes == null ? null : Math.floor(maxDiskBytes / (2 * ATTACHMENT_ALLOC_BLOCK_BYTES)),
+    // Fixed safety window (not env-tunable), so the server's periodic sweep and the
+    // upload admission both refuse to cap-evict a just-written ready card.
+    evictionGraceMs: ATTACHMENT_EVICTION_GRACE_MS
+  };
+}
+function positiveIntEnv(raw, fallback) {
+  const trimmed = String(raw ?? "").trim();
+  if (trimmed === "") return fallback;
+  const value = Math.floor(Number(trimmed));
+  return Number.isFinite(value) && value >= 1 ? value : fallback;
+}
+function durationEnv(raw, fallback) {
+  const trimmed = String(raw ?? "").trim();
+  if (trimmed === "") return fallback;
+  if (trimmed === "0" || trimmed.toLowerCase() === "off") return null;
+  const value = Number(trimmed);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+function diskCapEnv(raw, fallback = DEFAULT_MAX_ATTACHMENT_DISK_BYTES) {
+  const trimmed = String(raw ?? "").trim();
+  if (trimmed === "") return fallback;
+  if (trimmed === "0" || trimmed.toLowerCase() === "off") return null;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value <= 0) return fallback;
+  const bytes = Math.floor(value * 1024 * 1024);
+  return bytes >= 1 ? bytes : fallback;
+}
+var ACCEPTED_IMAGE_MIME = ["image/png", "image/jpeg", "image/webp"];
+function detectImageType(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+  if (buffer[0] === 137 && buffer[1] === 80 && buffer[2] === 78 && buffer[3] === 71 && buffer[4] === 13 && buffer[5] === 10 && buffer[6] === 26 && buffer[7] === 10) {
+    return { mime: "image/png", ext: "png" };
+  }
+  if (buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255) {
+    return { mime: "image/jpeg", ext: "jpg" };
+  }
+  if (buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP") {
+    return { mime: "image/webp", ext: "webp" };
+  }
+  return null;
+}
+function imageDimensions(buffer, mime) {
+  if (!Buffer.isBuffer(buffer)) return null;
+  try {
+    if (mime === "image/png") return pngDimensions(buffer);
+    if (mime === "image/jpeg") return jpegDimensions(buffer);
+    if (mime === "image/webp") return webpDimensions(buffer);
+  } catch {
+    return null;
+  }
+  return null;
+}
+function pngDimensions(b) {
+  if (b.length < 24 || b.toString("ascii", 12, 16) !== "IHDR") return null;
+  return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
+}
+function jpegDimensions(b) {
+  const len = b.length;
+  let offset = 2;
+  while (offset + 1 < len) {
+    if (b[offset] !== 255) {
+      offset += 1;
+      continue;
+    }
+    let marker = b[offset + 1];
+    while (marker === 255 && offset + 2 < len) {
+      offset += 1;
+      marker = b[offset + 1];
+    }
+    offset += 2;
+    if (marker === 1 || marker === 216 || marker === 217 || marker >= 208 && marker <= 215) continue;
+    if (offset + 1 >= len) break;
+    const segmentLength = b.readUInt16BE(offset);
+    const isFrameHeader = marker >= 192 && marker <= 207 && marker !== 196 && marker !== 200 && marker !== 204;
+    if (isFrameHeader) {
+      if (offset + 7 >= len) break;
+      return { height: b.readUInt16BE(offset + 3), width: b.readUInt16BE(offset + 5) };
+    }
+    offset += segmentLength;
+  }
+  return null;
+}
+function webpDimensions(b) {
+  if (b.length < 25) return null;
+  const fourcc = b.toString("ascii", 12, 16);
+  if (fourcc === "VP8 " && b.length >= 30) {
+    return { width: b.readUInt16LE(26) & 16383, height: b.readUInt16LE(28) & 16383 };
+  }
+  if (fourcc === "VP8L") {
+    const b0 = b[21];
+    const b1 = b[22];
+    const b2 = b[23];
+    const b3 = b[24];
+    return {
+      width: 1 + ((b1 & 63) << 8 | b0),
+      height: 1 + ((b3 & 15) << 10 | b2 << 2 | (b1 & 192) >> 6)
+    };
+  }
+  if (fourcc === "VP8X" && b.length >= 30) {
+    return {
+      width: 1 + (b[24] | b[25] << 8 | b[26] << 16),
+      height: 1 + (b[27] | b[28] << 8 | b[29] << 16)
+    };
+  }
+  return null;
+}
+function buildMetadata(id, file, mime, bytes, dims, name = "") {
+  const image = isImageAttachmentId(id);
+  return {
+    id,
+    type: image ? "image" : "file",
+    path: file,
+    mime,
+    bytes,
+    width: dims?.width || 0,
+    height: dims?.height || 0,
+    ...name ? { name } : {}
+  };
+}
+async function readSidecarName(file) {
+  try {
+    const parsed = JSON.parse(await readFile4(sidecarPath(file), "utf8"));
+    return typeof parsed?.name === "string" ? cleanAttachmentName(parsed.name) : "";
+  } catch {
+    return "";
+  }
+}
+async function pathExists(file) {
+  try {
+    await stat3(file);
+    return true;
+  } catch (error) {
+    if (error && error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+function sidecarPath(file) {
+  return `${file}.meta`;
+}
+async function writeSidecar(file, serializedMeta) {
+  try {
+    await writeFileAtomically2(sidecarPath(file), serializedMeta);
+  } catch {
+  }
+}
+async function readSidecarDims(file) {
+  try {
+    const parsed = JSON.parse(await readFile4(sidecarPath(file), "utf8"));
+    const width = Number(parsed?.width);
+    const height = Number(parsed?.height);
+    if (Number.isFinite(width) && Number.isFinite(height) && (width > 0 || height > 0)) {
+      return { width, height };
+    }
+  } catch {
+  }
+  return null;
+}
+async function writeFileAtomically2(file, content) {
+  const temporary = `${file}.${process.pid}.${++temporaryFileId2}.tmp`;
+  try {
+    await writeFile2(temporary, content, { mode: ATTACHMENT_FILE_MODE });
+    await rename2(temporary, file);
+  } catch (error) {
+    await rm2(temporary, { force: true }).catch(() => {
+    });
+    throw error;
+  }
+}
+async function ensureAttachmentDir(stateDir2, key) {
+  const root = path7.join(stateDir2, "attachments");
+  const dir = attachmentsDir(stateDir2, key);
+  await mkdir5(dir, { recursive: true, mode: ATTACHMENT_DIR_MODE });
+  for (const target of [root, dir]) {
+    await chmod(target, ATTACHMENT_DIR_MODE).catch(() => {
+    });
+  }
+  return dir;
+}
+function statusError(message, statusCode) {
+  const error = Object.assign(new Error(message), { statusCode });
+  return error;
+}
+async function admitAttachmentCharge(stateDir2, newCharge, { ttlMs, maxDiskBytes, maxObjects, referenced, evictionGraceMs }) {
+  if (maxDiskBytes == null || newCharge <= 0) return true;
+  await sweepAttachments(stateDir2, {
+    ttlMs,
+    maxDiskBytes: Math.max(0, maxDiskBytes - newCharge),
+    maxObjects,
+    referenced,
+    evictionGraceMs
+  });
+  const committed = await committedChargedBytes(stateDir2);
+  return committed + newCharge <= maxDiskBytes;
+}
+async function writeAttachment(stateDir2, key, buffer, {
+  maxBytes = DEFAULT_MAX_ATTACHMENT_BYTES,
+  touchFile = utimes,
+  maxDiskBytes = null,
+  maxObjects = null,
+  ttlMs = null,
+  referenced = /* @__PURE__ */ new Set(),
+  evictionGraceMs = 0,
+  name = ""
+} = {}) {
+  if (!isValidAttachmentKey(key)) throw statusError(`invalid attachment session key: ${key}`, 400);
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw statusError("empty attachment upload", 400);
+  if (buffer.length > maxBytes) throw statusError(`attachment exceeds the ${maxBytes} byte limit`, 413);
+  const detected = detectImageType(buffer);
+  const displayName = cleanAttachmentName(name);
+  const ext = detected ? detected.ext : fileExtension(printableBaseName(name));
+  const type = detected || { mime: FILE_MIME_BY_EXT[ext] || "application/octet-stream", ext };
+  const id = `${crypto4.createHash("sha256").update(buffer).digest("hex")}.${type.ext}`;
+  const file = attachmentFile(stateDir2, key, id);
+  const dims = detected ? imageDimensions(buffer, type.mime) : null;
+  const sidecarContent = JSON.stringify({
+    v: 1,
+    mime: type.mime,
+    bytes: buffer.length,
+    width: dims?.width || 0,
+    height: dims?.height || 0,
+    ...displayName ? { name: displayName } : {}
+  });
+  const protectedRefs = new Set(referenced);
+  protectedRefs.add(`${key}/${id}`);
+  const admission = { ttlMs, maxDiskBytes, maxObjects, referenced: protectedRefs, evictionGraceMs };
+  const isNew = !await pathExists(file);
+  if (isNew) {
+    const newCharge = allocatedBytes(buffer.length) + allocatedBytes(sidecarContent.length);
+    if (!await admitAttachmentCharge(stateDir2, newCharge, admission)) {
+      throw statusError("attachment storage is full", 507);
+    }
+    await ensureAttachmentDir(stateDir2, key);
+    await writeFileAtomically2(file, buffer);
+    await writeSidecar(file, sidecarContent);
+  } else {
+    const now = /* @__PURE__ */ new Date();
+    try {
+      await touchFile(file, now, now);
+    } catch {
+      await writeFileAtomically2(file, buffer);
+    }
+    if (!await pathExists(sidecarPath(file))) {
+      if (await admitAttachmentCharge(stateDir2, allocatedBytes(sidecarContent.length), admission)) {
+        await writeSidecar(file, sidecarContent);
+      }
+    }
+  }
+  return buildMetadata(id, file, type.mime, buffer.length, dims, displayName);
+}
+async function resolveAttachment(stateDir2, key, id) {
+  if (!isValidAttachmentKey(key) || !isValidAttachmentId(id)) return null;
+  const file = attachmentFile(stateDir2, key, id);
+  let info;
+  try {
+    info = await stat3(file);
+  } catch (error) {
+    if (error && error.code === "ENOENT") return null;
+    throw error;
+  }
+  if (!info.isFile()) return null;
+  const mime = mimeOfId(id);
+  const image = isImageAttachmentId(id);
+  const dims = image ? await readSidecarDims(file) ?? await readDimensions(file, mime) : null;
+  return buildMetadata(id, file, mime, info.size, dims, await readSidecarName(file));
+}
+async function statAttachmentForServe(stateDir2, key, id) {
+  if (!isValidAttachmentKey(key) || !isValidAttachmentId(id)) return null;
+  const file = attachmentFile(stateDir2, key, id);
+  try {
+    const info = await stat3(file);
+    if (!info.isFile()) return null;
+  } catch (error) {
+    if (error && error.code === "ENOENT") return null;
+    throw error;
+  }
+  return {
+    file,
+    mime: mimeOfId(id),
+    image: isImageAttachmentId(id),
+    name: isImageAttachmentId(id) ? "" : await readSidecarName(file)
+  };
+}
+async function readDimensions(file, mime) {
+  try {
+    return imageDimensions(await readFile4(file), mime);
+  } catch {
+    return null;
+  }
+}
+async function removeAttachment(stateDir2, key, id) {
+  if (!isValidAttachmentKey(key) || !isValidAttachmentId(id)) return false;
+  const file = attachmentFile(stateDir2, key, id);
+  await rm2(sidecarPath(file), { force: true }).catch(() => {
+  });
+  try {
+    await rm2(file);
+    return true;
+  } catch (error) {
+    if (error && error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+async function listAttachments(stateDir2) {
+  const root = path7.join(stateDir2, "attachments");
+  const sessionDirs = await readdirSafe(root);
+  const files = [];
+  for (const dirent of sessionDirs) {
+    if (!dirent.isDirectory() || !isValidAttachmentKey(dirent.name)) continue;
+    const dir = path7.join(root, dirent.name);
+    for (const entry of await readdirSafe(dir)) {
+      if (!entry.isFile() || !isValidAttachmentId(entry.name)) continue;
+      const filePath = path7.join(dir, entry.name);
+      try {
+        const info = await stat3(filePath);
+        let sidecarBytes = 0;
+        try {
+          sidecarBytes = (await stat3(sidecarPath(filePath))).size;
+        } catch {
+        }
+        files.push({
+          key: dirent.name,
+          id: entry.name,
+          path: filePath,
+          bytes: info.size,
+          chargedBytes: allocatedBytes(info.size) + (sidecarBytes > 0 ? allocatedBytes(sidecarBytes) : 0),
+          mtimeMs: info.mtimeMs
+        });
+      } catch {
+      }
+    }
+  }
+  return files;
+}
+async function sweepAttachments(stateDir2, options = {}) {
+  const {
+    ttlMs = DEFAULT_ATTACHMENT_TTL_MS,
+    maxDiskBytes = null,
+    maxObjects = null,
+    referenced = /* @__PURE__ */ new Set(),
+    now = Date.now(),
+    // A freshly written attachment may be a "ready card" the user dropped into the
+    // composer but has not queued on a prompt yet, so it is unreferenced. Cap eviction
+    // otherwise deletes it out from under the imminent Send (unrecoverable not-found).
+    // Files younger than this grace are never cap-evicted; 0 disables the grace so the
+    // pure mechanism (and its tests) evict oldest-unreferenced regardless of age.
+    evictionGraceMs = 0
+  } = options;
+  const files = await listAttachments(stateDir2);
+  let deleted = 0;
+  let freedBytes = 0;
+  const survivors = [];
+  for (const file of files) {
+    const isReferenced = referenced.has(`${file.key}/${file.id}`);
+    const expired = ttlMs != null && now - file.mtimeMs > ttlMs;
+    if (!isReferenced && expired) {
+      if (await removeFile(file.path)) {
+        deleted += 1;
+        freedBytes += file.bytes;
+      } else {
+        survivors.push({ ...file, referenced: false });
+      }
+    } else {
+      survivors.push({ ...file, referenced: isReferenced });
+    }
+  }
+  let chargedTotal = survivors.reduce((sum, file) => sum + file.chargedBytes, 0);
+  let objectCount = survivors.length;
+  const evictOldestUnreferenced = async (overBudget) => {
+    const evictable = survivors.filter((file) => {
+      if (file.evicted || file.referenced) return false;
+      if (evictionGraceMs > 0 && now - file.mtimeMs < evictionGraceMs) return false;
+      return true;
+    }).sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const file of evictable) {
+      if (!overBudget()) break;
+      if (await removeFile(file.path)) {
+        file.evicted = true;
+        deleted += 1;
+        freedBytes += file.bytes;
+        chargedTotal -= file.chargedBytes;
+        objectCount -= 1;
+      }
+    }
+  };
+  if (maxDiskBytes != null) {
+    await evictOldestUnreferenced(() => chargedTotal > maxDiskBytes);
+  }
+  if (maxObjects != null) {
+    await evictOldestUnreferenced(() => objectCount > maxObjects);
+  }
+  const orphans = await reapOrphanFiles(stateDir2, now);
+  deleted += orphans.deleted;
+  freedBytes += orphans.freedBytes;
+  await pruneEmptyDirs(path7.join(stateDir2, "attachments"));
+  return { deleted, freedBytes };
+}
+async function committedChargedBytes(stateDir2) {
+  const root = path7.join(stateDir2, "attachments");
+  let total = 0;
+  for (const dirent of await readdirSafe(root)) {
+    if (!dirent.isDirectory() || !isValidAttachmentKey(dirent.name)) continue;
+    const dir = path7.join(root, dirent.name);
+    for (const entry of await readdirSafe(dir)) {
+      if (!entry.isFile()) continue;
+      try {
+        total += allocatedBytes((await stat3(path7.join(dir, entry.name))).size);
+      } catch {
+      }
+    }
+  }
+  return total;
+}
+async function reapOrphanFiles(stateDir2, now) {
+  const root = path7.join(stateDir2, "attachments");
+  let deleted = 0;
+  let freedBytes = 0;
+  for (const dirent of await readdirSafe(root)) {
+    if (!dirent.isDirectory() || !isValidAttachmentKey(dirent.name)) continue;
+    const dir = path7.join(root, dirent.name);
+    const entries = await readdirSafe(dir);
+    const present = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const filePath = path7.join(dir, entry.name);
+      const sidecarMatch = SIDECAR_ORPHAN_RE.exec(entry.name);
+      try {
+        if (TEMP_FILE_RE.test(entry.name)) {
+          const info = await stat3(filePath);
+          if (now - info.mtimeMs <= ATTACHMENT_TEMP_GRACE_MS) continue;
+          if (await removeFile(filePath)) {
+            deleted += 1;
+            freedBytes += info.size;
+          }
+        } else if (sidecarMatch && !present.has(sidecarMatch[1])) {
+          const info = await stat3(filePath);
+          if (await removeFile(filePath)) {
+            deleted += 1;
+            freedBytes += info.size;
+          }
+        }
+      } catch {
+      }
+    }
+  }
+  return { deleted, freedBytes };
+}
+async function readdirSafe(dir) {
+  try {
+    return await readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if (error && error.code === "ENOENT") return [];
+    throw error;
+  }
+}
+async function removeFile(file) {
+  await rm2(sidecarPath(file), { force: true }).catch(() => {
+  });
+  try {
+    await rm2(file, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function pruneEmptyDirs(root) {
+  for (const dirent of await readdirSafe(root)) {
+    if (!dirent.isDirectory()) continue;
+    const dir = path7.join(root, dirent.name);
+    try {
+      if ((await readdir(dir)).length === 0) await rm2(dir, { recursive: true, force: true });
+    } catch {
+    }
+  }
+}
+
+// src/session-store.js
 var MAX_PUSHED_NOTES = 50;
 var LAYOUT_WARNINGS_TARGET_TYPE = "layout-warnings";
 var MAX_ARTIFACT_FAILURES = 20;
@@ -9850,7 +10410,7 @@ var MAX_DELIVERED_ATTACHMENTS = 256;
 var SessionStore = class {
   constructor(file) {
     this.file = file;
-    this.journalFile = path7.join(path7.dirname(file), "feedback-journal.jsonl");
+    this.journalFile = path8.join(path8.dirname(file), "feedback-journal.jsonl");
     this.lock = new AsyncMutex();
     this.artifactLoads = /* @__PURE__ */ new Map();
     this.chromeLoadContexts = /* @__PURE__ */ new Map();
@@ -10015,9 +10575,9 @@ var SessionStore = class {
       }
     }
     session.layout_warnings = warnings;
-    const userMessages = restoring ? [] : acceptedPrompts.filter((prompt) => prompt.tag === "message" && prompt.prompt).map((prompt) => ({
+    const userMessages = restoring ? [] : acceptedPrompts.filter((prompt) => prompt.tag === "message" && (prompt.prompt || prompt.attachments?.length)).map((prompt) => ({
       role: "user",
-      text: prompt.prompt,
+      text: prompt.prompt || attachmentOnlyLabel(prompt.attachments),
       at: (/* @__PURE__ */ new Date()).toISOString(),
       // the files sent with it show under the message in the chat (driver, round 45)
       ...Array.isArray(prompt.attachments) && prompt.attachments.length ? { attachments: prompt.attachments.map((a) => ({ id: a.id, name: a.name || "" })) } : {}
@@ -10065,7 +10625,7 @@ var SessionStore = class {
   async readFeedbackJournal(key, { limit } = {}) {
     let raw;
     try {
-      raw = await readFile4(this.journalFile, "utf8");
+      raw = await readFile5(this.journalFile, "utf8");
     } catch (error) {
       if (
         /** @type {NodeJS.ErrnoException} */
@@ -10093,7 +10653,7 @@ var SessionStore = class {
       if (!session) {
         return null;
       }
-      const chromeLoadToken = crypto4.randomBytes(24).toString("base64url");
+      const chromeLoadToken = crypto5.randomBytes(24).toString("base64url");
       this.chromeLoadContexts.set(key, chromeLoadToken);
       const activeLoad = this.artifactLoads.get(key);
       return {
@@ -10142,7 +10702,7 @@ var SessionStore = class {
         return staleResult("out-of-order");
       }
       const artifactRevision = normalizeRevision(session.artifact_revision) + 1;
-      const artifactLoadToken = crypto4.randomBytes(24).toString("base64url");
+      const artifactLoadToken = crypto5.randomBytes(24).toString("base64url");
       this.artifactLoads.set(key, {
         artifactRevision,
         artifactLoadToken,
@@ -10452,7 +11012,7 @@ var SessionStore = class {
       const session = state.sessions[key];
       if (!session) return null;
       const note = {
-        id: "n" + crypto4.randomUUID().replaceAll("-", "").slice(0, 20),
+        id: "n" + crypto5.randomUUID().replaceAll("-", "").slice(0, 20),
         prompt,
         at: (/* @__PURE__ */ new Date()).toISOString()
       };
@@ -10540,7 +11100,7 @@ var SessionStore = class {
   }
   async readState() {
     try {
-      const raw = await readFile4(this.file, "utf8");
+      const raw = await readFile5(this.file, "utf8");
       const parsed = JSON.parse(raw);
       return { sessions: parsed.sessions || {} };
     } catch (error) {
@@ -10553,7 +11113,7 @@ var SessionStore = class {
   async readSnapshot() {
     let info;
     try {
-      info = await stat3(this.file);
+      info = await stat4(this.file);
     } catch (error) {
       if (error && error.code === "ENOENT") return deepFreeze({ sessions: {} });
       throw error;
@@ -10566,7 +11126,7 @@ var SessionStore = class {
   }
   async writeState(state) {
     this.#snapshot = null;
-    await writeFile2(this.file, `${JSON.stringify(state, null, 2)}
+    await writeFile3(this.file, `${JSON.stringify(state, null, 2)}
 `);
   }
 };
@@ -10578,14 +11138,14 @@ function deepFreeze(value) {
   return value;
 }
 async function canonicalFile(file) {
-  const absolute = path7.resolve(file);
+  const absolute = path8.resolve(file);
   return realpath3(absolute);
 }
 function normalizeDelivery(value) {
   return value === "push" || value === "poll" ? value : "";
 }
 function sessionKey(file) {
-  return crypto4.createHash("sha256").update(file).digest("hex").slice(0, 16);
+  return crypto5.createHash("sha256").update(file).digest("hex").slice(0, 16);
 }
 function normalizePrompt(prompt) {
   const normalized = {
@@ -10640,6 +11200,9 @@ function normalizeAttachmentRefs(value) {
   return { refs, malformed };
 }
 var MAX_REPORTED_ATTACHMENT_REJECTIONS = 4;
+function attachmentOnlyLabel(attachments) {
+  return attachments.every((attachment) => isImageAttachmentId(attachment.id)) ? "Image message" : "File message";
+}
 function boundAttachmentRefs(normalized, options) {
   const maxPerPrompt = Number.isFinite(options.maxPerPrompt) ? options.maxPerPrompt : Infinity;
   const malformed = normalized.flatMap((entry) => entry.malformed);
@@ -10756,564 +11319,6 @@ function normalizeTarget(target) {
   if (target.type === EXCALIDRAW_SCENE_TARGET_TYPE) return normalizeExcalidrawSceneTarget(target);
   if (target.type === LAYOUT_WARNINGS_TARGET_TYPE) return normalizeLayoutWarningsTarget(target);
   return JSON.parse(JSON.stringify(target));
-}
-
-// src/attachment-store.js
-import crypto5 from "node:crypto";
-import { chmod, mkdir as mkdir5, readdir, readFile as readFile5, rename as rename2, rm as rm2, stat as stat4, utimes, writeFile as writeFile3 } from "node:fs/promises";
-import path8 from "node:path";
-var KEY_RE2 = /^[0-9a-f]{16}$/;
-var ID_RE = /^[0-9a-f]{64}\.([a-z0-9]{1,8})$/;
-var MIME_BY_EXT = { png: "image/png", jpg: "image/jpeg", webp: "image/webp" };
-var FILE_MIME_BY_EXT = {
-  pdf: "application/pdf",
-  txt: "text/plain",
-  md: "text/markdown",
-  csv: "text/csv",
-  json: "application/json",
-  html: "text/html",
-  xml: "application/xml",
-  zip: "application/zip",
-  gif: "image/gif",
-  svg: "image/svg+xml"
-};
-function isImageAttachmentId(id) {
-  const ext = String(id || "").slice(String(id || "").lastIndexOf(".") + 1);
-  return Object.hasOwn(MIME_BY_EXT, ext);
-}
-function mimeOfId(id) {
-  const ext = String(id).slice(String(id).lastIndexOf(".") + 1);
-  return MIME_BY_EXT[ext] || FILE_MIME_BY_EXT[ext] || "application/octet-stream";
-}
-function fileExtension(name) {
-  const match = /\.([A-Za-z0-9]{1,8})$/.exec(String(name || ""));
-  const ext = match ? match[1].toLowerCase() : "bin";
-  if (Object.hasOwn(MIME_BY_EXT, ext) || ext === "jpeg" || ext === "meta" || ext === "tmp") return "bin";
-  return ext;
-}
-function printableBaseName(name) {
-  const base = String(name || "").split(/[\\/]/).pop() || "";
-  return [...base].filter((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127).join("").trim();
-}
-function cleanAttachmentName(name) {
-  return [...printableBaseName(name)].slice(0, 120).join("");
-}
-var DEFAULT_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-var DEFAULT_MAX_ATTACHMENTS_PER_PROMPT = 4;
-var DEFAULT_MAX_PROMPT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
-var DEFAULT_ATTACHMENT_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
-var DEFAULT_MAX_ATTACHMENT_DISK_BYTES = 512 * 1024 * 1024;
-var ATTACHMENT_EVICTION_GRACE_MS = 60 * 60 * 1e3;
-var ATTACHMENT_FILE_MODE = 384;
-var ATTACHMENT_DIR_MODE = 448;
-var ATTACHMENT_ALLOC_BLOCK_BYTES = 4096;
-function allocatedBytes(logicalBytes) {
-  const n = Math.max(0, Number(logicalBytes) || 0);
-  return Math.max(1, Math.ceil(n / ATTACHMENT_ALLOC_BLOCK_BYTES)) * ATTACHMENT_ALLOC_BLOCK_BYTES;
-}
-var TEMP_FILE_RE = /\.\d+\.\d+\.tmp$/;
-var ATTACHMENT_TEMP_GRACE_MS = 5 * 60 * 1e3;
-var SIDECAR_ORPHAN_RE = /^([0-9a-f]{64}\.[a-z0-9]{1,8})\.meta$/;
-var temporaryFileId2 = 0;
-function isValidAttachmentKey(key) {
-  return KEY_RE2.test(String(key || ""));
-}
-function isValidAttachmentId(id) {
-  return ID_RE.test(String(id || ""));
-}
-function attachmentsDir(stateDir2, key) {
-  return path8.join(stateDir2, "attachments", String(key));
-}
-function attachmentFile(stateDir2, key, id) {
-  return path8.join(attachmentsDir(stateDir2, key), id);
-}
-function resolveAttachmentConfig(env = process.env) {
-  const maxDiskBytes = diskCapEnv(env.REVIEW_SURFACE_MAX_ATTACHMENT_DISK_MB);
-  return {
-    maxBytes: positiveIntEnv(env.REVIEW_SURFACE_MAX_ATTACHMENT_BYTES, DEFAULT_MAX_ATTACHMENT_BYTES),
-    maxPerPrompt: positiveIntEnv(env.REVIEW_SURFACE_MAX_ATTACHMENTS_PER_PROMPT, DEFAULT_MAX_ATTACHMENTS_PER_PROMPT),
-    maxPromptBytes: positiveIntEnv(env.REVIEW_SURFACE_MAX_PROMPT_ATTACHMENT_BYTES, DEFAULT_MAX_PROMPT_ATTACHMENT_BYTES),
-    ttlMs: durationEnv(env.REVIEW_SURFACE_ATTACHMENT_TTL_MS, DEFAULT_ATTACHMENT_TTL_MS),
-    maxDiskBytes,
-    // DERIVED from the disk budget, never a separate knob: the most stored objects
-    // the byte cap could ever admit is the budget divided by the minimum per-object
-    // charge (an image block + a sidecar block). Deriving it means the object bound
-    // can only agree with the byte cap, never contradict it - avoiding a second
-    // hand-picked constant that could drift out of sync.
-    maxObjects: maxDiskBytes == null ? null : Math.floor(maxDiskBytes / (2 * ATTACHMENT_ALLOC_BLOCK_BYTES)),
-    // Fixed safety window (not env-tunable), so the server's periodic sweep and the
-    // upload admission both refuse to cap-evict a just-written ready card.
-    evictionGraceMs: ATTACHMENT_EVICTION_GRACE_MS
-  };
-}
-function positiveIntEnv(raw, fallback) {
-  const trimmed = String(raw ?? "").trim();
-  if (trimmed === "") return fallback;
-  const value = Math.floor(Number(trimmed));
-  return Number.isFinite(value) && value >= 1 ? value : fallback;
-}
-function durationEnv(raw, fallback) {
-  const trimmed = String(raw ?? "").trim();
-  if (trimmed === "") return fallback;
-  if (trimmed === "0" || trimmed.toLowerCase() === "off") return null;
-  const value = Number(trimmed);
-  return Number.isFinite(value) && value > 0 ? value : fallback;
-}
-function diskCapEnv(raw, fallback = DEFAULT_MAX_ATTACHMENT_DISK_BYTES) {
-  const trimmed = String(raw ?? "").trim();
-  if (trimmed === "") return fallback;
-  if (trimmed === "0" || trimmed.toLowerCase() === "off") return null;
-  const value = Number(trimmed);
-  if (!Number.isFinite(value) || value <= 0) return fallback;
-  const bytes = Math.floor(value * 1024 * 1024);
-  return bytes >= 1 ? bytes : fallback;
-}
-var ACCEPTED_IMAGE_MIME = ["image/png", "image/jpeg", "image/webp"];
-function detectImageType(buffer) {
-  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
-  if (buffer[0] === 137 && buffer[1] === 80 && buffer[2] === 78 && buffer[3] === 71 && buffer[4] === 13 && buffer[5] === 10 && buffer[6] === 26 && buffer[7] === 10) {
-    return { mime: "image/png", ext: "png" };
-  }
-  if (buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255) {
-    return { mime: "image/jpeg", ext: "jpg" };
-  }
-  if (buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP") {
-    return { mime: "image/webp", ext: "webp" };
-  }
-  return null;
-}
-function imageDimensions(buffer, mime) {
-  if (!Buffer.isBuffer(buffer)) return null;
-  try {
-    if (mime === "image/png") return pngDimensions(buffer);
-    if (mime === "image/jpeg") return jpegDimensions(buffer);
-    if (mime === "image/webp") return webpDimensions(buffer);
-  } catch {
-    return null;
-  }
-  return null;
-}
-function pngDimensions(b) {
-  if (b.length < 24 || b.toString("ascii", 12, 16) !== "IHDR") return null;
-  return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
-}
-function jpegDimensions(b) {
-  const len = b.length;
-  let offset = 2;
-  while (offset + 1 < len) {
-    if (b[offset] !== 255) {
-      offset += 1;
-      continue;
-    }
-    let marker = b[offset + 1];
-    while (marker === 255 && offset + 2 < len) {
-      offset += 1;
-      marker = b[offset + 1];
-    }
-    offset += 2;
-    if (marker === 1 || marker === 216 || marker === 217 || marker >= 208 && marker <= 215) continue;
-    if (offset + 1 >= len) break;
-    const segmentLength = b.readUInt16BE(offset);
-    const isFrameHeader = marker >= 192 && marker <= 207 && marker !== 196 && marker !== 200 && marker !== 204;
-    if (isFrameHeader) {
-      if (offset + 7 >= len) break;
-      return { height: b.readUInt16BE(offset + 3), width: b.readUInt16BE(offset + 5) };
-    }
-    offset += segmentLength;
-  }
-  return null;
-}
-function webpDimensions(b) {
-  if (b.length < 25) return null;
-  const fourcc = b.toString("ascii", 12, 16);
-  if (fourcc === "VP8 " && b.length >= 30) {
-    return { width: b.readUInt16LE(26) & 16383, height: b.readUInt16LE(28) & 16383 };
-  }
-  if (fourcc === "VP8L") {
-    const b0 = b[21];
-    const b1 = b[22];
-    const b2 = b[23];
-    const b3 = b[24];
-    return {
-      width: 1 + ((b1 & 63) << 8 | b0),
-      height: 1 + ((b3 & 15) << 10 | b2 << 2 | (b1 & 192) >> 6)
-    };
-  }
-  if (fourcc === "VP8X" && b.length >= 30) {
-    return {
-      width: 1 + (b[24] | b[25] << 8 | b[26] << 16),
-      height: 1 + (b[27] | b[28] << 8 | b[29] << 16)
-    };
-  }
-  return null;
-}
-function buildMetadata(id, file, mime, bytes, dims, name = "") {
-  const image = isImageAttachmentId(id);
-  return {
-    id,
-    type: image ? "image" : "file",
-    path: file,
-    mime,
-    bytes,
-    width: dims?.width || 0,
-    height: dims?.height || 0,
-    ...name ? { name } : {}
-  };
-}
-async function readSidecarName(file) {
-  try {
-    const parsed = JSON.parse(await readFile5(sidecarPath(file), "utf8"));
-    return typeof parsed?.name === "string" ? cleanAttachmentName(parsed.name) : "";
-  } catch {
-    return "";
-  }
-}
-async function pathExists(file) {
-  try {
-    await stat4(file);
-    return true;
-  } catch (error) {
-    if (error && error.code === "ENOENT") return false;
-    throw error;
-  }
-}
-function sidecarPath(file) {
-  return `${file}.meta`;
-}
-async function writeSidecar(file, serializedMeta) {
-  try {
-    await writeFileAtomically2(sidecarPath(file), serializedMeta);
-  } catch {
-  }
-}
-async function readSidecarDims(file) {
-  try {
-    const parsed = JSON.parse(await readFile5(sidecarPath(file), "utf8"));
-    const width = Number(parsed?.width);
-    const height = Number(parsed?.height);
-    if (Number.isFinite(width) && Number.isFinite(height) && (width > 0 || height > 0)) {
-      return { width, height };
-    }
-  } catch {
-  }
-  return null;
-}
-async function writeFileAtomically2(file, content) {
-  const temporary = `${file}.${process.pid}.${++temporaryFileId2}.tmp`;
-  try {
-    await writeFile3(temporary, content, { mode: ATTACHMENT_FILE_MODE });
-    await rename2(temporary, file);
-  } catch (error) {
-    await rm2(temporary, { force: true }).catch(() => {
-    });
-    throw error;
-  }
-}
-async function ensureAttachmentDir(stateDir2, key) {
-  const root = path8.join(stateDir2, "attachments");
-  const dir = attachmentsDir(stateDir2, key);
-  await mkdir5(dir, { recursive: true, mode: ATTACHMENT_DIR_MODE });
-  for (const target of [root, dir]) {
-    await chmod(target, ATTACHMENT_DIR_MODE).catch(() => {
-    });
-  }
-  return dir;
-}
-function statusError(message, statusCode) {
-  const error = Object.assign(new Error(message), { statusCode });
-  return error;
-}
-async function admitAttachmentCharge(stateDir2, newCharge, { ttlMs, maxDiskBytes, maxObjects, referenced, evictionGraceMs }) {
-  if (maxDiskBytes == null || newCharge <= 0) return true;
-  await sweepAttachments(stateDir2, {
-    ttlMs,
-    maxDiskBytes: Math.max(0, maxDiskBytes - newCharge),
-    maxObjects,
-    referenced,
-    evictionGraceMs
-  });
-  const committed = await committedChargedBytes(stateDir2);
-  return committed + newCharge <= maxDiskBytes;
-}
-async function writeAttachment(stateDir2, key, buffer, {
-  maxBytes = DEFAULT_MAX_ATTACHMENT_BYTES,
-  touchFile = utimes,
-  maxDiskBytes = null,
-  maxObjects = null,
-  ttlMs = null,
-  referenced = /* @__PURE__ */ new Set(),
-  evictionGraceMs = 0,
-  name = ""
-} = {}) {
-  if (!isValidAttachmentKey(key)) throw statusError(`invalid attachment session key: ${key}`, 400);
-  if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw statusError("empty attachment upload", 400);
-  if (buffer.length > maxBytes) throw statusError(`attachment exceeds the ${maxBytes} byte limit`, 413);
-  const detected = detectImageType(buffer);
-  const displayName = cleanAttachmentName(name);
-  const ext = detected ? detected.ext : fileExtension(printableBaseName(name));
-  const type = detected || { mime: FILE_MIME_BY_EXT[ext] || "application/octet-stream", ext };
-  const id = `${crypto5.createHash("sha256").update(buffer).digest("hex")}.${type.ext}`;
-  const file = attachmentFile(stateDir2, key, id);
-  const dims = detected ? imageDimensions(buffer, type.mime) : null;
-  const sidecarContent = JSON.stringify({
-    v: 1,
-    mime: type.mime,
-    bytes: buffer.length,
-    width: dims?.width || 0,
-    height: dims?.height || 0,
-    ...displayName ? { name: displayName } : {}
-  });
-  const protectedRefs = new Set(referenced);
-  protectedRefs.add(`${key}/${id}`);
-  const admission = { ttlMs, maxDiskBytes, maxObjects, referenced: protectedRefs, evictionGraceMs };
-  const isNew = !await pathExists(file);
-  if (isNew) {
-    const newCharge = allocatedBytes(buffer.length) + allocatedBytes(sidecarContent.length);
-    if (!await admitAttachmentCharge(stateDir2, newCharge, admission)) {
-      throw statusError("attachment storage is full", 507);
-    }
-    await ensureAttachmentDir(stateDir2, key);
-    await writeFileAtomically2(file, buffer);
-    await writeSidecar(file, sidecarContent);
-  } else {
-    const now = /* @__PURE__ */ new Date();
-    try {
-      await touchFile(file, now, now);
-    } catch {
-      await writeFileAtomically2(file, buffer);
-    }
-    if (!await pathExists(sidecarPath(file))) {
-      if (await admitAttachmentCharge(stateDir2, allocatedBytes(sidecarContent.length), admission)) {
-        await writeSidecar(file, sidecarContent);
-      }
-    }
-  }
-  return buildMetadata(id, file, type.mime, buffer.length, dims, displayName);
-}
-async function resolveAttachment(stateDir2, key, id) {
-  if (!isValidAttachmentKey(key) || !isValidAttachmentId(id)) return null;
-  const file = attachmentFile(stateDir2, key, id);
-  let info;
-  try {
-    info = await stat4(file);
-  } catch (error) {
-    if (error && error.code === "ENOENT") return null;
-    throw error;
-  }
-  if (!info.isFile()) return null;
-  const mime = mimeOfId(id);
-  const image = isImageAttachmentId(id);
-  const dims = image ? await readSidecarDims(file) ?? await readDimensions(file, mime) : null;
-  return buildMetadata(id, file, mime, info.size, dims, await readSidecarName(file));
-}
-async function statAttachmentForServe(stateDir2, key, id) {
-  if (!isValidAttachmentKey(key) || !isValidAttachmentId(id)) return null;
-  const file = attachmentFile(stateDir2, key, id);
-  try {
-    const info = await stat4(file);
-    if (!info.isFile()) return null;
-  } catch (error) {
-    if (error && error.code === "ENOENT") return null;
-    throw error;
-  }
-  return {
-    file,
-    mime: mimeOfId(id),
-    image: isImageAttachmentId(id),
-    name: isImageAttachmentId(id) ? "" : await readSidecarName(file)
-  };
-}
-async function readDimensions(file, mime) {
-  try {
-    return imageDimensions(await readFile5(file), mime);
-  } catch {
-    return null;
-  }
-}
-async function removeAttachment(stateDir2, key, id) {
-  if (!isValidAttachmentKey(key) || !isValidAttachmentId(id)) return false;
-  const file = attachmentFile(stateDir2, key, id);
-  await rm2(sidecarPath(file), { force: true }).catch(() => {
-  });
-  try {
-    await rm2(file);
-    return true;
-  } catch (error) {
-    if (error && error.code === "ENOENT") return false;
-    throw error;
-  }
-}
-async function listAttachments(stateDir2) {
-  const root = path8.join(stateDir2, "attachments");
-  const sessionDirs = await readdirSafe(root);
-  const files = [];
-  for (const dirent of sessionDirs) {
-    if (!dirent.isDirectory() || !isValidAttachmentKey(dirent.name)) continue;
-    const dir = path8.join(root, dirent.name);
-    for (const entry of await readdirSafe(dir)) {
-      if (!entry.isFile() || !isValidAttachmentId(entry.name)) continue;
-      const filePath = path8.join(dir, entry.name);
-      try {
-        const info = await stat4(filePath);
-        let sidecarBytes = 0;
-        try {
-          sidecarBytes = (await stat4(sidecarPath(filePath))).size;
-        } catch {
-        }
-        files.push({
-          key: dirent.name,
-          id: entry.name,
-          path: filePath,
-          bytes: info.size,
-          chargedBytes: allocatedBytes(info.size) + (sidecarBytes > 0 ? allocatedBytes(sidecarBytes) : 0),
-          mtimeMs: info.mtimeMs
-        });
-      } catch {
-      }
-    }
-  }
-  return files;
-}
-async function sweepAttachments(stateDir2, options = {}) {
-  const {
-    ttlMs = DEFAULT_ATTACHMENT_TTL_MS,
-    maxDiskBytes = null,
-    maxObjects = null,
-    referenced = /* @__PURE__ */ new Set(),
-    now = Date.now(),
-    // A freshly written attachment may be a "ready card" the user dropped into the
-    // composer but has not queued on a prompt yet, so it is unreferenced. Cap eviction
-    // otherwise deletes it out from under the imminent Send (unrecoverable not-found).
-    // Files younger than this grace are never cap-evicted; 0 disables the grace so the
-    // pure mechanism (and its tests) evict oldest-unreferenced regardless of age.
-    evictionGraceMs = 0
-  } = options;
-  const files = await listAttachments(stateDir2);
-  let deleted = 0;
-  let freedBytes = 0;
-  const survivors = [];
-  for (const file of files) {
-    const isReferenced = referenced.has(`${file.key}/${file.id}`);
-    const expired = ttlMs != null && now - file.mtimeMs > ttlMs;
-    if (!isReferenced && expired) {
-      if (await removeFile(file.path)) {
-        deleted += 1;
-        freedBytes += file.bytes;
-      } else {
-        survivors.push({ ...file, referenced: false });
-      }
-    } else {
-      survivors.push({ ...file, referenced: isReferenced });
-    }
-  }
-  let chargedTotal = survivors.reduce((sum, file) => sum + file.chargedBytes, 0);
-  let objectCount = survivors.length;
-  const evictOldestUnreferenced = async (overBudget) => {
-    const evictable = survivors.filter((file) => {
-      if (file.evicted || file.referenced) return false;
-      if (evictionGraceMs > 0 && now - file.mtimeMs < evictionGraceMs) return false;
-      return true;
-    }).sort((a, b) => a.mtimeMs - b.mtimeMs);
-    for (const file of evictable) {
-      if (!overBudget()) break;
-      if (await removeFile(file.path)) {
-        file.evicted = true;
-        deleted += 1;
-        freedBytes += file.bytes;
-        chargedTotal -= file.chargedBytes;
-        objectCount -= 1;
-      }
-    }
-  };
-  if (maxDiskBytes != null) {
-    await evictOldestUnreferenced(() => chargedTotal > maxDiskBytes);
-  }
-  if (maxObjects != null) {
-    await evictOldestUnreferenced(() => objectCount > maxObjects);
-  }
-  const orphans = await reapOrphanFiles(stateDir2, now);
-  deleted += orphans.deleted;
-  freedBytes += orphans.freedBytes;
-  await pruneEmptyDirs(path8.join(stateDir2, "attachments"));
-  return { deleted, freedBytes };
-}
-async function committedChargedBytes(stateDir2) {
-  const root = path8.join(stateDir2, "attachments");
-  let total = 0;
-  for (const dirent of await readdirSafe(root)) {
-    if (!dirent.isDirectory() || !isValidAttachmentKey(dirent.name)) continue;
-    const dir = path8.join(root, dirent.name);
-    for (const entry of await readdirSafe(dir)) {
-      if (!entry.isFile()) continue;
-      try {
-        total += allocatedBytes((await stat4(path8.join(dir, entry.name))).size);
-      } catch {
-      }
-    }
-  }
-  return total;
-}
-async function reapOrphanFiles(stateDir2, now) {
-  const root = path8.join(stateDir2, "attachments");
-  let deleted = 0;
-  let freedBytes = 0;
-  for (const dirent of await readdirSafe(root)) {
-    if (!dirent.isDirectory() || !isValidAttachmentKey(dirent.name)) continue;
-    const dir = path8.join(root, dirent.name);
-    const entries = await readdirSafe(dir);
-    const present = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
-    for (const entry of entries) {
-      if (!entry.isFile()) continue;
-      const filePath = path8.join(dir, entry.name);
-      const sidecarMatch = SIDECAR_ORPHAN_RE.exec(entry.name);
-      try {
-        if (TEMP_FILE_RE.test(entry.name)) {
-          const info = await stat4(filePath);
-          if (now - info.mtimeMs <= ATTACHMENT_TEMP_GRACE_MS) continue;
-          if (await removeFile(filePath)) {
-            deleted += 1;
-            freedBytes += info.size;
-          }
-        } else if (sidecarMatch && !present.has(sidecarMatch[1])) {
-          const info = await stat4(filePath);
-          if (await removeFile(filePath)) {
-            deleted += 1;
-            freedBytes += info.size;
-          }
-        }
-      } catch {
-      }
-    }
-  }
-  return { deleted, freedBytes };
-}
-async function readdirSafe(dir) {
-  try {
-    return await readdir(dir, { withFileTypes: true });
-  } catch (error) {
-    if (error && error.code === "ENOENT") return [];
-    throw error;
-  }
-}
-async function removeFile(file) {
-  await rm2(sidecarPath(file), { force: true }).catch(() => {
-  });
-  try {
-    await rm2(file, { force: true });
-    return true;
-  } catch {
-    return false;
-  }
-}
-async function pruneEmptyDirs(root) {
-  for (const dirent of await readdirSafe(root)) {
-    if (!dirent.isDirectory()) continue;
-    const dir = path8.join(root, dirent.name);
-    try {
-      if ((await readdir(dir)).length === 0) await rm2(dir, { recursive: true, force: true });
-    } catch {
-    }
-  }
 }
 
 // src/server.js
