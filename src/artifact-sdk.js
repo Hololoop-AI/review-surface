@@ -1320,8 +1320,8 @@ export function createArtifactSdk(
   // annotated text"). Redrawn on scroll, since the marks sit at the passage's screen position.
   /** @type {Range | null} */
   let noteRange = null;
-  function outlineNoteTarget(el, textTarget = null) {
-    const range = rangeFromTarget(textTarget);
+  function outlineNoteTarget(el, textTarget = null, givenRange = null) {
+    const range = givenRange || rangeFromTarget(textTarget);
     if (noteOutlined === el && !range && !noteRange) return;
     const was = noteOutlined;
     // With its passage found, only the words light up, not the box around them (driver, 8 Dec
@@ -1385,6 +1385,22 @@ export function createArtifactSdk(
     } catch {
       return null;
     }
+  }
+
+  /**
+   * A thread's passage as a Range: the words it was started on. Null when it was started on the
+   * element as a whole (its passage is then the start of the element's own text, cut where the
+   * Thread button cuts it) or the words cannot be found: the element is shown instead, as for a
+   * note on an element (driver, round 52: "the exact element that was selected ... be it text or
+   * the frame around it").
+   */
+  function passageRange(el, text) {
+    if (!(el instanceof Element) || !text) return null;
+    const flat = (/** @type {string} */ s) => String(s || "").trim().replace(/\s+/g, " ");
+    const own = flat(/** @type {HTMLElement} */ (el).innerText || el.textContent || "");
+    const said = flat(text);
+    if (own.startsWith(said) && said.length >= Math.min(own.length, 235)) return null;
+    return findTextRange(el, said);
   }
 
   /** The first place `text` appears inside one text node of `root`. */
@@ -2781,6 +2797,11 @@ export function createArtifactSdk(
     // how close to the bottom of what shows (a phone's keyboard) a box dragged by hand may go
     const DRAGGED_EDGE = 4;
     wireCardDrag();
+    // Where the box was last placed, so a box growing with what is typed grows from there (down, or
+    // up when it sits above its element) instead of being placed afresh: placed afresh, it jumped
+    // to another side once it no longer fitted where it was (driver, round 52).
+    /** @type {{ left: number, top: number, height: number, growsUp: boolean } | null} */
+    let placed = null;
     return positionCard;
 
     // The box is dragged by its heading, with a mouse or a finger. Its fields and buttons are
@@ -2847,7 +2868,7 @@ export function createArtifactSdk(
       card.addEventListener("lostpointercapture", endDrag);
     }
 
-    function positionCard() {
+    function positionCard(how = {}) {
       const gap = 12;
       const viewBottom = visibleFrameBottom();
       const viewTop = visibleFrameTop();
@@ -2920,7 +2941,10 @@ export function createArtifactSdk(
               : clampTop(rect.top - gap - height);
         }
       }
-      if (!draggedTo && viewWidth >= 640) {
+      if (how.keep && placed && !draggedTo) {
+        left = placed.left;
+        top = clampTop(placed.growsUp ? placed.top + placed.height - height : placed.top);
+      } else if (!draggedTo && viewWidth >= 640) {
         const clear = clearOfBoxes({ left, top }, width, height, chromeBoxes, {
           left: 12,
           top: viewTop + 12,
@@ -2932,6 +2956,7 @@ export function createArtifactSdk(
       }
       card.style.left = left + "px";
       card.style.top = top + "px";
+      placed = { left, top, height, growsUp: placed && how.keep ? placed.growsUp : top + height <= rect.top + 1 };
       replaceOpenNotePreview();
     }
   }
@@ -3288,7 +3313,7 @@ export function createArtifactSdk(
     // grows with what is typed (up to its max-height) instead of scrolling a line at a time
     const fitTextarea = () => {
       fitCardTextarea(textarea);
-      repositionActiveCard?.();
+      repositionActiveCard?.({ keep: true });
     };
     textarea.addEventListener("input", fitTextarea);
     if (typeof options.restoreText === "string") {
@@ -3754,8 +3779,12 @@ export function createArtifactSdk(
     if (msg.type === "review-surface:restoreReviewState") restoreReviewState(msg.state);
     if (msg.type === "review-surface:revealElement")
       revealElement(msg.selector, { text: String(msg.text || ""), scroll: msg.scroll !== false });
-    if (msg.type === "review-surface:outlineElement")
-      outlineNoteTarget(msg.selector ? safeQuerySelector(msg.selector) : null, msg.target || null);
+    if (msg.type === "review-surface:outlineElement") {
+      const el = msg.selector ? safeQuerySelector(msg.selector) : null;
+      // a thread's passage: its words, or its element when it was started on the element
+      if (typeof msg.passage === "string") outlineNoteTarget(el, null, passageRange(el, msg.passage));
+      else outlineNoteTarget(el, msg.target || null);
+    }
     if (msg.type === "review-surface:annotationMarkers") setNoteMarkers(msg.markers);
     if (msg.type === "review-surface:threadMarkers") setThreadMarkers(msg.markers);
     if (msg.type === "review-surface:activeThread") setActiveThread(String(msg.key || ""));
@@ -4530,7 +4559,7 @@ export function createArtifactSdk(
   function revealElement(selector, how = {}) {
     const element = selector === "html" ? document.documentElement : safeQuerySelector(selector);
     if (!(element instanceof Element)) return;
-    const target = (how.text && findTextRange(element, how.text)) || element;
+    const target = passageRange(element, how.text || "") || element;
     if (how.scroll !== false) element.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
     const root = ensureShadow();
     for (const el of [...root.querySelectorAll(".review-surface-reveal-marker")]) el.remove();

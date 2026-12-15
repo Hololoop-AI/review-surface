@@ -845,8 +845,14 @@ function hideSendHint() {
 function setMenuOpen(button, menu, open) {
   // a resized panel opens at its usual place and size next time (round 46)
   if (!open) resetPanelBox(menu);
+  const was = !menu.hidden;
   menu.hidden = !open;
   button.setAttribute("aria-expanded", String(open));
+  // the Queued panel opens in its own place: windows in the way glide aside, and back (round 52)
+  if (footerReady && menu === queueMenu && open !== was) {
+    if (open) makeRoomFor(queueMenu);
+    else stepBackFrom(queueMenu);
+  }
   syncFooterPanel();
   // a hidden window restarts its animations when shown: redraw an Undo's countdown from the time
   // actually left, rather than from the full six seconds
@@ -3771,7 +3777,7 @@ window.addEventListener("message", (event) => {
     typeof msg.key === "string" &&
     navigator.userActivation?.isActive !== false
   )
-    openChat(msg.key);
+    openChat(msg.key, { from: "marker" });
   if (msg.type === "review-surface:endSession" && usable(endButton)) endSession();
   if (msg.type === "review-surface:toggleAnnotationMode") toggleAnnotationMode();
   // Escape in the page with no box open
@@ -4770,10 +4776,10 @@ function setThreadsMenuOpen(open) {
   // opened, it is in front of every window; pinned windows it would cover step aside (round 49)
   if (open) {
     bringToFront(threadsWrap);
-    stepPinnedWindowsAside();
+    makeRoomFor(threadsMenu);
   } else {
     if (threadsWrap?.style) threadsWrap.style.zIndex = "";
-    stepPinnedWindowsBack();
+    stepBackFrom(threadsMenu);
   }
   // a hidden list runs no animation: drawn again on opening, an Undo's bar starts where its time
   // has got to, not from the beginning (driver, round 22; the Queued list does the same)
@@ -4810,14 +4816,9 @@ function threadItem(thread) {
     snippet.textContent = thread.last_agent_reply.text;
     item.appendChild(snippet);
   }
-  // a thread tied to a place opens there from the list too, beside its marker (driver, 12 Dec
-  // 2026: from the footer or the list it "usually overlaps the marker")
-  // picked from the panel, it opens in the panel's place (driver, round 50), and pinned windows that
+  // picked from the panel, it opens in the panel's place (driver, round 50), and windows that
   // stepped aside for the panel stay aside rather than slide back under it
-  item.onclick = () => {
-    for (const win of allChatWindows()) win.state.beforePanel = null;
-    openChat(thread.key, { fromPanel: true });
-  };
+  item.onclick = () => openChat(thread.key, { from: "panel" });
   row.appendChild(item);
   // Ending a thread happens here, where threads are managed: an icon button like the Queued
   // list's, and the same Undo - the thread ends only once its Undo has run out (driver, round 21).
@@ -4899,7 +4900,7 @@ function threadTab(thread) {
     if (open) {
       if (pinnedChats.has(thread.key)) raiseWindow(open);
       inWindow(open, closeChat);
-    } else openChat(thread.key);
+    } else openChat(thread.key, { from: "tab" });
   };
   return tab;
 }
@@ -5883,7 +5884,14 @@ wireChatAttachments({
 /** @type {"page" | "side" | "anchored"} */
 let chatPlacement = "page";
 
-/** @param {string} threadKey @param {{ fromPanel?: boolean }} [how] */
+/**
+ * Where it was opened from decides where a thread opens and how its passage shows (driver, round
+ * 52): from its marker on the page, as a card at its passage, the passage lit while it is open, as
+ * an annotation's marker lights its own; from the Threads panel or its footer tab, in the panel's
+ * place, the page brought to its passage and the passage boxed for a moment, as a queued
+ * annotation is when pressed.
+ * @param {string} threadKey @param {{ from?: "panel" | "tab" | "marker" }} [how]
+ */
 function openChat(threadKey, how = {}) {
   const thread = listedThreads().find((candidate) => candidate.key === threadKey);
   if (!thread) return;
@@ -5902,16 +5910,19 @@ function openChat(threadKey, how = {}) {
   const was = chatPopOpen() ? chatPlacement : "";
   // a whole-page thread opens like one from the Threads list, where its window was last left
   const placed = thread.anchor?.selector && !wholePageSelector(thread.anchor.selector);
-  chatPlacement = thread.pageChat ? "page" : placed && !how.fromPanel ? "anchored" : "side";
+  const listed = how.from === "panel" || how.from === "tab";
+  chatPlacement = thread.pageChat ? "page" : placed && !listed ? "anchored" : "side";
   // leaving a passage (another thread, or this one into the Threads window) unlights it
   if (was === "anchored" && (chatPlacement !== "anchored" || activeChat !== threadKey)) clearAnchorOutline();
   // A thread opened from a resized Threads panel takes the panel's place and size: the two share
   // one spot, so the box stays put and only what is in it changes (round 46).
   const panelBox = !threadsMenu.hidden && threadsMenu.style?.width ? threadsMenu.getBoundingClientRect() : null;
+  // the page is told first which thread is open, since that closes any annotation preview and its
+  // light: told after, it put out the passage's light the card had just asked for
+  if (chatPlacement === "anchored") tellActiveThread(thread.key);
   placeChat(thread);
   const inPanelsPlace = Boolean(panelBox && chatPlacement === "side" && !phoneLayout());
   if (inPanelsPlace) placeBox(chatPop, /** @type {DOMRect} */ (panelBox));
-  if (chatPlacement === "anchored") tellActiveThread(thread.key);
   stashChatDraft();
   // Full screen belongs to the window it was asked for: another chat opens at its own size, not
   // full screen because the last one was (driver, round 41).
@@ -5963,22 +5974,21 @@ function openChat(threadKey, how = {}) {
   if (thread.feed) feedKeep.set(thread.key, thread);
   chatPop.hidden = false;
   placeInfoButton();
+  // picked from the panel, it takes the panel's place: what stepped aside for the panel stays
+  // aside for it, until it closes
+  if (how.from === "panel")
+    for (const win of allChatWindows()) if (win.state.pushedBy?.by === threadsMenu) win.state.pushedBy.by = chatPop;
   setThreadsMenuOpen(false);
   threadsNewText.disabled = false;
   threadsNewText.placeholder = "Explore a side idea or clarify something...";
   // One footer popup at a time: the chat and the queue's drop-up share the corner above the footer.
   setMenuOpen(queueOpen, queueMenu, false);
-  // measured now it shows, and with the panels it replaces closed
-  if (!wasOpenHere && !how.fromPanel && chatPlacement !== "anchored") placeClearOfWindows();
-  // the passage a thread is about lights up for a moment, as a queued note's does when pressed
-  // (driver, round 51); the page is not scrolled for it
-  if (!wasOpenHere && placed) {
-    postToFrame({
-      type: "review-surface:revealElement",
-      selector: thread.anchor.selector,
-      text: thread.anchor.text || "",
-      scroll: false,
-    });
+  // in its own place, measured now it shows: windows in the way step aside (round 52)
+  if (!wasOpenHere && chatPlacement !== "anchored") makeRoomFor(chatPop);
+  // from the list or the footer, as a queued annotation pressed: the page goes to the passage and
+  // boxes it for a moment (round 52)
+  if (!wasOpenHere && placed && listed) {
+    postToFrame({ type: "review-surface:revealElement", selector: thread.anchor.selector, text: thread.anchor.text || "" });
   }
   syncFooterPanel();
   markThreadSeen(thread);
@@ -6047,22 +6057,9 @@ function locateAnchor(thread) {
     ...(thread.anchor.point ? { point: thread.anchor.point } : {}),
     ...(thread.anchor.center ? { center: thread.anchor.center } : {}),
   });
-  postToFrame({
-    type: "review-surface:outlineElement",
-    selector,
-    ...(text
-      ? {
-          target: {
-            type: "text-range",
-            text,
-            selector,
-            commonAncestorSelector: selector,
-            start: { selector, path: [-1], offset: 0 },
-            end: { selector, path: [-1], offset: 0 },
-          },
-        }
-      : {}),
-  });
+  // lit while the card is open, as an annotation's marker lights its own: the words it was started
+  // on, or the element when it was started on the element (round 52)
+  postToFrame({ type: "review-surface:outlineElement", selector, passage: text || "" });
 }
 function clearAnchorOutline() {
   postToFrame({ type: "review-surface:outlineElement", selector: "" });
@@ -6326,108 +6323,79 @@ function keepTypingFocusOnButtons(win) {
 keepTypingFocusOnButtons(chatPop);
 keepTypingFocusOnButtons(threadsMenu);
 /**
- * The Threads panel opens in a fixed place at the left, where a thread opened from it also opens,
- * so a pinned thread there would sit under it. While the panel is open such a window slides to the
- * panel's right, and slides back when it closes, unless it was moved meanwhile. Where there is no
- * room it stays, and whichever was pressed last is in front (driver, round 49: B first, and a mix
- * of B and C).
+ * A window opening in its own place takes it: the windows in the way glide aside to the nearest
+ * place that covers neither it nor another window, and glide back when it closes, unless they were
+ * moved meanwhile (driver, round 49 for the Threads panel; round 52: "Threads in the way of the
+ * this session window, should move out of the way like they do for the threads panel" and "The
+ * permanent buttons in the footer should always open their windows in the default location").
+ * Where there is no such place a window stays, under the new one. This session is never moved: it
+ * keeps its corner.
+ * @param {HTMLElement} el
  */
-function stepPinnedWindowsAside() {
-  if (phoneLayout() || !threadsMenu.getBoundingClientRect) return;
-  const panel = threadsMenu.getBoundingClientRect();
+function makeRoomFor(el) {
+  if (phoneLayout() || !el?.getBoundingClientRect) return;
+  const target = el.getBoundingClientRect();
+  if (!(target.width > 0)) return;
+  const view = { left: DRAG_EDGE, top: dragTop(), right: (window.innerWidth || 0) - DRAG_EDGE, bottom: windowFloor() };
+  /** @typedef {{ left: number, top: number, right: number, bottom: number }} Box */
+  /** @type {Map<ChatWindow, Box>} where each window is, or is going */
+  const at = new Map();
   for (const win of openChatWindows()) {
-    if (!pinnedChats.has(chatOf(win)) || win.el.classList.contains("full")) continue;
-    const box = win.el.getBoundingClientRect();
-    const covered =
-      box.left < panel.right && box.right > panel.left && box.top < panel.bottom && box.bottom > panel.top;
-    if (!covered) continue;
-    const left = panel.right + DRAG_EDGE;
-    if (left + box.width > (window.innerWidth || 0) - DRAG_EDGE) continue;
-    win.state.beforePanel = {
+    if (win.el === el || win.el.classList.contains("full")) continue;
+    const r = win.el.getBoundingClientRect();
+    if (r.width > 0) at.set(win, { left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+  }
+  for (const [win, box] of at) {
+    if (win === pageWindow) continue;
+    const inTheWay =
+      box.left < target.right && box.right > target.left && box.top < target.bottom && box.bottom > target.top;
+    if (!inTheWay) continue;
+    const width = box.right - box.left;
+    const height = box.bottom - box.top;
+    const others = [target, ...[...at].filter(([other]) => other !== win).map(([, b]) => b)];
+    const from = { left: box.left, top: box.top };
+    const spot = clearOfBoxes(from, width, height, others, view);
+    if (spot === from) continue;
+    win.state.pushedBy = {
+      by: el,
       left: win.el.style.left,
       top: win.el.style.top,
       right: win.el.style.right,
       bottom: win.el.style.bottom,
-      steppedTo: left,
+      steppedTo: { left: Math.round(spot.left), top: Math.round(spot.top) },
     };
     glide(win.el);
-    win.el.style.left = Math.round(left) + "px";
-    win.el.style.top = Math.round(box.top) + "px";
+    win.el.style.left = Math.round(spot.left) + "px";
+    win.el.style.top = Math.round(spot.top) + "px";
     win.el.style.right = "auto";
     win.el.style.bottom = "auto";
+    at.set(win, { left: spot.left, top: spot.top, right: spot.left + width, bottom: spot.top + height });
   }
 }
-function stepPinnedWindowsBack() {
+/** The windows that stepped aside for `el` glide back, now it has closed. @param {HTMLElement} el */
+function stepBackFrom(el) {
   for (const win of allChatWindows()) {
-    const before = win.state.beforePanel;
-    if (!before) continue;
-    win.state.beforePanel = null;
-    // moved by hand while the panel was open: it stays where it was put
-    if (parseFloat(win.el.style.left) !== Math.round(before.steppedTo)) continue;
+    const pushed = win.state.pushedBy;
+    if (!pushed || pushed.by !== el) continue;
+    win.state.pushedBy = null;
+    if (win.el.hidden) continue;
+    // moved by hand meanwhile: it stays where it was put
+    if (
+      Math.round(parseFloat(win.el.style.left)) !== pushed.steppedTo.left ||
+      Math.round(parseFloat(win.el.style.top)) !== pushed.steppedTo.top
+    )
+      continue;
     glide(win.el);
-    win.el.style.left = before.left;
-    win.el.style.top = before.top;
-    win.el.style.right = before.right;
-    win.el.style.bottom = before.bottom;
+    win.el.style.left = pushed.left;
+    win.el.style.top = pushed.top;
+    win.el.style.right = pushed.right;
+    win.el.style.bottom = pushed.bottom;
   }
 }
 /** A window that moves by itself glides there, so the eye can follow it. @param {HTMLElement} el */
 function glide(el) {
   el.classList?.add("gliding");
   setTimeout(() => el.classList?.remove("gliding"), 260);
-}
-/**
- * A window opening where another already is goes beside it instead: the nearest place in view that
- * covers no other window, 12px apart (driver, round 51: "windows should always default to
- * attempting to avoid overlap with one another"). With no such place, a thread window cascades
- * from its usual place (round 49), 28px right and down per window already there, at its usual
- * width and a little shorter, its bottom on the footer; a window moved away from its spot no longer
- * counts as being there (round 51). This session, with no room, stays in its corner, in front.
- */
-function placeClearOfWindows() {
-  if (phoneLayout() || !chatPop.style || !chatPop.getBoundingClientRect || chatPop.classList.contains("full")) return;
-  const others = openChatWindows()
-    .filter((win) => win !== currentWindow && !win.el.classList.contains("full"))
-    .map((win) => win.el.getBoundingClientRect())
-    .filter((r) => r.width > 0);
-  const box = chatPop.getBoundingClientRect();
-  if (!others.length || !(box.width > 0)) return;
-  const gap = 12;
-  const at = { left: box.left, top: box.top };
-  /** @param {{ left: number, top: number }} p */
-  const covers = (p) =>
-    others.some(
-      (o) =>
-        p.left < o.right + gap && p.left + box.width > o.left - gap && p.top < o.bottom + gap && p.top + box.height > o.top - gap,
-    );
-  if (!covers(at)) return;
-  const view = { left: DRAG_EDGE, top: dragTop(), right: (window.innerWidth || 0) - DRAG_EDGE, bottom: windowFloor() };
-  const clear = clearOfBoxes(at, box.width, box.height, others, view);
-  if (clear !== at && !covers(clear)) {
-    placeBox(chatPop, /** @type {any} */ ({ left: clear.left, top: clear.top, width: box.width, height: box.height }));
-    return;
-  }
-  if (chatPlacement !== "side") return;
-  const step = 28;
-  const taken = (/** @type {number} */ left, /** @type {number} */ top) =>
-    others.some((o) => Math.abs(o.left - left) < 6 && Math.abs(o.top - top) < 6);
-  let k = 1;
-  while (
-    taken(box.left + k * step, box.top + k * step) &&
-    box.left + (k + 1) * step + box.width <= view.right &&
-    box.height - (k + 1) * step >= RESIZE_MIN_H
-  )
-    k += 1;
-  const height = Math.max(RESIZE_MIN_H, box.height - k * step);
-  placeBox(
-    chatPop,
-    /** @type {any} */ ({
-      left: Math.min(box.left + k * step, view.right - box.width),
-      top: box.bottom - height,
-      width: box.width,
-      height,
-    }),
-  );
 }
 /** "‹ Threads" in a thread window. */
 function backToThreads() {
@@ -6734,6 +6702,8 @@ function closeChat(force) {
     if (chatPlacement === "anchored") clearAnchorOutline();
   }
   chatPop.hidden = true;
+  currentWindow.state.pushedBy = null;
+  stepBackFrom(chatPop);
   if (chatPopMore) chatPopMore.hidden = true;
   stopTyping(chatPopInput);
   // the explanation closes with its window, so it opens again without it (driver, round 23)

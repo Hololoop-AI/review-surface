@@ -6747,7 +6747,7 @@ test("a side thread opens in the Threads window's place, with a way back to the 
 
 // Driver, 8 Dec 2026: a thread started from the annotation box opens by default as a card at its
 // element, and can move into the Threads window and back ("graceful redundancy").
-test("a thread started on a passage opens as a card at it, from its tab or the list, and its marker is highlighted", async () => {
+test("a passage thread opens as a card at it from its marker, and in the panel's place from its tab or the list", async () => {
   const anchored = footerThread({
     key: "t1",
     title: "Thread: why",
@@ -6757,24 +6757,36 @@ test("a thread started on a passage opens as a card at it, from its tab or the l
   await flushPromises();
   const [tab] = chrome.element("threadsTabs").children;
   assert.equal(tab.children[0].textContent, "Thread: why", "no mark on its tab (driver, 10 Dec 2026)");
-  tab.onclick();
+  // from its marker, as an annotation's marker: a card at its passage, the passage lit while open
+  chrome.sendFrameMessage({ type: "review-surface:openThread", key: "t1" });
   const pop = chrome.element("chatPop");
   assert.equal(pop.classList.contains("anchored"), true);
   assert.equal(pop.classList.contains("placing"), true, "unseen until the page says where its place is");
   const asked = chrome.postedToFrame.filter((m) => m.type === "review-surface:locateAnchor").at(-1);
   assert.deepEqual([asked.selector, asked.text], ["p#x", "Clinic B includes aftercare"]);
   const lit = chrome.postedToFrame.filter((m) => m.type === "review-surface:outlineElement").at(-1);
-  assert.equal(lit.target.text, "Clinic B includes aftercare", "its passage is lit");
+  assert.equal(lit.passage, "Clinic B includes aftercare", "its passage is lit, as an annotation's");
+  const reveals = () => chrome.postedToFrame.filter((m) => m.type === "review-surface:revealElement");
+  assert.equal(reveals().length, 0, "not the queued annotation's box: that is for the list and the footer");
   const active = () => chrome.postedToFrame.filter((m) => m.type === "review-surface:activeThread").at(-1)?.key;
   assert.equal(active(), "t1", "its marker is highlighted while it is open");
   chrome.element("chatPopClose").onclick();
   assert.equal(active(), "", "and no longer once it closes");
-  // from the list, it opens in the list's place (driver, round 50, replacing 12 Dec 2026's "at its
-  // place too"): picked from the panel, it takes the panel's place
+  // from its footer tab (round 52) or the list (round 50): in the panel's place, and the page goes
+  // to its passage and boxes it for a moment, as a queued annotation pressed
+  tab.onclick();
+  assert.equal(pop.classList.contains("side"), true);
+  assert.equal(pop.classList.contains("anchored"), false);
+  assert.deepEqual(
+    [reveals().at(-1)?.selector, reveals().at(-1)?.text, reveals().at(-1)?.scroll],
+    ["p#x", "Clinic B includes aftercare", undefined],
+  );
+  chrome.element("chatPopClose").onclick();
   chrome.element("threadsButton").onclick();
   chrome.element("threadsList").children[0].children[0].onclick();
   assert.equal(pop.classList.contains("side"), true);
   assert.equal(pop.classList.contains("anchored"), false);
+  assert.equal(reveals().length, 2);
 });
 
 test("an agent's question waits in the footer unread, opens as a chat, and the reply answers it", async () => {
@@ -9017,7 +9029,7 @@ test("an anchored card is placed by the annotation box's rules, and a card moved
   chrome.element("artifact").getBoundingClientRect = () => ({ left: 0, top: 50, width: 1200, height: 700 });
   const pop = chrome.element("chatPop");
   const place = (rect, point = null) => {
-    chrome.element("threadsTabs").children[0].onclick();
+    chrome.sendFrameMessage({ type: "review-surface:openThread", key: "t1" });
     const { id } = chrome.postedToFrame.filter((m) => m.type === "review-surface:locateAnchor").at(-1);
     chrome.sendFrameMessage({ type: "review-surface:anchorLocated", id, rect, point, view: { top: 0, bottom: 700 } });
     return { left: parseFloat(pop.style.left), top: parseFloat(pop.style.top) };
