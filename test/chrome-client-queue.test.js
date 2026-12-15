@@ -347,6 +347,9 @@ async function createChromeHarness({
     "chatPopSend",
   ])
     element("chatPop").appendChild(element(part));
+  // as the served page marks its toggles
+  element("chatPopFull").setAttribute("aria-pressed", "false");
+  element("chatPopPin").setAttribute("aria-pressed", "false");
   element("queueMenu").hidden = true;
   element("threadModal").hidden = true;
   element("hostBell").hidden = true;
@@ -563,13 +566,17 @@ async function createChromeHarness({
     return match ? decodeURIComponent(match[1]) : "";
   }
 
+  /** The copied window made for `chatKey`, or null before one is. @param {string} chatKey */
+  function chatWindow(chatKey) {
+    return element("body").children.find((child) => child.dataset?.chatKey === chatKey) || null;
+  }
   /**
    * A part of the chat window showing `chatKey`, by the id This session's window gives it
    * ("chatPop" for the window itself): a thread's or run question's window is its own copy.
    * @param {string} chatKey @param {string} part
    */
   function chatWindowPart(chatKey, part) {
-    const win = element("body").children.find((child) => child.dataset?.chatKey === chatKey);
+    const win = chatWindow(chatKey);
     assert.ok(win, `a chat window for ${chatKey}`);
     if (part === "chatPop") return win;
     const found = win.querySelector(`[data-part="${part}"]`);
@@ -579,6 +586,7 @@ async function createChromeHarness({
 
   return {
     element,
+    chatWindow,
     chatWindowPart,
     frame,
     postedToFrame,
@@ -6934,7 +6942,12 @@ test("an agent's question waits in the footer unread, opens as a chat, and the r
   });
   chrome.setDocumentHidden(true);
   live.listeners.get("threads")({ data: JSON.stringify({ threads: [footerThread({ key: "t0" }), question] }) });
-  assert.equal(chrome.element("chatPop").hidden, true, "an agent's message does not take over the screen");
+  assert.equal(
+    Boolean(chrome.chatWindow("q1") && !chrome.chatWindow("q1").hidden),
+    false,
+    "an agent's message does not take over the screen",
+  );
+  assert.equal(chrome.element("chatPop").hidden, true, "nor This session's window");
   assert.equal(chrome.notifications.at(-1)?.title, "Which store?");
   chrome.setDocumentHidden(false);
   assert.equal(
@@ -7785,11 +7798,21 @@ test("a thread's unsent files stay with that thread: another thread shows none a
 
   await openTab("t2");
   assert.equal(chips(), "", "the second thread shows none of the first's files");
+  assert.match(
+    chrome.chatWindowPart("t1", "chatPopAttachments").innerHTML,
+    /plan\.pdf/,
+    "the first thread keeps its file in its own window while the second is in front",
+  );
   finishRead();
   await flushPromises();
   await flushPromises();
   assert.deepEqual(uploads, ["/api/t1/attachments"], "stored under the thread it was attached in");
   assert.equal(chips(), "", "and finishing the upload does not draw it into the open thread");
+  assert.match(
+    chrome.chatWindowPart("t1", "chatPopAttachments").innerHTML,
+    /chat-attachment-ready/,
+    "it is drawn ready in the first thread's own window",
+  );
   await send("a question for the second thread");
   assert.deepEqual(posts, [{ target: "/api/t2/prompts", attachments: undefined }]);
 
@@ -9531,6 +9554,7 @@ test("thinking at the end stops reading as live as soon as the agent's turn is s
 // then shrank it. Full screen belongs to the window it was asked for.
 test("another chat window opens at its own size, not full screen because the last one was", async () => {
   const chrome = await createChromeHarness({
+    viewportWidth: 1200,
     initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
     fetchImpl: async (url) =>
       String(url) === "/api/t1/conversation"
@@ -9543,12 +9567,17 @@ test("another chat window opens at its own size, not full screen because the las
     .children.find((child) => child.dataset.threadKey === "t1")
     .onclick();
   await flushPromises();
-  chrome.element("chatPopFull").onclick();
-  assert.equal(chrome.element("chatPop").classList.contains("full"), true, "the thread is full screen");
+  chrome.chatWindowPart("t1", "chatPopFull").onclick();
+  assert.equal(chrome.chatWindowPart("t1", "chatPop").classList.contains("full"), true, "the thread is full screen");
   chrome.element("threadsPageTab").children[0].onclick();
   await flushPromises();
   assert.equal(chrome.element("chatPop").classList.contains("full"), false, "This session opens at its own size");
   assert.equal(chrome.element("chatPopFull").getAttribute("aria-pressed"), "false");
+  assert.equal(
+    chrome.chatWindowPart("t1", "chatPop").classList.contains("full"),
+    true,
+    "and the thread stays full screen in its own window",
+  );
   chrome.element("chatPopFull").onclick();
   assert.equal(chrome.element("chatPop").classList.contains("full"), true, "and its button makes it full screen");
 });
@@ -9644,8 +9673,8 @@ test("a side thread's window opens in its own place, and the position an older c
     .children.find((child) => child.dataset.threadKey === "t1")
     .onclick();
   await flushPromises();
-  assert.equal(chrome.element("chatPop").style.left || "", "", "it opens where the CSS puts it");
-  assert.equal(chrome.element("chatPop").style.top || "", "");
+  assert.equal(chrome.chatWindowPart("t1", "chatPop").style.left || "", "", "it opens where the CSS puts it");
+  assert.equal(chrome.chatWindowPart("t1", "chatPop").style.top || "", "");
 });
 
 // Driver, round 45: the files sent with a message show under it in the chat window.
@@ -9699,8 +9728,7 @@ test("on a phone, pressing a button in the chat window while typing keeps the te
   await flushPromises();
   chrome.element("threadsPageTab").children[0].onclick();
   await flushPromises();
-  // in the page the box is inside the window; the harness's elements are flat
-  chrome.element("chatPopInput").parentElement = chrome.element("chatPop");
+  // the box is inside the window, in the page as in the harness
   chrome.element("chatPopInput").dispatch("focus", {});
   let prevented = false;
   const send = chrome.element("chatPopSend");
@@ -9871,7 +9899,7 @@ test("a redraw that brings nothing new leaves the view where it is, even close t
     .onclick();
   await flushPromises();
   await flushPromises();
-  const log = chrome.element("chatPopLog");
+  const log = chrome.chatWindowPart("t1", "chatPopLog");
   log.scrollHeight = 1000;
   log.clientHeight = 300;
   log.scrollTop = 670; // 30px from the end: where a placed reply can end
@@ -9919,4 +9947,156 @@ test("a chat window closed and opened again, with nothing new, opens on the newe
   await open();
   assert.equal(chrome.chatWindowPart("t1", "chatPop").hidden, false, "the window is open again");
   assert.equal(log.scrollTop, 1000, "at the end, not the top of the conversation");
+});
+
+// Several chat windows at once: each acts on its own, whichever is in front.
+const openTabOf = (chrome, key) =>
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === key)
+    .onclick();
+
+test("Escape closes the chat window in front that can close, and only that one", async () => {
+  const chrome = await createChromeHarness({
+    viewportWidth: 1200,
+    initialThreads: [
+      footerThread({ key: "t1", title: "Thread: one", updated_at: "2026-11-03T05:00:00.000Z" }),
+      footerThread({ key: "t2", title: "Thread: two", updated_at: "2026-11-03T04:00:00.000Z" }),
+    ],
+    fetchImpl: async (url) =>
+      String(url).endsWith("/conversation")
+        ? { ok: true, json: async () => ({ title: "", status: "open", chat: [] }) }
+        : { ok: true, json: async () => ({}) },
+  });
+  await flushPromises();
+  const shown = (key) => !chrome.chatWindowPart(key, "chatPop").hidden;
+  openTabOf(chrome, "t1");
+  openTabOf(chrome, "t2");
+  await flushPromises();
+  assert.deepEqual([shown("t1"), shown("t2")], [true, true], "both open side by side");
+  chrome.dispatchDocumentKeydown({ key: "Escape" });
+  assert.deepEqual([shown("t1"), shown("t2")], [true, false], "the one opened last, in front, closes");
+
+  openTabOf(chrome, "t2");
+  chrome.chatWindowPart("t2", "chatPopPin").onclick();
+  chrome.dispatchDocumentKeydown({ key: "Escape" });
+  assert.deepEqual([shown("t1"), shown("t2")], [false, true], "a pinned window in front stays; the one behind closes");
+});
+
+test("two chat windows redrawing at once: a late answer for one draws in that one, not the one in front", async () => {
+  /** @type {(value?: unknown) => void} */
+  let answerT1 = () => {};
+  const conversation = (text) => ({
+    ok: true,
+    json: async () => ({ title: "", status: "open", chat: [{ role: "agent", text }] }),
+  });
+  const chrome = await createChromeHarness({
+    viewportWidth: 1200,
+    initialThreads: [
+      footerThread({ key: "t1", title: "Thread: one", updated_at: "2026-11-03T05:00:00.000Z" }),
+      footerThread({ key: "t2", title: "Thread: two", updated_at: "2026-11-03T04:00:00.000Z" }),
+    ],
+    fetchImpl: async (url) => {
+      if (String(url) === "/api/t1/conversation") {
+        await new Promise((resolve) => (answerT1 = resolve));
+        return conversation("For one");
+      }
+      if (String(url) === "/api/t2/conversation") return conversation("For two");
+      return { ok: true, json: async () => ({}) };
+    },
+  });
+  await flushPromises();
+  openTabOf(chrome, "t1");
+  openTabOf(chrome, "t2");
+  await flushPromises();
+  await flushPromises();
+  const texts = (key) => chrome.chatWindowPart(key, "chatPopLog").children.map((line) => line.dataset.text);
+  assert.deepEqual(texts("t2"), ["For two"]);
+  assert.deepEqual(texts("t1"), [], "the first thread's answer has not come yet");
+  answerT1();
+  await flushPromises();
+  await flushPromises();
+  assert.deepEqual(texts("t1"), ["For one"], "it lands in its own window");
+  assert.deepEqual(texts("t2"), ["For two"], "and not in the one in front");
+});
+
+test("a card's place, answered after another card opened, places the card that asked", async () => {
+  const chrome = await createChromeHarness({
+    viewportWidth: 1200,
+    windowExtras: { innerWidth: 1200, innerHeight: 800 },
+    initialThreads: [
+      footerThread({ key: "aaaaaaaaaaaaaaa1", title: "Thread: A", anchor: { selector: "p#a", text: "a" } }),
+      footerThread({ key: "aaaaaaaaaaaaaaa2", title: "Thread: B", anchor: { selector: "p#b", text: "b" } }),
+    ],
+  });
+  await flushPromises();
+  chrome.element("artifact").getBoundingClientRect = () => ({ left: 0, top: 50, width: 1200, height: 700 });
+  const asked = () => chrome.postedToFrame.filter((m) => m.type === "review-surface:locateAnchor").at(-1).id;
+  chrome.sendFrameMessage({ type: "review-surface:openThread", key: "aaaaaaaaaaaaaaa1" });
+  const askedA = asked();
+  chrome.sendFrameMessage({ type: "review-surface:openThread", key: "aaaaaaaaaaaaaaa2" });
+  const askedB = asked();
+  const cardA = chrome.chatWindowPart("aaaaaaaaaaaaaaa1", "chatPop");
+  const cardB = chrome.chatWindowPart("aaaaaaaaaaaaaaa2", "chatPop");
+  for (const card of [cardA, cardB])
+    card.getBoundingClientRect = () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 });
+  assert.equal(cardB.hidden, false, "card B is open, in front");
+  const located = (id) =>
+    chrome.sendFrameMessage({
+      type: "review-surface:anchorLocated",
+      id,
+      rect: { left: 300, right: 600, top: 100, bottom: 120 },
+      point: { x: 550, y: 110 },
+      view: { top: 0, bottom: 700 },
+    });
+  located(askedA);
+  assert.equal(cardA.style.left, "612px", "card A goes beside its passage");
+  assert.equal(cardA.classList.contains("placing"), false);
+  assert.equal(cardB.style.left || "", "", "card B waits for its own answer");
+  assert.equal(cardB.classList.contains("placing"), true);
+  located(askedB);
+  assert.equal(cardB.classList.contains("placing"), false, "and is placed by it");
+});
+
+test("a window's live thinking opened by the reader stays open there, and only there", async () => {
+  const chat = [
+    { role: "user", text: "Why?" },
+    { role: "thinking", text: "They want the trade-off." },
+  ];
+  const chrome = await createChromeHarness({
+    viewportWidth: 1200,
+    initialThreads: [
+      footerThread({ key: "t1", title: "Thread: one", presence: "working", updated_at: "2026-11-03T05:00:00.000Z" }),
+      footerThread({ key: "t2", title: "Thread: two", presence: "working", updated_at: "2026-11-03T04:00:00.000Z" }),
+    ],
+    fetchImpl: async (url) =>
+      String(url).endsWith("/conversation")
+        ? { ok: true, json: async () => ({ title: "", status: "open", chat }) }
+        : { ok: true, json: async () => ({}) },
+  });
+  await flushPromises();
+  openTabOf(chrome, "t1");
+  openTabOf(chrome, "t2");
+  await flushPromises();
+  await flushPromises();
+  const fold = (key) => {
+    const working = chrome.chatWindowPart(key, "chatPopLog").children.at(-1);
+    assert.equal(working.className, "chat-pop-working");
+    return working.children[2];
+  };
+  fold("t1").open = true;
+  fold("t1").dispatch("toggle");
+  // both redraw, as the threads stream says they moved
+  chrome.threadsStream().listeners.get("threads")({
+    data: JSON.stringify({
+      threads: [
+        footerThread({ key: "t1", title: "Thread: one", presence: "working", updated_at: "2026-11-03T06:00:00.000Z" }),
+        footerThread({ key: "t2", title: "Thread: two", presence: "working", updated_at: "2026-11-03T06:00:00.000Z" }),
+      ],
+    }),
+  });
+  await flushPromises();
+  await flushPromises();
+  assert.equal(fold("t1").getAttribute("open"), "", "the thinking the reader opened stays open across the redraw");
+  assert.equal(fold("t2").getAttribute("open"), null, "the other window's stays closed");
 });

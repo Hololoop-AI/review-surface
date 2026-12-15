@@ -1725,10 +1725,9 @@ function requestSnapshot() {
 // Conversation and the footer's This session chat) gets its own instance over its own chip list and
 // notice, so neither can see or send the other's images.
 // `onChange` runs after every render, so something that mirrors the chips (a button label) follows.
-/** @param {{ list: HTMLElement, notice: HTMLElement, onChange?: () => void, sessionKey?: string, shows?: () => boolean }} dom */
-// `shows` says whether this controller owns the list right now: two windows share one chips list,
-// and an upload finishing for the hidden one must not draw its chips into the shown one.
-function createChatAttachmentsController({ list, notice, onChange = () => {}, sessionKey = key, shows = () => true }) {
+// Every chat window has its own chips list, so its controller always draws there, shown or not.
+/** @param {{ list: HTMLElement, notice: HTMLElement, onChange?: () => void, sessionKey?: string }} dom */
+function createChatAttachmentsController({ list, notice, onChange = () => {}, sessionKey = key }) {
   const items = [];
   let nextId = 0;
   let capRejected = false;
@@ -1739,7 +1738,6 @@ function createChatAttachmentsController({ list, notice, onChange = () => {}, se
   }
 
   function renderAttachments() {
-    if (!shows()) return;
     list.innerHTML = items
       .map((item) => {
         const status = item.status === "uploading" ? "Uploading…" : item.status === "error" ? item.error : "";
@@ -1949,11 +1947,14 @@ const sidebarComposer = {
     document.body.classList.remove("panel-collapsed");
     setSheetOpen(true);
     showSendHint("Please send or clear your message first, so that it is not lost.", 6000);
-    // on a phone the conversation panel is not shown, so say it where the reader is: the chat
-    // window in front, else This session's
-    if (!chatInput.offsetParent)
-      (frontWindow() || pageWindow).hint.textContent =
+    // on a phone the conversation panel is not shown, so say it where the reader is: This
+    // session's window when it is open (brought in front), else the chat window in front
+    if (!chatInput.offsetParent) {
+      const pageOpen = openWindowOf(pageChatKey);
+      if (pageOpen) raiseWindow(pageOpen);
+      (pageOpen || frontWindow() || pageWindow).hint.textContent =
         "A message typed in the conversation panel is waiting; open this page on a wider screen to send or clear it.";
+    }
   },
 };
 
@@ -5424,7 +5425,7 @@ function toggleThreadsMenu() {
   const open = threadsMenu.hidden;
   closeMenus();
   // one floating window at a time: an open chat would otherwise sit over the list
-  if (open) closeChatWindow();
+  if (open) closeUnpinnedChatWindows();
   setThreadsMenuOpen(open);
 }
 threadsButton.onclick = toggleThreadsMenu;
@@ -5507,16 +5508,18 @@ document.addEventListener("visibilitychange", () => {
  *   full: HTMLButtonElement, attachments: HTMLDivElement, attachBar: HTMLDivElement,
  *   attach: HTMLButtonElement, attachInput: HTMLInputElement, attachmentNotice: HTMLSpanElement,
  *   chat: string, placement: "page" | "side" | "anchored", refreshSeq: number, refreshDrawn: number,
- *   thinkingTimer: ReturnType<typeof setTimeout> | null, followNext: boolean, seenUpdate: string,
+ *   thinkingTimer: ReturnType<typeof setTimeout> | null, followNext: boolean,
+ *   liveThinkingOpen: boolean, seenUpdate: string,
  *   seenPresence: string, seenTurnEnded: string, openQuestion: string, anchorRequest: number,
  *   pushedBy: WindowPush | null, nudges: WindowNudge[] }} ChatWindow
  *
  * A window's own chat's state: `chat` is the chat it shows ("" for none); `placement` where it
  * sits; `refreshSeq` / `refreshDrawn` its newest redraw asked for and drawn; `thinkingTimer` the
  * redraw that folds old live thinking; `followNext` whether the next redraw follows the
- * conversation down; `seenUpdate` / `seenPresence` / `seenTurnEnded` what it last drew; a run
- * question's `openQuestion`, the one a reply answers; `anchorRequest` the page's answer it waits for;
- * `pushedBy` / `nudges` where it stepped aside from, and for what.
+ * conversation down; `liveThinkingOpen` whether its live thinking is open; `seenUpdate` /
+ * `seenPresence` / `seenTurnEnded` what it last drew; a run question's `openQuestion`, the one a
+ * reply answers; `anchorRequest` the page's answer it waits for; `pushedBy` / `nudges` where it
+ * stepped aside from, and for what.
  */
 /** The parts of a window, by the id the page server gives This session's. */
 const CHAT_WINDOW_PARTS = /** @type {const} */ ({
@@ -5558,6 +5561,7 @@ function chatWindowRecord(el, find) {
     refreshDrawn: 0,
     thinkingTimer: null,
     followNext: false,
+    liveThinkingOpen: false,
     seenUpdate: "",
     seenPresence: "",
     seenTurnEnded: "",
@@ -5694,7 +5698,6 @@ const sendPageAndEndButton = /** @type {HTMLButtonElement} */ (document.getEleme
 const pageChatAttachments = createChatAttachmentsController({
   list: pageWindow.attachments,
   notice: pageWindow.attachmentNotice,
-  shows: () => Boolean(openWindowOf(pageChatKey)),
 });
 /** @type {RoundComposer} */
 const pageChatComposer = {
@@ -5728,14 +5731,14 @@ function clearChatDraft(threadKey) {
   else if (chatWindows.has(threadKey)) /** @type {ChatWindow} */ (chatWindows.get(threadKey)).input.value = "";
   chatDrafts.delete(threadKey);
 }
-/** This session's window, open and in front. */
+/** This session's window, opened when it is closed, else brought in front as it is. */
 function showPageChat() {
-  if (pageWindow.chat !== pageChatKey || pageWindow.el.hidden || frontWindow() !== pageWindow) openChat(pageChatKey);
+  if (pageWindow.chat !== pageChatKey || pageWindow.el.hidden) openChat(pageChatKey);
+  else raiseWindow(pageWindow);
 }
 // Every chat window takes files, sent with its next message: a thread's stored under the thread's
 // own session (driver, round 24), This session's under the page's (round 26). Each thread keeps
-// its own unsent files, there again when it is reopened; one chips list shows whichever window is
-// open.
+// its own unsent files, in its own window's chips list, there again when it is reopened.
 /** @type {Map<string, ReturnType<typeof createChatAttachmentsController>>} */
 const threadAttachmentControllers = new Map();
 /** @param {string} threadKey */
@@ -5747,8 +5750,6 @@ function threadFiles(threadKey) {
       list: win.attachments,
       notice: win.attachmentNotice,
       sessionKey: threadKey,
-      // its window may be open behind others: its chips keep up all the same
-      shows: () => Boolean(openWindowOf(threadKey)),
     });
     threadAttachmentControllers.set(threadKey, controller);
   }
@@ -5803,14 +5804,15 @@ function openChat(threadKey, how = {}) {
   // anywhere else would; a click in the page never reaches the editor's own click-away (driver,
   // round 16: the two must not overlap).
   closeNoteEditor(true);
-  const wasOpenHere = chatWindowOpen(win) && win.chat === threadKey;
-  const was = chatWindowOpen(win) ? win.placement : "";
+  // a window only ever shows its own chat: open, it is this one
+  const wasOpenHere = chatWindowOpen(win);
+  const was = wasOpenHere ? win.placement : "";
   // a whole-page thread opens like one from the Threads list, where its window was last left
   const placed = thread.anchor?.selector && !wholePageSelector(thread.anchor.selector);
   const listed = how.from === "panel" || how.from === "tab";
   win.placement = thread.pageChat ? "page" : placed && !listed ? "anchored" : "side";
-  // leaving a passage (another thread, or this one into the Threads window) unlights it
-  if (was === "anchored" && (win.placement !== "anchored" || win.chat !== threadKey)) clearAnchorOutline();
+  // leaving its passage (this thread opened again into the Threads window) unlights it
+  if (was === "anchored" && win.placement !== "anchored") clearAnchorOutline();
   // A thread opened from a resized Threads panel takes the panel's place and size: the two share
   // one spot, so the box stays put and only what is in it changes (round 46).
   const panelBox = !threadsMenu.hidden && threadsMenu.style?.width ? threadsMenu.getBoundingClientRect() : null;
@@ -5822,8 +5824,8 @@ function openChat(threadKey, how = {}) {
   if (inPanelsPlace) placeBox(win.el, /** @type {DOMRect} */ (panelBox));
   stashChatDraft(win);
   // Full screen belongs to the window it was asked for: another chat opens at its own size, not
-  // full screen because the last one was (driver, round 41).
-  if (win.chat !== threadKey && win.el.classList.contains("full")) setChatFull(win, false);
+  // full screen because the last one was (driver, round 41). Each chat has its own window, and a
+  // window leaves full screen as it closes, so nothing is left to undo here.
   win.chat = threadKey;
   win.input.value = chatDrafts.get(threadKey) || "";
   win.seenUpdate = "";
@@ -5869,10 +5871,6 @@ function openChat(threadKey, how = {}) {
   if (win.input.disabled) stopTyping(win.input);
   if (thread.feed) feedKeep.set(thread.key, thread);
   win.el.hidden = false;
-  // a thread's unsent files are its own: each window shows only what was attached in it. Drawn
-  // once the window shows, as its chips are drawn only then: an upload that finished while it was
-  // closed read "Uploading…" when it opened again.
-  windowFiles(win).render();
   placeInfoButton(win);
   // picked from the panel, it takes the panel's place: what stepped aside for the panel stays
   // aside for it, until it closes
@@ -6230,16 +6228,16 @@ watchTyping(threadsNewText);
 // size without one, and the button moved out from under the finger before the tap landed, so Send,
 // "‹ Threads" and Attach files each took two taps (driver, round 45). The tap still lands; the
 // keyboard stays up, as in a chat app, until the box is left another way.
-/** @param {HTMLElement} win */
-function keepTypingFocusOnButtons(win) {
+/** @param {HTMLElement} el */
+function keepTypingFocusOnButtons(el) {
   /** @param {Event} event */
   const hold = (event) => {
     const target = /** @type {Element | null} */ (event.target);
-    if (!typingField || !win.contains?.(typingField) || !target?.closest?.("button")) return;
+    if (!typingField || !el.contains?.(typingField) || !target?.closest?.("button")) return;
     event.preventDefault();
   };
-  win.addEventListener?.("pointerdown", hold);
-  win.addEventListener?.("mousedown", hold);
+  el.addEventListener?.("pointerdown", hold);
+  el.addEventListener?.("mousedown", hold);
 }
 keepTypingFocusOnButtons(threadsMenu);
 /**
@@ -6458,16 +6456,16 @@ function backToThreads(win) {
   if (!pinnedChats.has(win.chat)) closeChat(win);
   setThreadsMenuOpen(true);
 }
-/** Puts `win` exactly where `box` is, as a resize leaves it. @param {HTMLElement} win @param {DOMRect} box */
-function placeBox(win, box) {
-  if (!win?.style) return;
-  win.style.left = Math.round(box.left) + "px";
-  win.style.top = Math.round(box.top) + "px";
-  win.style.width = Math.round(box.width) + "px";
-  win.style.height = Math.round(box.height) + "px";
-  win.style.right = "auto";
-  win.style.bottom = "auto";
-  win.style.maxHeight = "none";
+/** Puts `el` exactly where `box` is, as a resize leaves it. @param {HTMLElement} el @param {DOMRect} box */
+function placeBox(el, box) {
+  if (!el?.style) return;
+  el.style.left = Math.round(box.left) + "px";
+  el.style.top = Math.round(box.top) + "px";
+  el.style.width = Math.round(box.width) + "px";
+  el.style.height = Math.round(box.height) + "px";
+  el.style.right = "auto";
+  el.style.bottom = "auto";
+  el.style.maxHeight = "none";
 }
 
 // The edges every window keeps clear of when resized: 12px from the sides and under the page frame's
@@ -6487,7 +6485,7 @@ function dragTop() {
 // Only thread windows move, by their title bar; This session, Queued and the Threads panel stay where
 // they open (driver, round 48: "I meant just the threads panel, individual thread windows must be
 // mobile"). Where a thread window was moved does not last past its closing (round 43).
-function makeDraggable(win, handle) {
+function makeDraggable(el, handle) {
   if (!handle?.addEventListener) return;
   // The handle takes the pointer for the drag (as the annotation box's heading does): moves and
   // the release reach it wherever the pointer goes, and nothing else on the page reacts meanwhile.
@@ -6498,8 +6496,8 @@ function makeDraggable(win, handle) {
     if (drag || event.button !== 0 || target?.closest?.("button, input, textarea, a")) return;
     // This session's window stays in its corner by design (it is given a handle, as every window
     // is made from its copy, but its handle does nothing); the panels are never made draggable
-    if (win === pageWindow.el) return;
-    const start = win.getBoundingClientRect();
+    if (el === pageWindow.el) return;
+    const start = el.getBoundingClientRect();
     drag = { id: event.pointerId, dx: event.clientX - start.left, dy: event.clientY - start.top };
     handle.setPointerCapture?.(event.pointerId);
     event.preventDefault();
@@ -6513,17 +6511,17 @@ function makeDraggable(win, handle) {
     }
     // The annotation box's drag rules (driver, round 16): 12px from the sides and the top, and down
     // to 4px above what shows - here the footer, so no window covers its tabs.
-    const box = win.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
     const left = Math.max(
       DRAG_EDGE,
       Math.min(event.clientX - drag.dx, (window.innerWidth || 0) - box.width - DRAG_EDGE),
     );
     // and never over the bar above the page, as the annotation box stays inside the page (round 17)
     const top = Math.max(dragTop(), Math.min(event.clientY - drag.dy, windowFloor() - box.height));
-    win.style.left = Math.round(left) + "px";
-    win.style.top = Math.round(top) + "px";
-    win.style.right = "auto";
-    win.style.bottom = "auto";
+    el.style.left = Math.round(left) + "px";
+    el.style.top = Math.round(top) + "px";
+    el.style.right = "auto";
+    el.style.bottom = "auto";
   });
   const end = (/** @type {PointerEvent} */ event) => {
     if (!drag || event.pointerId !== drag.id) return;
@@ -6553,16 +6551,16 @@ try {
 // The eight grips: four edges and four corners, each moving the sides it names.
 const RESIZE_GRIPS = ["n", "s", "e", "w", "nw", "ne", "sw", "se"];
 /**
- * @param {HTMLElement} win
- * @param {ChatWindow} [chat] the chat window it is, whose "More below" follows its size
+ * @param {HTMLElement} el
+ * @param {ChatWindow} [win] the chat window it is, whose "More below" follows its size
  */
-function makeResizable(win, chat) {
-  if (!win?.appendChild || typeof document.createElement !== "function") return;
+function makeResizable(el, win) {
+  if (!el?.appendChild || typeof document.createElement !== "function") return;
   for (const sides of RESIZE_GRIPS) {
     const grip = document.createElement("span");
     grip.className = "chat-pop-grip " + sides;
     grip.setAttribute("aria-hidden", "true");
-    win.appendChild(grip);
+    el.appendChild(grip);
     /** @type {{ id: number, x: number, y: number, left: number, top: number, right: number, bottom: number } | null} */
     let size = null;
     const finish = () => {
@@ -6576,8 +6574,8 @@ function makeResizable(win, chat) {
       }
     };
     grip.addEventListener("pointerdown", (/** @type {PointerEvent} */ event) => {
-      if (size || event.button !== 0 || phoneLayout() || win.classList.contains("full")) return;
-      const box = win.getBoundingClientRect();
+      if (size || event.button !== 0 || phoneLayout() || el.classList.contains("full")) return;
+      const box = el.getBoundingClientRect();
       size = {
         id: event.pointerId,
         x: event.clientX,
@@ -6589,8 +6587,8 @@ function makeResizable(win, chat) {
       };
       // from here the window is placed by its own box, as a drag places it; a panel placed inside
       // the footer (the Queued list) is taken out to the screen's coordinates for it
-      if (window.getComputedStyle?.(win)?.position !== "fixed") win.style.position = "fixed";
-      placeBox(win, box);
+      if (window.getComputedStyle?.(el)?.position !== "fixed") el.style.position = "fixed";
+      placeBox(el, box);
       // a pointer the browser no longer tracks throws here; the resize goes on without capture
       try {
         grip.setPointerCapture?.(event.pointerId);
@@ -6619,12 +6617,12 @@ function makeResizable(win, chat) {
       if (sides.includes("w")) left = Math.max(DRAG_EDGE, Math.min(size.left + dx, size.right - RESIZE_MIN_W));
       if (sides.includes("e")) right = Math.min(viewRight, Math.max(size.right + dx, size.left + RESIZE_MIN_W));
       // whole pixels, so a still pointer never nudges the window by a fraction
-      win.style.left = Math.round(left) + "px";
-      win.style.top = Math.round(top) + "px";
-      win.style.width = Math.round(right - left) + "px";
-      win.style.height = Math.round(bottom - top) + "px";
+      el.style.left = Math.round(left) + "px";
+      el.style.top = Math.round(top) + "px";
+      el.style.width = Math.round(right - left) + "px";
+      el.style.height = Math.round(bottom - top) + "px";
       // a taller window may now show the end of the conversation
-      if (chat) showMoreBelow(chat);
+      if (win) showMoreBelow(win);
     });
     grip.addEventListener("pointerup", finish);
     grip.addEventListener("pointercancel", finish);
@@ -6923,9 +6921,9 @@ function thoughtFold(thoughts, seconds) {
 // behind "Show thinking", closed unless the reader opens it (driver, 6 Dec 2026, after Slack's
 // "one short phrase per step"; a thought-by-thought ticker came and went too fast to read). Tool
 // steps arrive as short lines ending in "…" ("Reading clinics.md…"); the phrase is the latest one.
-let liveThinkingOpen = false;
-/** @param {string[]} thoughts */
-function workingNode(thoughts) {
+// Whether that thinking is open is each window's own (`liveThinkingOpen`), kept across its redraws.
+/** @param {ChatWindow} win @param {string[]} thoughts */
+function workingNode(win, thoughts) {
   const box = document.createElement("div");
   box.className = "chat-pop-working";
   box.setAttribute("role", "status");
@@ -6939,9 +6937,9 @@ function workingNode(thoughts) {
   box.appendChild(step);
   if (thoughts.length) {
     const fold = thoughtFold(thoughts);
-    if (liveThinkingOpen) fold.setAttribute("open", "");
+    if (win.liveThinkingOpen) fold.setAttribute("open", "");
     fold.addEventListener?.("toggle", () => {
-      liveThinkingOpen = Boolean(/** @type {HTMLDetailsElement} */ (fold).open);
+      win.liveThinkingOpen = Boolean(/** @type {HTMLDetailsElement} */ (fold).open);
     });
     box.appendChild(fold);
   }
@@ -6979,13 +6977,14 @@ function secondsBetween(from, to) {
 /**
  * The conversation as the window shows it. `working`: the agent is answering now, so thinking at
  * the end of the conversation is live rather than folded.
+ * @param {ChatWindow} win the window it is drawn in
  * @param {{ role: string, text: string, at?: string, attachments?: { id: string, name?: string }[] }[]} chat
  * @param {boolean} working
  * @param {string} [presence] the agent's presence, for what a message of yours waits on
  * @param {string | null} [turnEndedAt] when the agent's last turn ended, if the server knows
  * @param {string} [sessionKey] the session its files are stored under
  */
-function chatEntryNodes(chat, working, presence = "", turnEndedAt = null, sessionKey = key) {
+function chatEntryNodes(win, chat, working, presence = "", turnEndedAt = null, sessionKey = key) {
   /** @type {any[]} */
   const nodes = [];
   /** @type {string[]} */
@@ -7006,7 +7005,7 @@ function chatEntryNodes(chat, working, presence = "", turnEndedAt = null, sessio
   if (working || thoughts.length) {
     // thinking after your last message with no answer yet is the agent still at it
     if (working || (last?.role === "thinking" && thinkingLiveLeftMs(last, turnEndedAt) > 0))
-      nodes.push(workingNode(thoughts));
+      nodes.push(workingNode(win, thoughts));
     else nodes.push(thoughtFold(thoughts));
   } else if (last && last.role !== "agent") {
     // Your message, not yet answered and not yet being worked on: say what it waits on.
@@ -7186,6 +7185,7 @@ function drawConversation(win, conversation, seq, threadKey) {
     }, liveLeft + 1000);
   log.replaceChildren(
     ...chatEntryNodes(
+      win,
       conversation.chat || [],
       working,
       presence,
@@ -7548,7 +7548,7 @@ function closePageChat() {
   if (open) closeChat(open);
 }
 /** Any chat window but a full-screen one, which has no outside to click. */
-function closeChatWindow() {
+function closeUnpinnedChatWindows() {
   // every open window but a pinned one, which stays through any click outside (round 46), and a
   // full-screen one, which has no outside
   for (const win of openChatWindows()) {
@@ -7560,7 +7560,7 @@ function closeChatWindow() {
 }
 function closeFooterPanels() {
   closeNoteEditor(true);
-  closeChatWindow();
+  closeUnpinnedChatWindows();
   if (!queueMenu.hidden) setMenuOpen(queueOpen, queueMenu, false);
   for (const [buttonId, menuId] of POPOVER_MENUS) {
     const button = document.getElementById(buttonId);
@@ -7633,7 +7633,7 @@ document.addEventListener("mousedown", (event) => {
   if (target.closest?.(".thread-tab, #threadsButton, #threadsMenu, #queueDock, .thread-modal")) return;
   // Every chat window folds on a click outside it, like the other panels (driver, 4 Dec 2026: "an
   // open thread can't be clicked out of"). It keeps its unsent text; its tab opens it again.
-  closeChatWindow();
+  closeUnpinnedChatWindows();
 });
 
 document.addEventListener("mousedown", (event) => {
