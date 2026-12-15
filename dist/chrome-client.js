@@ -6371,6 +6371,24 @@ function makeRoomFor(el) {
       const dy = box.top + up >= view.top ? up : box.bottom + down <= view.bottom ? down : 0;
       if (!dx && !dy) continue;
       spot = { left: box.left + dx, top: box.top + dy };
+      // a window already stepped out there: one more step the same way, and on, so no two stepped
+      // windows sit exactly on each other (driver, round 54: the next one "just overlays its
+      // predecessor")
+      const stepX = Math.sign(dx) * peek;
+      const stepY = Math.sign(dy) * peek;
+      const taken = (/** @type {{ left: number, top: number }} */ p) =>
+        [...at].some(([other, b]) => other !== win && Math.abs(b.left - p.left) < 6 && Math.abs(b.top - p.top) < 6);
+      while (taken(spot)) {
+        const next = { left: spot.left + stepX, top: spot.top + stepY };
+        if (
+          next.left < view.left ||
+          next.left + width > view.right ||
+          next.top < view.top ||
+          next.top + height > view.bottom
+        )
+          break;
+        spot = next;
+      }
     }
     win.state.pushedBy = {
       by: el,
