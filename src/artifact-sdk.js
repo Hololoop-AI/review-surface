@@ -943,12 +943,16 @@ export function createArtifactSdk(
 
   // `table` is opt-in because resolving a cell's row and column walks the whole table, while
   // `snapshot()` calls this for every element in the document and reads only uid/tag/text.
+  // How much of an element's own text the page sends with a note or a Thread (`context`). A thread's
+  // passage that is the start of its element's text cut here was started on the whole element
+  // (passageRange): the one length serves both.
+  const ELEMENT_TEXT_CUT = 240;
   function context(el, { table = false } = {}) {
     const base = {
       uid: uid(el),
       selector: selector(el),
       tag: (el.tagName || "").toLowerCase(),
-      text: (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 240),
+      text: (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, ELEMENT_TEXT_CUT),
     };
 
     // Semantic table coordinates are extra context, never a replacement identity: the highlight
@@ -1399,9 +1403,8 @@ export function createArtifactSdk(
     const flat = (/** @type {string} */ s) => String(s || "").trim().replace(/\s+/g, " ");
     const own = flat(/** @type {HTMLElement} */ (el).innerText || el.textContent || "");
     const said = flat(text);
-    // the Thread button sends an element's own text cut at 240 characters (context(), `text`); the
-    // runner flattens its spaces, so a few characters of slack. Keep the two numbers together.
-    const ELEMENT_TEXT_CUT = 240;
+    // the element's own text is sent cut at ELEMENT_TEXT_CUT (context()); the runner flattens its
+    // spaces, so a few characters of slack
     if (own.startsWith(said) && said.length >= Math.min(own.length, ELEMENT_TEXT_CUT - 5)) return null;
     return findTextRange(el, said);
   }

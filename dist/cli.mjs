@@ -5344,12 +5344,13 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       return true;
     }
   }
+  const ELEMENT_TEXT_CUT = 240;
   function context(el, { table = false } = {}) {
     const base = {
       uid: uid(el),
       selector: selector(el),
       tag: (el.tagName || "").toLowerCase(),
-      text: (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 240)
+      text: (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, ELEMENT_TEXT_CUT)
     };
     const tableTarget = table ? tableCellTarget(el, selector) : null;
     if (tableTarget) base.target = tableTarget;
@@ -5687,7 +5688,6 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       el.innerText || el.textContent || ""
     );
     const said = flat(text);
-    const ELEMENT_TEXT_CUT = 240;
     if (own.startsWith(said) && said.length >= Math.min(own.length, ELEMENT_TEXT_CUT - 5)) return null;
     return findTextRange(el, said);
   }
