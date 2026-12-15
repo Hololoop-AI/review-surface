@@ -6515,9 +6515,8 @@ function glide(el) {
 }
 /**
  * A thread window opens in the panel's place; when that place is taken, it is the new window that
- * moves, never the ones already open: it appears straight in the first free place, no glide
- * (driver, round 58: "we're going to be fine without the glide"), and its border starts in the
- * accent and fades, so the eye finds the window just opened (driver, round 56: "Maybe the latest
+ * moves, never the ones already open: it appears straight in the first free place, with no glide
+ * (driver, round 58) and no light (round 60: the rows make it plain where a new window goes) (driver, round 56: "Maybe the latest
  * opened one should be the one sliding out"). The free places are rows: the first row runs right
  * from the panel's place, side by side, 12px apart; when it is full the next row starts one
  * cascade step (28px) up and to the right of it and fills the same way, and so on (driver, round
@@ -6546,14 +6545,6 @@ function moveToFreePlace() {
   const el = chatPop;
   el.style.left = slot.left + "px";
   el.style.top = slot.top + "px";
-  replayClass(el, "arrived", 900);
-}
-/** Restarts a class animation on `el` and takes the class off after `ms`. @param {HTMLElement} el @param {string} name @param {number} ms */
-function replayClass(el, name, ms) {
-  el.classList?.remove(name);
-  void el.offsetWidth;
-  el.classList?.add(name);
-  setTimeout(() => el.classList?.remove(name), ms);
 }
 /** Where a window is, or is gliding to. @param {ChatWindow} win */
 function goingBox(win) {
