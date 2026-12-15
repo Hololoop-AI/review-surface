@@ -15,6 +15,7 @@ import {
   serializeLayoutWarnings,
 } from "./layout-warnings.js";
 import { AsyncMutex } from "./async-mutex.js";
+import { isImageAttachmentId } from "./attachment-store.js";
 import { normalizeMermaidNodeTarget } from "./mermaid-node.js";
 import { EXCALIDRAW_SCENE_TARGET_TYPE, normalizeExcalidrawSceneTarget } from "./whiteboard-core.js";
 
@@ -265,8 +266,16 @@ export class SessionStore {
     const userMessages = restoring
       ? []
       : acceptedPrompts
-          .filter((prompt) => prompt.tag === "message" && prompt.prompt)
-          .map((prompt) => ({ role: "user", text: prompt.prompt, at: new Date().toISOString() }));
+          .filter((prompt) => prompt.tag === "message" && (prompt.prompt || prompt.attachments?.length))
+          .map((prompt) => ({
+            role: "user",
+            text: prompt.prompt || attachmentOnlyLabel(prompt.attachments),
+            at: new Date().toISOString(),
+            // the files sent with it show under the message in the chat (driver, round 45)
+            ...(Array.isArray(prompt.attachments) && prompt.attachments.length
+              ? { attachments: prompt.attachments.map((a) => ({ id: a.id, name: a.name || "" })) }
+              : {}),
+          }));
     const existingPrompts = Array.isArray(session.prompts) ? session.prompts : [];
     session.prompts = restoring ? [...acceptedPrompts, ...existingPrompts] : [...existingPrompts, ...acceptedPrompts];
     session.chat = [...(session.chat || []), ...userMessages];
@@ -985,6 +994,11 @@ function normalizeAttachmentRefs(value) {
 // Rejections are reported back to the chrome, so the list must not itself become
 // a payload amplifier for a crafted batch.
 const MAX_REPORTED_ATTACHMENT_REJECTIONS = 4;
+
+// What a message sent with files and no words is called in the chat, as the chrome's sidebar calls it.
+function attachmentOnlyLabel(attachments) {
+  return attachments.every((attachment) => isImageAttachmentId(attachment.id)) ? "Image message" : "File message";
+}
 
 // The cheap gate that must run BEFORE `resolvePromptAttachments` touches the
 // filesystem: every check here is pure arithmetic over the parsed payload.

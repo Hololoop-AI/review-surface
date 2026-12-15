@@ -29,6 +29,7 @@ function createElement(tag) {
     classList: {
       add() {},
       remove() {},
+      toggle() {},
       contains() {
         return false;
       },
@@ -2360,4 +2361,38 @@ test("on a phone a note on a tall element whose end is on screen opens under the
   main.getBoundingClientRect = () => rectOf(0, -2400, 390, 3000);
   sdk.click(main, { clientX: 200, clientY: 60 });
   assert.equal(placed(sdk.card())[1], 72);
+});
+
+// Driver, round 46: a thread belongs to the words it was started on. A later round can rewrite the
+// page so the same selector names other content, and the thread must not show a marker there.
+// Round 49: the check's helper was missing from the served bundle, so marking threads threw.
+test("the served SDK marks a thread where its words still stand and not where the text was rewritten", () => {
+  /** @type {any} */
+  let ElementClass = null;
+  const sdk = bootSdk({
+    setup(sandbox) {
+      ElementClass = sandbox.Element;
+    },
+  });
+  const paragraph = (text) => appendTo(sdk.body, Object.setPrototypeOf(cell("p", text), ElementClass.prototype));
+  const kept = paragraph("Why it isn’t a quick change: today the queue is one list.");
+  const rewritten = paragraph("When a reply arrives while you’re at the end, the window follows it.");
+  sdk.setDocumentQuery((selector) => ({ "p#kept": kept, "p#rewritten": rewritten })[selector] || null);
+
+  sdk.sendChromeMessage({
+    type: "review-surface:threadMarkers",
+    markers: [
+      { key: "a".repeat(16), selector: "p#kept", text: "Why it isn’t a quick change", preview: "Kept thread" },
+      { key: "b".repeat(16), selector: "p#rewritten", text: "Why it isn’t a quick change", preview: "Stale thread" },
+    ],
+  });
+
+  const markers = sdk
+    .overlay()
+    .filter((el) => String(el.className).split(" ").includes("review-surface-thread-marker"));
+  assert.deepEqual(
+    markers.map((marker) => marker.getAttribute("aria-label")),
+    ["Thread: Kept thread"],
+    "one marker, for the thread whose words are still in its element",
+  );
 });

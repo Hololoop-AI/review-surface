@@ -4938,6 +4938,11 @@ function findStableLayoutFindings(first, second) {
     (finding) => finding?.severity === "error" && firstKeys.has(key(finding))
   );
 }
+function anchorWordsStillIn(elementText, anchorText) {
+  const letters = (s) => String(s || "").replace(/(\u2026|\.\.\.)\s*$/, "").replace(/\s+/g, "").toLowerCase();
+  const wanted = letters(anchorText).slice(0, 60);
+  return !wanted || letters(elementText).includes(wanted);
+}
 function isNearTotalOcclusion({ occludedSamples, totalSamples, minSamples = 5, minRatio = 0.9 }) {
   const occluded = Number(occludedSamples);
   const total = Number(totalSamples);
@@ -5339,12 +5344,13 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       return true;
     }
   }
+  const ELEMENT_TEXT_CUT = 240;
   function context(el, { table = false } = {}) {
     const base = {
       uid: uid(el),
       selector: selector(el),
       tag: (el.tagName || "").toLowerCase(),
-      text: (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 240)
+      text: (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, ELEMENT_TEXT_CUT)
     };
     const tableTarget = table ? tableCellTarget(el, selector) : null;
     if (tableTarget) base.target = tableTarget;
@@ -5618,8 +5624,8 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
   }
   let noteOutlined = null;
   let noteRange = null;
-  function outlineNoteTarget(el, textTarget = null) {
-    const range = rangeFromTarget(textTarget);
+  function outlineNoteTarget(el, textTarget = null, givenRange = null) {
+    const range = givenRange || rangeFromTarget(textTarget);
     if (noteOutlined === el && !range && !noteRange) return;
     const was = noteOutlined;
     noteOutlined = el instanceof Element && !range ? el : null;
@@ -5673,6 +5679,17 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     } catch {
       return null;
     }
+  }
+  function passageRange(el, text) {
+    if (!(el instanceof Element) || !text) return null;
+    const flat = (s) => String(s || "").trim().replace(/\s+/g, " ");
+    const own = flat(
+      /** @type {HTMLElement} */
+      el.innerText || el.textContent || ""
+    );
+    const said = flat(text);
+    if (own.startsWith(said) && said.length >= Math.min(own.length, ELEMENT_TEXT_CUT - 5)) return null;
+    return findTextRange(el, said);
   }
   function findTextRange(root, text) {
     if (!(root instanceof Element) || !text) return null;
@@ -6692,7 +6709,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     document.documentElement.appendChild(host);
     shadow = host.attachShadow({ mode: "open" });
     const style = document.createElement("style");
-    style.textContent = `:host{all:initial;position:fixed;z-index:2147483647;left:0;top:0;color-scheme:dark;--ink-900:#0f1115;--ink-800:#11141a;--ink-700:#171a21;--ink-600:#1c212b;--steel-700:#2a2f3a;--steel-600:#303745;--steel-500:#3c4557;--steel-400:#8c96aa;--steel-300:#aeb6c6;--steel-200:#b9c0cf;--steel-100:#d8deea;--cream-50:#fffbf3;--cream-100:#f7f3ea;--cream-200:#e8e1cf;--brass-500:#f4c95d;--brass-400:#ffd877;--brass-ink:#17130a;--bg:var(--ink-900);--bg-panel:var(--ink-800);--bg-elevated:var(--ink-600);--fg:var(--cream-100);--fg-faint:var(--steel-300);--border:var(--steel-600);--accent:#f4c95d;--accent-hover:#ffd877;--font-sans:Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--font-mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--radius-md:10px;--radius-xl:14px;--shadow-floating:0 20px 70px rgba(0,0,0,.35);font-family:var(--font-sans)}*{box-sizing:border-box}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.review-surface-text-highlight{position:fixed;pointer-events:none;background:color-mix(in srgb,var(--accent) 28%,transparent);border-radius:2px;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}.review-surface-annotation-card{position:fixed;display:flex;flex-direction:column;width:min(320px,calc(100vw - 24px));padding:12px;border-radius:var(--radius-xl);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:14px/1.4 var(--font-sans)}.review-surface-annotation-card>*,.review-surface-card-fields>*{flex:0 0 auto}.review-surface-heading{font-weight:700;margin-bottom:6px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}.review-surface-annotation-card.is-dragging,.review-surface-annotation-card.is-dragging .review-surface-heading{cursor:grabbing}.review-surface-card-fields{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:-4px;padding:4px}.review-surface-report-body,.review-surface-report-done{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}.review-surface-report-notice{min-height:0;overflow-y:auto}.review-surface-annotation-card textarea{width:100%;height:86px;min-height:44px;max-height:min(40vh,260px);resize:vertical;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--fg) 28%,transparent) transparent;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg);color:var(--fg);padding:9px;font:inherit;font-family:var(--font-sans)}.review-surface-card-fields textarea{flex:0 1000 auto}.review-surface-annotation-card textarea::-webkit-scrollbar{width:6px}.review-surface-annotation-card textarea::-webkit-scrollbar-thumb{border-radius:3px;background:color-mix(in srgb,var(--fg) 28%,transparent)}.review-surface-annotation-card textarea::placeholder{color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint{margin-top:8px;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint-alert{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-row{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}.review-surface-annotation-card button{border:0;border-radius:var(--radius-md);padding:8px 10px;font-family:var(--font-sans);font-size:13px;font-weight:700;cursor:pointer}.review-surface-annotation-card button:active{opacity:.85}.review-surface-annotation-card .review-surface-send{background:var(--accent);color:var(--brass-ink)}.review-surface-annotation-card .review-surface-send:hover{background:var(--accent-hover)}.review-surface-annotation-card .review-surface-cancel{background:var(--steel-700);color:var(--fg)}.review-surface-annotation-card .review-surface-action{background:var(--steel-700);color:var(--accent)}.review-surface-annotation-card .review-surface-action:hover{background:var(--steel-600)}.review-surface-annotation-card.is-dropping{outline:2px dashed var(--accent);outline-offset:3px}.review-surface-attachments{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:176px;overflow-y:auto}.review-surface-card-fields .review-surface-attachments{flex:0 1 auto;min-height:26px}.review-surface-attachments[hidden]{display:none}.review-surface-attachment-chip{display:flex;align-items:center;gap:8px;padding:2px 0;font-size:12px}.review-surface-attachment-thumb{width:22px;height:22px;border-radius:5px;object-fit:cover;flex:0 0 auto}.review-surface-attachment-file{width:16px;height:16px;margin-left:-2px;display:grid;place-items:center;color:var(--fg-faint)}.review-surface-attachment-body{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}.review-surface-attachment-name{font-size:12px;font-weight:400;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-attachment-status{font-size:11px;color:var(--fg-faint)}.review-surface-attachment-status-error{color:var(--danger-fg,#ff9d7a)}.review-surface-attachment-retry{flex:0 0 auto;padding:4px 8px;font-size:11px;font-weight:700;border-radius:8px;background:var(--steel-700);color:var(--fg);cursor:pointer;border:0}.review-surface-attachment-remove{flex:0 0 auto;margin-left:auto;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0!important;background:transparent!important;color:var(--fg-faint);cursor:pointer;border:0}.review-surface-attachment-remove:hover{color:var(--fg)}.review-surface-attach-row{margin-top:8px}.review-surface-attachments[hidden]+.review-surface-attach-row{margin-top:14px}.review-surface-attach{display:inline-flex;align-items:center;gap:6px;padding:6px 9px!important;background:var(--steel-700)!important;color:var(--fg)!important;font-size:12px!important}.review-surface-attach:hover{background:var(--steel-600)!important}.review-surface-reveal-marker{position:fixed;pointer-events:none;border:2px solid var(--accent);border-radius:4px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 22%,transparent);animation:review-surface-reveal-pulse 2.4s var(--ease,ease-out) forwards}@keyframes review-surface-reveal-pulse{0%{opacity:0}12%{opacity:1}70%{opacity:1}100%{opacity:0}}.review-surface-image-expand{position:fixed;width:32px;height:32px;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--bg-panel) 88%,transparent);color:var(--fg);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)}.review-surface-image-expand:hover{color:var(--accent);border-color:var(--accent)}.review-surface-image-expand[hidden],.review-surface-lightbox[hidden]{display:none}.review-surface-lightbox{position:fixed;left:0;top:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;padding:2vmin;background:rgba(0,0,0,.86);cursor:zoom-out;overscroll-behavior:contain;touch-action:pinch-zoom}.review-surface-lightbox img{width:100%;height:100%;object-fit:contain;border-radius:4px;box-shadow:var(--shadow-floating)}.review-surface-annotation-card.is-nudged{animation:review-surface-nudge .32s ease-out}@keyframes review-surface-nudge{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}.review-surface-note-marker{position:absolute;width:14px;height:14px;padding:0;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--accent);cursor:pointer;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));opacity:.9}.review-surface-note-marker:hover,.review-surface-note-marker[aria-expanded=true],.review-surface-note-marker.is-active{opacity:1;transform:scale(1.15)}.review-surface-note-preview{position:fixed;width:min(300px,calc(100vw - 24px));max-height:min(320px,calc(100vh - 24px));overflow:auto;padding:8px;border-radius:var(--radius-md);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:13px/1.4 var(--font-sans)}.review-surface-note-preview[hidden],.review-surface-note-marker[hidden]{display:none}.review-surface-note-row{display:block;padding:4px 2px}.review-surface-note-row+.review-surface-note-row{border-top:1px solid var(--border)}.review-surface-note-text{white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-note-row{position:relative;padding-right:22px;cursor:pointer;border-radius:6px}.review-surface-note-row:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-note-row .review-surface-note-edit{position:absolute;top:3px;right:0;width:20px;height:20px;display:grid;place-items:center;border:0;border-radius:5px;padding:0;background:transparent;color:var(--fg-faint);cursor:pointer}.review-surface-note-row .review-surface-note-edit:hover,.review-surface-note-row .review-surface-note-edit:focus-visible{color:var(--accent)}.review-surface-report-card{--accent:var(--report);--accent-hover:var(--report);border-color:var(--report);overflow:hidden}.review-surface-report-card :focus-visible{outline:2px solid var(--report);outline-offset:2px}.review-surface-report-card textarea:focus{outline:none;border-color:color-mix(in srgb,var(--report) 60%,var(--border))}.review-surface-report-heading{display:flex;align-items:center;gap:7px;min-width:0}.review-surface-report-icon{display:flex;flex:0 0 auto;color:var(--report)}.review-surface-report-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.review-surface-report-question{margin-top:10px;font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--fg-faint)}.review-surface-report-choices{display:inline-flex;align-self:flex-start;max-width:100%;margin-top:5px;border:1px solid var(--border);border-radius:8px;overflow:hidden}.review-surface-annotation-card .review-surface-report-choice{flex:0 1 auto;min-width:0;margin:0;padding:5px 12px;border:0;border-radius:0;background:transparent;color:var(--fg);font-size:12.5px;font-weight:400;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-annotation-card .review-surface-report-choice+.review-surface-report-choice{border-left:1px solid var(--border)}.review-surface-annotation-card .review-surface-report-choice:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-annotation-card .review-surface-report-choice[aria-checked=true]{background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report);font-weight:600}.review-surface-annotation-card .review-surface-report-choice:focus-visible{outline:2px solid var(--report);outline-offset:-2px}.review-surface-report-says{margin-top:4px;font-size:11px;color:var(--fg-faint)}.review-surface-report-says[hidden]{display:none}.review-surface-report-picture{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:12px;cursor:pointer}.review-surface-report-picture input{margin:0;accent-color:var(--report)}.review-surface-report-foot,.review-surface-report-row{display:flex;align-items:center;gap:8px;margin-top:10px}.review-surface-report-foot{flex-wrap:wrap;row-gap:6px}.review-surface-report-row{justify-content:flex-end}.review-surface-report-hint{flex:1 1 auto;min-width:0;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-report-foot .review-surface-report-plain{margin-left:auto}.review-surface-report-hint.is-error{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main,.review-surface-annotation-card .review-surface-report-plain{flex:0 0 auto;display:inline-block;margin:0;border-radius:8px;padding:6px 12px;font-family:var(--font-sans);font-size:13px;line-height:1.4;text-decoration:none;cursor:pointer}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main{padding:6px 14px;font-weight:600;border:1px solid var(--report);background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report)}.review-surface-annotation-card .review-surface-report-send:hover:not(:disabled),.review-surface-annotation-card .review-surface-report-main:hover{background:color-mix(in srgb,var(--report) 22%,transparent)}.review-surface-annotation-card .review-surface-report-send:disabled{opacity:.45;cursor:not-allowed}.review-surface-annotation-card .review-surface-report-plain{font-weight:400;border:1px solid var(--border);background:transparent;color:var(--fg)}.review-surface-annotation-card .review-surface-report-plain:hover{border-color:var(--fg-faint)}.review-surface-report-notice{margin-top:2px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-report-countdown{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--report);transform-origin:left center;animation:review-surface-report-countdown var(--report-countdown,8s) linear forwards;transition:translate .18s ease}.review-surface-report-countdown.is-held{animation-play-state:paused;translate:0 100%}@media (prefers-reduced-motion:reduce){.review-surface-report-countdown{transition:none}.review-surface-report-countdown.is-held{translate:none}}@keyframes review-surface-report-countdown{from{transform:scaleX(1)}to{transform:scaleX(0)}}`;
+    style.textContent = `:host{all:initial;position:fixed;z-index:2147483647;left:0;top:0;color-scheme:dark;--ink-900:#0f1115;--ink-800:#11141a;--ink-700:#171a21;--ink-600:#1c212b;--steel-700:#2a2f3a;--steel-600:#303745;--steel-500:#3c4557;--steel-400:#8c96aa;--steel-300:#aeb6c6;--steel-200:#b9c0cf;--steel-100:#d8deea;--cream-50:#fffbf3;--cream-100:#f7f3ea;--cream-200:#e8e1cf;--brass-500:#f4c95d;--brass-400:#ffd877;--brass-ink:#17130a;--bg:var(--ink-900);--bg-panel:var(--ink-800);--bg-elevated:var(--ink-600);--fg:var(--cream-100);--fg-faint:var(--steel-300);--border:var(--steel-600);--accent:#f4c95d;--accent-hover:#ffd877;--font-sans:Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--font-mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--radius-md:10px;--radius-xl:14px;--shadow-floating:0 20px 70px rgba(0,0,0,.35);font-family:var(--font-sans)}*{box-sizing:border-box}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.review-surface-text-highlight{position:fixed;pointer-events:none;background:color-mix(in srgb,var(--accent) 28%,transparent);border-radius:2px;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent)}.review-surface-annotation-card{position:fixed;display:flex;flex-direction:column;width:min(320px,calc(100vw - 24px));padding:12px;border-radius:var(--radius-xl);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:14px/1.4 var(--font-sans)}.review-surface-annotation-card>*,.review-surface-card-fields>*{flex:0 0 auto}.review-surface-heading{font-weight:700;margin-bottom:6px;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}.review-surface-annotation-card.is-dragging,.review-surface-annotation-card.is-dragging .review-surface-heading{cursor:grabbing}.review-surface-card-fields{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:-4px;padding:4px}.review-surface-report-body,.review-surface-report-done{flex:0 1 auto;min-height:0;display:flex;flex-direction:column}.review-surface-report-notice{min-height:0;overflow-y:auto}.review-surface-annotation-card textarea{width:100%;height:86px;min-height:44px;max-height:min(40vh,260px);resize:vertical;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--fg) 28%,transparent) transparent;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg);color:var(--fg);padding:9px;font:inherit;font-family:var(--font-sans)}.review-surface-card-fields textarea{flex:0 1000 auto}.review-surface-annotation-card textarea::-webkit-scrollbar{width:6px}.review-surface-annotation-card textarea::-webkit-scrollbar-thumb{border-radius:3px;background:color-mix(in srgb,var(--fg) 28%,transparent)}.review-surface-annotation-card textarea::placeholder{color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint{margin-top:8px;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-hint-alert{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-row{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}.review-surface-annotation-card button{border:0;border-radius:var(--radius-md);padding:8px 10px;font-family:var(--font-sans);font-size:13px;font-weight:700;cursor:pointer}.review-surface-annotation-card button:active{opacity:.85}.review-surface-annotation-card .review-surface-send{background:var(--accent);color:var(--brass-ink)}.review-surface-annotation-card .review-surface-send:hover{background:var(--accent-hover)}.review-surface-annotation-card .review-surface-cancel{background:var(--steel-700);color:var(--fg)}.review-surface-annotation-card .review-surface-action{background:var(--steel-700);color:var(--accent)}.review-surface-annotation-card .review-surface-action:hover{background:var(--steel-600)}.review-surface-annotation-card.is-dropping{outline:2px dashed var(--accent);outline-offset:3px}.review-surface-attachments{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:176px;overflow-y:auto}.review-surface-card-fields .review-surface-attachments{flex:0 1 auto;min-height:26px}.review-surface-attachments[hidden]{display:none}.review-surface-attachment-chip{display:flex;align-items:center;gap:8px;padding:2px 0;font-size:12px}.review-surface-attachment-thumb{width:22px;height:22px;border-radius:5px;object-fit:cover;flex:0 0 auto}.review-surface-attachment-file{width:16px;height:16px;margin-left:-2px;display:grid;place-items:center;color:var(--fg-faint)}.review-surface-attachment-body{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}.review-surface-attachment-name{font-size:12px;font-weight:400;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-attachment-status{font-size:11px;color:var(--fg-faint)}.review-surface-attachment-status-error{color:var(--danger-fg,#ff9d7a)}.review-surface-attachment-retry{flex:0 0 auto;padding:4px 8px;font-size:11px;font-weight:700;border-radius:8px;background:var(--steel-700);color:var(--fg);cursor:pointer;border:0}.review-surface-attachment-remove{flex:0 0 auto;margin-left:auto;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0!important;background:transparent!important;color:var(--fg-faint);cursor:pointer;border:0}.review-surface-attachment-remove:hover{color:var(--fg)}.review-surface-attach-row{margin-top:8px}.review-surface-attachments[hidden]+.review-surface-attach-row{margin-top:14px}.review-surface-attach{display:inline-flex;align-items:center;gap:6px;padding:6px 9px!important;background:var(--steel-700)!important;color:var(--fg)!important;font-size:12px!important}.review-surface-attach:hover{background:var(--steel-600)!important}.review-surface-reveal-marker{position:fixed;pointer-events:none;border:1px solid var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 35%,transparent);opacity:0;animation:review-surface-reveal-light 1.5s ease-out forwards}@keyframes review-surface-reveal-light{0%{opacity:0}12%{opacity:1}38%{opacity:1}100%{opacity:0}}@media (prefers-reduced-motion:reduce){.review-surface-reveal-marker{animation:review-surface-reveal-still 1.5s steps(1,end) forwards}@keyframes review-surface-reveal-still{0%{opacity:1}100%{opacity:0}}}.review-surface-image-expand{position:fixed;width:32px;height:32px;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--bg-panel) 88%,transparent);color:var(--fg);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35)}.review-surface-image-expand:hover{color:var(--accent);border-color:var(--accent)}.review-surface-image-expand[hidden],.review-surface-lightbox[hidden]{display:none}.review-surface-lightbox{position:fixed;left:0;top:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;padding:2vmin;background:rgba(0,0,0,.86);cursor:zoom-out;overscroll-behavior:contain;touch-action:pinch-zoom}.review-surface-lightbox img{width:100%;height:100%;object-fit:contain;border-radius:4px;box-shadow:var(--shadow-floating)}.review-surface-annotation-card.is-nudged{animation:review-surface-nudge .32s ease-out}@keyframes review-surface-nudge{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}.review-surface-note-marker{position:absolute;width:14px;height:14px;padding:0;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--accent);cursor:pointer;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));opacity:.9}.review-surface-note-marker:hover,.review-surface-note-marker[aria-expanded=true],.review-surface-note-marker.is-active{opacity:1;transform:scale(1.15)}.review-surface-note-preview{position:fixed;width:min(300px,calc(100vw - 24px));max-height:min(320px,calc(100vh - 24px));overflow:auto;padding:8px;border-radius:var(--radius-md);background:var(--bg-panel);color:var(--fg);border:1px solid var(--accent);box-shadow:var(--shadow-floating);font:13px/1.4 var(--font-sans)}.review-surface-note-preview[hidden],.review-surface-note-marker[hidden]{display:none}.review-surface-note-row{display:block;padding:4px 2px}.review-surface-note-row+.review-surface-note-row{border-top:1px solid var(--border)}.review-surface-note-text{white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-note-row{position:relative;padding-right:22px;cursor:pointer;border-radius:6px}.review-surface-note-row:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-note-row .review-surface-note-edit{position:absolute;top:3px;right:0;width:20px;height:20px;display:grid;place-items:center;border:0;border-radius:5px;padding:0;background:transparent;color:var(--fg-faint);cursor:pointer}.review-surface-note-row .review-surface-note-edit:hover,.review-surface-note-row .review-surface-note-edit:focus-visible{color:var(--accent)}.review-surface-report-card{--accent:var(--report);--accent-hover:var(--report);border-color:var(--report);overflow:hidden}.review-surface-report-card :focus-visible{outline:2px solid var(--report);outline-offset:2px}.review-surface-report-card textarea:focus{outline:none;border-color:color-mix(in srgb,var(--report) 60%,var(--border))}.review-surface-report-heading{display:flex;align-items:center;gap:7px;min-width:0}.review-surface-report-icon{display:flex;flex:0 0 auto;color:var(--report)}.review-surface-report-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.review-surface-report-question{margin-top:10px;font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--fg-faint)}.review-surface-report-choices{display:inline-flex;align-self:flex-start;max-width:100%;margin-top:5px;border:1px solid var(--border);border-radius:8px;overflow:hidden}.review-surface-annotation-card .review-surface-report-choice{flex:0 1 auto;min-width:0;margin:0;padding:5px 12px;border:0;border-radius:0;background:transparent;color:var(--fg);font-size:12.5px;font-weight:400;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.review-surface-annotation-card .review-surface-report-choice+.review-surface-report-choice{border-left:1px solid var(--border)}.review-surface-annotation-card .review-surface-report-choice:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}.review-surface-annotation-card .review-surface-report-choice[aria-checked=true]{background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report);font-weight:600}.review-surface-annotation-card .review-surface-report-choice:focus-visible{outline:2px solid var(--report);outline-offset:-2px}.review-surface-report-says{margin-top:4px;font-size:11px;color:var(--fg-faint)}.review-surface-report-says[hidden]{display:none}.review-surface-report-picture{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:12px;cursor:pointer}.review-surface-report-picture input{margin:0;accent-color:var(--report)}.review-surface-report-foot,.review-surface-report-row{display:flex;align-items:center;gap:8px;margin-top:10px}.review-surface-report-foot{flex-wrap:wrap;row-gap:6px}.review-surface-report-row{justify-content:flex-end}.review-surface-report-hint{flex:1 1 auto;min-width:0;font-size:11px;color:var(--fg-faint)}.review-surface-annotation-card .review-surface-report-foot .review-surface-report-plain{margin-left:auto}.review-surface-report-hint.is-error{color:var(--danger-fg,#ff9d7a);font-weight:700}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main,.review-surface-annotation-card .review-surface-report-plain{flex:0 0 auto;display:inline-block;margin:0;border-radius:8px;padding:6px 12px;font-family:var(--font-sans);font-size:13px;line-height:1.4;text-decoration:none;cursor:pointer}.review-surface-annotation-card .review-surface-report-send,.review-surface-annotation-card .review-surface-report-main{padding:6px 14px;font-weight:600;border:1px solid var(--report);background:color-mix(in srgb,var(--report) 14%,transparent);color:var(--report)}.review-surface-annotation-card .review-surface-report-send:hover:not(:disabled),.review-surface-annotation-card .review-surface-report-main:hover{background:color-mix(in srgb,var(--report) 22%,transparent)}.review-surface-annotation-card .review-surface-report-send:disabled{opacity:.45;cursor:not-allowed}.review-surface-annotation-card .review-surface-report-plain{font-weight:400;border:1px solid var(--border);background:transparent;color:var(--fg)}.review-surface-annotation-card .review-surface-report-plain:hover{border-color:var(--fg-faint)}.review-surface-report-notice{margin-top:2px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.review-surface-report-countdown{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--report);transform-origin:left center;animation:review-surface-report-countdown var(--report-countdown,8s) linear forwards;transition:translate .18s ease}.review-surface-report-countdown.is-held{animation-play-state:paused;translate:0 100%}@media (prefers-reduced-motion:reduce){.review-surface-report-countdown{transition:none}.review-surface-report-countdown.is-held{translate:none}}@keyframes review-surface-report-countdown{from{transform:scaleX(1)}to{transform:scaleX(0)}}`;
     style.textContent += String(options.hostThemeCss || "");
     shadow.appendChild(style);
     return shadow;
@@ -6787,6 +6804,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     let draggedTo = null;
     const DRAGGED_EDGE = 4;
     wireCardDrag();
+    let placed = null;
     return positionCard;
     function wireCardDrag() {
       const heading = card.querySelector(".review-surface-heading");
@@ -6840,7 +6858,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       card.addEventListener("pointercancel", endDrag);
       card.addEventListener("lostpointercapture", endDrag);
     }
-    function positionCard() {
+    function positionCard(how = {}) {
       const gap = 12;
       const viewBottom = visibleFrameBottom();
       const viewTop = visibleFrameTop();
@@ -6895,7 +6913,10 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
           top = viewBottom - rect.bottom >= rect.top - viewTop ? clampTop(rect.bottom + gap) : clampTop(rect.top - gap - height);
         }
       }
-      if (!draggedTo && viewWidth >= 640) {
+      if (how.keep && placed && !draggedTo) {
+        left = placed.left;
+        top = clampTop(placed.growsUp ? placed.top + placed.height - height : placed.top);
+      } else if (!draggedTo && viewWidth >= 640) {
         const clear = clearOfBoxes({ left, top }, width, height, chromeBoxes, {
           left: 12,
           top: viewTop + 12,
@@ -6907,6 +6928,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       }
       card.style.left = left + "px";
       card.style.top = top + "px";
+      placed = { left, top, height, growsUp: placed && how.keep ? placed.growsUp : top + height <= rect.top + 1 };
       replaceOpenNotePreview();
     }
   }
@@ -6923,7 +6945,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
   }
   let chromeBoxes = [];
   function setChromeBoxes(list) {
-    chromeBoxes = (Array.isArray(list) ? list : []).map((b) => ({ left: Number(b?.left), top: Number(b?.top), right: Number(b?.right), bottom: Number(b?.bottom) })).filter((b) => [b.left, b.top, b.right, b.bottom].every(Number.isFinite) && b.right > b.left && b.bottom > b.top).slice(0, 8);
+    chromeBoxes = (Array.isArray(list) ? list : []).map((b) => ({ left: Number(b?.left), top: Number(b?.top), right: Number(b?.right), bottom: Number(b?.bottom) })).filter((b) => [b.left, b.top, b.right, b.bottom].every(Number.isFinite) && b.right > b.left && b.bottom > b.top).slice(0, 16);
     repositionActiveCard?.();
     replaceOpenNotePreview();
     replaceOpenThreadPreview();
@@ -7158,7 +7180,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     textarea.addEventListener("input", scheduleReviewStateReport);
     const fitTextarea = () => {
       fitCardTextarea(textarea);
-      repositionActiveCard?.();
+      repositionActiveCard?.({ keep: true });
     };
     textarea.addEventListener("input", fitTextarea);
     if (typeof options2.restoreText === "string") {
@@ -7512,6 +7534,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     snapshot
   };
   let footerPanelOpen = false;
+  let pinnedWindowsOpen = false;
   window.addEventListener("message", (event) => {
     if (event.source !== parent) return;
     const msg = event.data || {};
@@ -7532,9 +7555,12 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       window.scrollTo(Number(msg.x) || 0, Number(msg.y) || 0);
     }
     if (msg.type === "review-surface:restoreReviewState") restoreReviewState(msg.state);
-    if (msg.type === "review-surface:revealElement") revealElement(msg.selector);
-    if (msg.type === "review-surface:outlineElement")
-      outlineNoteTarget(msg.selector ? safeQuerySelector(msg.selector) : null, msg.target || null);
+    if (msg.type === "review-surface:revealElement") revealElement(msg.selector, { text: String(msg.text || "") });
+    if (msg.type === "review-surface:outlineElement") {
+      const el = msg.selector ? safeQuerySelector(msg.selector) : null;
+      if (typeof msg.passage === "string") outlineNoteTarget(el, null, passageRange(el, msg.passage));
+      else outlineNoteTarget(el, msg.target || null);
+    }
     if (msg.type === "review-surface:annotationMarkers") setNoteMarkers(msg.markers);
     if (msg.type === "review-surface:threadMarkers") setThreadMarkers(msg.markers);
     if (msg.type === "review-surface:activeThread") setActiveThread(String(msg.key || ""));
@@ -7582,6 +7608,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       });
     }
     if (msg.type === "review-surface:footerPanel") footerPanelOpen = msg.open === true;
+    if (msg.type === "review-surface:pinnedWindows") pinnedWindowsOpen = msg.open === true;
     if (msg.type === "review-surface:visibleArea") {
       const bottom = Number(msg.bottom);
       hostVisibleBottom = Number.isFinite(bottom) && bottom > 0 ? bottom : null;
@@ -7601,12 +7628,23 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
   let threadMarkerEls = [];
   let threadPreview = null;
   const THREAD_MARKER_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></svg>';
+  function threadStillOn(selector2, text) {
+    if (!String(text || "").trim()) return true;
+    let el;
+    try {
+      el = document.querySelector(selector2);
+    } catch {
+      return false;
+    }
+    return Boolean(el) && anchorWordsStillIn(el.textContent, text);
+  }
   function setThreadMarkers(list) {
     threadMarkers = (Array.isArray(list) ? list : []).filter((m) => m && typeof m.key === "string" && /^[0-9a-f]{16}$/.test(m.key) && typeof m.selector === "string").map((m) => ({
       key: m.key,
       selector: m.selector,
+      text: typeof m.text === "string" ? m.text : "",
       preview: String(m.preview || m.title || "Thread").slice(0, 200)
-    }));
+    })).filter((m) => threadStillOn(m.selector, m.text));
     for (const item of threadMarkerEls) item.el.remove();
     threadMarkerEls = [];
     hideThreadPreview();
@@ -8171,30 +8209,47 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
   window.addEventListener("load", () => {
     if (noteMarkers.length) drawNoteMarkers();
   });
-  function revealElement(selector2) {
-    const target = selector2 === "html" ? document.documentElement : safeQuerySelector(selector2);
-    if (!(target instanceof Element)) return;
-    target.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
+  function revealElement(selector2, how = {}) {
+    const element = selector2 === "html" ? document.documentElement : safeQuerySelector(selector2);
+    if (!(element instanceof Element)) return;
+    const target = passageRange(element, how.text || "") || element;
+    element.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
     const root = ensureShadow();
     for (const el of [...root.querySelectorAll(".review-surface-reveal-marker")]) el.remove();
-    const marker = document.createElement("div");
-    marker.className = "review-surface-reveal-marker";
+    const isWords = !(target instanceof Element);
+    const radius = isWords ? "3px" : window.getComputedStyle(element).borderRadius || "0px";
+    const markers = [];
     const place = () => {
-      const rect = target.getBoundingClientRect();
-      marker.style.left = rect.left + "px";
-      marker.style.top = rect.top + "px";
-      marker.style.width = Math.max(rect.width, 4) + "px";
-      marker.style.height = Math.max(rect.height, 4) + "px";
+      const rects = isWords ? [...target.getClientRects()].filter((r) => r.width > 0 && r.height > 0) : [target.getBoundingClientRect()];
+      while (markers.length < rects.length) {
+        const marker = document.createElement("div");
+        marker.className = "review-surface-reveal-marker";
+        marker.style.borderRadius = radius;
+        root.appendChild(marker);
+        markers.push(marker);
+      }
+      rects.forEach((rect, i) => {
+        const marker = markers[i];
+        marker.style.display = "";
+        marker.style.left = rect.left + "px";
+        marker.style.top = rect.top + "px";
+        marker.style.width = Math.max(rect.width, 4) + "px";
+        marker.style.height = Math.max(rect.height, 4) + "px";
+      });
+      for (const extra of markers.slice(rects.length)) extra.style.display = "none";
     };
+    let done = false;
     place();
-    root.appendChild(marker);
     const follow = () => {
-      if (!marker.isConnected) return;
+      if (done || markers.length && !markers[0].isConnected) return;
       place();
       window.requestAnimationFrame(follow);
     };
     if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(follow);
-    window.setTimeout(() => marker.remove(), 2400);
+    window.setTimeout(() => {
+      done = true;
+      for (const marker of markers) marker.remove();
+    }, 1600);
   }
   let expandButton = null;
   let expandImage = null;
@@ -8525,6 +8580,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
         postArtifactMessage("review-surface:closeFooterPanels");
         return;
       }
+      if (pinnedWindowsOpen && !isReviewSurfaceUi(event.target)) postArtifactMessage("review-surface:clickedOutside");
       if (previewPinned && !isReviewSurfaceUi(event.target)) {
         event.preventDefault();
         event.stopPropagation();
@@ -9781,9 +9837,569 @@ ${script}`;
 }
 
 // src/session-store.js
+import crypto5 from "node:crypto";
+import { appendFile as appendFile3, readFile as readFile5, realpath as realpath3, stat as stat4, writeFile as writeFile3 } from "node:fs/promises";
+import path8 from "node:path";
+
+// src/attachment-store.js
 import crypto4 from "node:crypto";
-import { appendFile as appendFile3, readFile as readFile4, realpath as realpath3, stat as stat3, writeFile as writeFile2 } from "node:fs/promises";
+import { chmod, mkdir as mkdir5, readdir, readFile as readFile4, rename as rename2, rm as rm2, stat as stat3, utimes, writeFile as writeFile2 } from "node:fs/promises";
 import path7 from "node:path";
+var KEY_RE2 = /^[0-9a-f]{16}$/;
+var ID_RE = /^[0-9a-f]{64}\.([a-z0-9]{1,8})$/;
+var MIME_BY_EXT = { png: "image/png", jpg: "image/jpeg", webp: "image/webp" };
+var FILE_MIME_BY_EXT = {
+  pdf: "application/pdf",
+  txt: "text/plain",
+  md: "text/markdown",
+  csv: "text/csv",
+  json: "application/json",
+  html: "text/html",
+  xml: "application/xml",
+  zip: "application/zip",
+  gif: "image/gif",
+  svg: "image/svg+xml"
+};
+function isImageAttachmentId(id) {
+  const ext = String(id || "").slice(String(id || "").lastIndexOf(".") + 1);
+  return Object.hasOwn(MIME_BY_EXT, ext);
+}
+function mimeOfId(id) {
+  const ext = String(id).slice(String(id).lastIndexOf(".") + 1);
+  return MIME_BY_EXT[ext] || FILE_MIME_BY_EXT[ext] || "application/octet-stream";
+}
+function fileExtension(name) {
+  const match = /\.([A-Za-z0-9]{1,8})$/.exec(String(name || ""));
+  const ext = match ? match[1].toLowerCase() : "bin";
+  if (Object.hasOwn(MIME_BY_EXT, ext) || ext === "jpeg" || ext === "meta" || ext === "tmp") return "bin";
+  return ext;
+}
+function printableBaseName(name) {
+  const base = String(name || "").split(/[\\/]/).pop() || "";
+  return [...base].filter((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127).join("").trim();
+}
+function cleanAttachmentName(name) {
+  return [...printableBaseName(name)].slice(0, 120).join("");
+}
+var DEFAULT_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+var DEFAULT_MAX_ATTACHMENTS_PER_PROMPT = 4;
+var DEFAULT_MAX_PROMPT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+var DEFAULT_ATTACHMENT_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
+var DEFAULT_MAX_ATTACHMENT_DISK_BYTES = 512 * 1024 * 1024;
+var ATTACHMENT_EVICTION_GRACE_MS = 60 * 60 * 1e3;
+var ATTACHMENT_FILE_MODE = 384;
+var ATTACHMENT_DIR_MODE = 448;
+var ATTACHMENT_ALLOC_BLOCK_BYTES = 4096;
+function allocatedBytes(logicalBytes) {
+  const n = Math.max(0, Number(logicalBytes) || 0);
+  return Math.max(1, Math.ceil(n / ATTACHMENT_ALLOC_BLOCK_BYTES)) * ATTACHMENT_ALLOC_BLOCK_BYTES;
+}
+var TEMP_FILE_RE = /\.\d+\.\d+\.tmp$/;
+var ATTACHMENT_TEMP_GRACE_MS = 5 * 60 * 1e3;
+var SIDECAR_ORPHAN_RE = /^([0-9a-f]{64}\.[a-z0-9]{1,8})\.meta$/;
+var temporaryFileId2 = 0;
+function isValidAttachmentKey(key) {
+  return KEY_RE2.test(String(key || ""));
+}
+function isValidAttachmentId(id) {
+  return ID_RE.test(String(id || ""));
+}
+function attachmentsDir(stateDir2, key) {
+  return path7.join(stateDir2, "attachments", String(key));
+}
+function attachmentFile(stateDir2, key, id) {
+  return path7.join(attachmentsDir(stateDir2, key), id);
+}
+function resolveAttachmentConfig(env = process.env) {
+  const maxDiskBytes = diskCapEnv(env.REVIEW_SURFACE_MAX_ATTACHMENT_DISK_MB);
+  return {
+    maxBytes: positiveIntEnv(env.REVIEW_SURFACE_MAX_ATTACHMENT_BYTES, DEFAULT_MAX_ATTACHMENT_BYTES),
+    maxPerPrompt: positiveIntEnv(env.REVIEW_SURFACE_MAX_ATTACHMENTS_PER_PROMPT, DEFAULT_MAX_ATTACHMENTS_PER_PROMPT),
+    maxPromptBytes: positiveIntEnv(env.REVIEW_SURFACE_MAX_PROMPT_ATTACHMENT_BYTES, DEFAULT_MAX_PROMPT_ATTACHMENT_BYTES),
+    ttlMs: durationEnv(env.REVIEW_SURFACE_ATTACHMENT_TTL_MS, DEFAULT_ATTACHMENT_TTL_MS),
+    maxDiskBytes,
+    // DERIVED from the disk budget, never a separate knob: the most stored objects
+    // the byte cap could ever admit is the budget divided by the minimum per-object
+    // charge (an image block + a sidecar block). Deriving it means the object bound
+    // can only agree with the byte cap, never contradict it - avoiding a second
+    // hand-picked constant that could drift out of sync.
+    maxObjects: maxDiskBytes == null ? null : Math.floor(maxDiskBytes / (2 * ATTACHMENT_ALLOC_BLOCK_BYTES)),
+    // Fixed safety window (not env-tunable), so the server's periodic sweep and the
+    // upload admission both refuse to cap-evict a just-written ready card.
+    evictionGraceMs: ATTACHMENT_EVICTION_GRACE_MS
+  };
+}
+function positiveIntEnv(raw, fallback) {
+  const trimmed = String(raw ?? "").trim();
+  if (trimmed === "") return fallback;
+  const value = Math.floor(Number(trimmed));
+  return Number.isFinite(value) && value >= 1 ? value : fallback;
+}
+function durationEnv(raw, fallback) {
+  const trimmed = String(raw ?? "").trim();
+  if (trimmed === "") return fallback;
+  if (trimmed === "0" || trimmed.toLowerCase() === "off") return null;
+  const value = Number(trimmed);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+function diskCapEnv(raw, fallback = DEFAULT_MAX_ATTACHMENT_DISK_BYTES) {
+  const trimmed = String(raw ?? "").trim();
+  if (trimmed === "") return fallback;
+  if (trimmed === "0" || trimmed.toLowerCase() === "off") return null;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value <= 0) return fallback;
+  const bytes = Math.floor(value * 1024 * 1024);
+  return bytes >= 1 ? bytes : fallback;
+}
+var ACCEPTED_IMAGE_MIME = ["image/png", "image/jpeg", "image/webp"];
+function detectImageType(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+  if (buffer[0] === 137 && buffer[1] === 80 && buffer[2] === 78 && buffer[3] === 71 && buffer[4] === 13 && buffer[5] === 10 && buffer[6] === 26 && buffer[7] === 10) {
+    return { mime: "image/png", ext: "png" };
+  }
+  if (buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255) {
+    return { mime: "image/jpeg", ext: "jpg" };
+  }
+  if (buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP") {
+    return { mime: "image/webp", ext: "webp" };
+  }
+  return null;
+}
+function imageDimensions(buffer, mime) {
+  if (!Buffer.isBuffer(buffer)) return null;
+  try {
+    if (mime === "image/png") return pngDimensions(buffer);
+    if (mime === "image/jpeg") return jpegDimensions(buffer);
+    if (mime === "image/webp") return webpDimensions(buffer);
+  } catch {
+    return null;
+  }
+  return null;
+}
+function pngDimensions(b) {
+  if (b.length < 24 || b.toString("ascii", 12, 16) !== "IHDR") return null;
+  return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
+}
+function jpegDimensions(b) {
+  const len = b.length;
+  let offset = 2;
+  while (offset + 1 < len) {
+    if (b[offset] !== 255) {
+      offset += 1;
+      continue;
+    }
+    let marker = b[offset + 1];
+    while (marker === 255 && offset + 2 < len) {
+      offset += 1;
+      marker = b[offset + 1];
+    }
+    offset += 2;
+    if (marker === 1 || marker === 216 || marker === 217 || marker >= 208 && marker <= 215) continue;
+    if (offset + 1 >= len) break;
+    const segmentLength = b.readUInt16BE(offset);
+    const isFrameHeader = marker >= 192 && marker <= 207 && marker !== 196 && marker !== 200 && marker !== 204;
+    if (isFrameHeader) {
+      if (offset + 7 >= len) break;
+      return { height: b.readUInt16BE(offset + 3), width: b.readUInt16BE(offset + 5) };
+    }
+    offset += segmentLength;
+  }
+  return null;
+}
+function webpDimensions(b) {
+  if (b.length < 25) return null;
+  const fourcc = b.toString("ascii", 12, 16);
+  if (fourcc === "VP8 " && b.length >= 30) {
+    return { width: b.readUInt16LE(26) & 16383, height: b.readUInt16LE(28) & 16383 };
+  }
+  if (fourcc === "VP8L") {
+    const b0 = b[21];
+    const b1 = b[22];
+    const b2 = b[23];
+    const b3 = b[24];
+    return {
+      width: 1 + ((b1 & 63) << 8 | b0),
+      height: 1 + ((b3 & 15) << 10 | b2 << 2 | (b1 & 192) >> 6)
+    };
+  }
+  if (fourcc === "VP8X" && b.length >= 30) {
+    return {
+      width: 1 + (b[24] | b[25] << 8 | b[26] << 16),
+      height: 1 + (b[27] | b[28] << 8 | b[29] << 16)
+    };
+  }
+  return null;
+}
+function buildMetadata(id, file, mime, bytes, dims, name = "") {
+  const image = isImageAttachmentId(id);
+  return {
+    id,
+    type: image ? "image" : "file",
+    path: file,
+    mime,
+    bytes,
+    width: dims?.width || 0,
+    height: dims?.height || 0,
+    ...name ? { name } : {}
+  };
+}
+async function readSidecarName(file) {
+  try {
+    const parsed = JSON.parse(await readFile4(sidecarPath(file), "utf8"));
+    return typeof parsed?.name === "string" ? cleanAttachmentName(parsed.name) : "";
+  } catch {
+    return "";
+  }
+}
+async function pathExists(file) {
+  try {
+    await stat3(file);
+    return true;
+  } catch (error) {
+    if (error && error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+function sidecarPath(file) {
+  return `${file}.meta`;
+}
+async function writeSidecar(file, serializedMeta) {
+  try {
+    await writeFileAtomically2(sidecarPath(file), serializedMeta);
+  } catch {
+  }
+}
+async function readSidecarDims(file) {
+  try {
+    const parsed = JSON.parse(await readFile4(sidecarPath(file), "utf8"));
+    const width = Number(parsed?.width);
+    const height = Number(parsed?.height);
+    if (Number.isFinite(width) && Number.isFinite(height) && (width > 0 || height > 0)) {
+      return { width, height };
+    }
+  } catch {
+  }
+  return null;
+}
+async function writeFileAtomically2(file, content) {
+  const temporary = `${file}.${process.pid}.${++temporaryFileId2}.tmp`;
+  try {
+    await writeFile2(temporary, content, { mode: ATTACHMENT_FILE_MODE });
+    await rename2(temporary, file);
+  } catch (error) {
+    await rm2(temporary, { force: true }).catch(() => {
+    });
+    throw error;
+  }
+}
+async function ensureAttachmentDir(stateDir2, key) {
+  const root = path7.join(stateDir2, "attachments");
+  const dir = attachmentsDir(stateDir2, key);
+  await mkdir5(dir, { recursive: true, mode: ATTACHMENT_DIR_MODE });
+  for (const target of [root, dir]) {
+    await chmod(target, ATTACHMENT_DIR_MODE).catch(() => {
+    });
+  }
+  return dir;
+}
+function statusError(message, statusCode) {
+  const error = Object.assign(new Error(message), { statusCode });
+  return error;
+}
+async function admitAttachmentCharge(stateDir2, newCharge, { ttlMs, maxDiskBytes, maxObjects, referenced, evictionGraceMs }) {
+  if (maxDiskBytes == null || newCharge <= 0) return true;
+  await sweepAttachments(stateDir2, {
+    ttlMs,
+    maxDiskBytes: Math.max(0, maxDiskBytes - newCharge),
+    maxObjects,
+    referenced,
+    evictionGraceMs
+  });
+  const committed = await committedChargedBytes(stateDir2);
+  return committed + newCharge <= maxDiskBytes;
+}
+async function writeAttachment(stateDir2, key, buffer, {
+  maxBytes = DEFAULT_MAX_ATTACHMENT_BYTES,
+  touchFile = utimes,
+  maxDiskBytes = null,
+  maxObjects = null,
+  ttlMs = null,
+  referenced = /* @__PURE__ */ new Set(),
+  evictionGraceMs = 0,
+  name = ""
+} = {}) {
+  if (!isValidAttachmentKey(key)) throw statusError(`invalid attachment session key: ${key}`, 400);
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw statusError("empty attachment upload", 400);
+  if (buffer.length > maxBytes) throw statusError(`attachment exceeds the ${maxBytes} byte limit`, 413);
+  const detected = detectImageType(buffer);
+  const displayName = cleanAttachmentName(name);
+  const ext = detected ? detected.ext : fileExtension(printableBaseName(name));
+  const type = detected || { mime: FILE_MIME_BY_EXT[ext] || "application/octet-stream", ext };
+  const id = `${crypto4.createHash("sha256").update(buffer).digest("hex")}.${type.ext}`;
+  const file = attachmentFile(stateDir2, key, id);
+  const dims = detected ? imageDimensions(buffer, type.mime) : null;
+  const sidecarContent = JSON.stringify({
+    v: 1,
+    mime: type.mime,
+    bytes: buffer.length,
+    width: dims?.width || 0,
+    height: dims?.height || 0,
+    ...displayName ? { name: displayName } : {}
+  });
+  const protectedRefs = new Set(referenced);
+  protectedRefs.add(`${key}/${id}`);
+  const admission = { ttlMs, maxDiskBytes, maxObjects, referenced: protectedRefs, evictionGraceMs };
+  const isNew = !await pathExists(file);
+  if (isNew) {
+    const newCharge = allocatedBytes(buffer.length) + allocatedBytes(sidecarContent.length);
+    if (!await admitAttachmentCharge(stateDir2, newCharge, admission)) {
+      throw statusError("attachment storage is full", 507);
+    }
+    await ensureAttachmentDir(stateDir2, key);
+    await writeFileAtomically2(file, buffer);
+    await writeSidecar(file, sidecarContent);
+  } else {
+    const now = /* @__PURE__ */ new Date();
+    try {
+      await touchFile(file, now, now);
+    } catch {
+      await writeFileAtomically2(file, buffer);
+    }
+    if (!await pathExists(sidecarPath(file))) {
+      if (await admitAttachmentCharge(stateDir2, allocatedBytes(sidecarContent.length), admission)) {
+        await writeSidecar(file, sidecarContent);
+      }
+    }
+  }
+  return buildMetadata(id, file, type.mime, buffer.length, dims, displayName);
+}
+async function resolveAttachment(stateDir2, key, id) {
+  if (!isValidAttachmentKey(key) || !isValidAttachmentId(id)) return null;
+  const file = attachmentFile(stateDir2, key, id);
+  let info;
+  try {
+    info = await stat3(file);
+  } catch (error) {
+    if (error && error.code === "ENOENT") return null;
+    throw error;
+  }
+  if (!info.isFile()) return null;
+  const mime = mimeOfId(id);
+  const image = isImageAttachmentId(id);
+  const dims = image ? await readSidecarDims(file) ?? await readDimensions(file, mime) : null;
+  return buildMetadata(id, file, mime, info.size, dims, await readSidecarName(file));
+}
+async function statAttachmentForServe(stateDir2, key, id) {
+  if (!isValidAttachmentKey(key) || !isValidAttachmentId(id)) return null;
+  const file = attachmentFile(stateDir2, key, id);
+  try {
+    const info = await stat3(file);
+    if (!info.isFile()) return null;
+  } catch (error) {
+    if (error && error.code === "ENOENT") return null;
+    throw error;
+  }
+  return {
+    file,
+    mime: mimeOfId(id),
+    image: isImageAttachmentId(id),
+    name: isImageAttachmentId(id) ? "" : await readSidecarName(file)
+  };
+}
+async function readDimensions(file, mime) {
+  try {
+    return imageDimensions(await readFile4(file), mime);
+  } catch {
+    return null;
+  }
+}
+async function removeAttachment(stateDir2, key, id) {
+  if (!isValidAttachmentKey(key) || !isValidAttachmentId(id)) return false;
+  const file = attachmentFile(stateDir2, key, id);
+  await rm2(sidecarPath(file), { force: true }).catch(() => {
+  });
+  try {
+    await rm2(file);
+    return true;
+  } catch (error) {
+    if (error && error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+async function listAttachments(stateDir2) {
+  const root = path7.join(stateDir2, "attachments");
+  const sessionDirs = await readdirSafe(root);
+  const files = [];
+  for (const dirent of sessionDirs) {
+    if (!dirent.isDirectory() || !isValidAttachmentKey(dirent.name)) continue;
+    const dir = path7.join(root, dirent.name);
+    for (const entry of await readdirSafe(dir)) {
+      if (!entry.isFile() || !isValidAttachmentId(entry.name)) continue;
+      const filePath = path7.join(dir, entry.name);
+      try {
+        const info = await stat3(filePath);
+        let sidecarBytes = 0;
+        try {
+          sidecarBytes = (await stat3(sidecarPath(filePath))).size;
+        } catch {
+        }
+        files.push({
+          key: dirent.name,
+          id: entry.name,
+          path: filePath,
+          bytes: info.size,
+          chargedBytes: allocatedBytes(info.size) + (sidecarBytes > 0 ? allocatedBytes(sidecarBytes) : 0),
+          mtimeMs: info.mtimeMs
+        });
+      } catch {
+      }
+    }
+  }
+  return files;
+}
+async function sweepAttachments(stateDir2, options = {}) {
+  const {
+    ttlMs = DEFAULT_ATTACHMENT_TTL_MS,
+    maxDiskBytes = null,
+    maxObjects = null,
+    referenced = /* @__PURE__ */ new Set(),
+    now = Date.now(),
+    // A freshly written attachment may be a "ready card" the user dropped into the
+    // composer but has not queued on a prompt yet, so it is unreferenced. Cap eviction
+    // otherwise deletes it out from under the imminent Send (unrecoverable not-found).
+    // Files younger than this grace are never cap-evicted; 0 disables the grace so the
+    // pure mechanism (and its tests) evict oldest-unreferenced regardless of age.
+    evictionGraceMs = 0
+  } = options;
+  const files = await listAttachments(stateDir2);
+  let deleted = 0;
+  let freedBytes = 0;
+  const survivors = [];
+  for (const file of files) {
+    const isReferenced = referenced.has(`${file.key}/${file.id}`);
+    const expired = ttlMs != null && now - file.mtimeMs > ttlMs;
+    if (!isReferenced && expired) {
+      if (await removeFile(file.path)) {
+        deleted += 1;
+        freedBytes += file.bytes;
+      } else {
+        survivors.push({ ...file, referenced: false });
+      }
+    } else {
+      survivors.push({ ...file, referenced: isReferenced });
+    }
+  }
+  let chargedTotal = survivors.reduce((sum, file) => sum + file.chargedBytes, 0);
+  let objectCount = survivors.length;
+  const evictOldestUnreferenced = async (overBudget) => {
+    const evictable = survivors.filter((file) => {
+      if (file.evicted || file.referenced) return false;
+      if (evictionGraceMs > 0 && now - file.mtimeMs < evictionGraceMs) return false;
+      return true;
+    }).sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const file of evictable) {
+      if (!overBudget()) break;
+      if (await removeFile(file.path)) {
+        file.evicted = true;
+        deleted += 1;
+        freedBytes += file.bytes;
+        chargedTotal -= file.chargedBytes;
+        objectCount -= 1;
+      }
+    }
+  };
+  if (maxDiskBytes != null) {
+    await evictOldestUnreferenced(() => chargedTotal > maxDiskBytes);
+  }
+  if (maxObjects != null) {
+    await evictOldestUnreferenced(() => objectCount > maxObjects);
+  }
+  const orphans = await reapOrphanFiles(stateDir2, now);
+  deleted += orphans.deleted;
+  freedBytes += orphans.freedBytes;
+  await pruneEmptyDirs(path7.join(stateDir2, "attachments"));
+  return { deleted, freedBytes };
+}
+async function committedChargedBytes(stateDir2) {
+  const root = path7.join(stateDir2, "attachments");
+  let total = 0;
+  for (const dirent of await readdirSafe(root)) {
+    if (!dirent.isDirectory() || !isValidAttachmentKey(dirent.name)) continue;
+    const dir = path7.join(root, dirent.name);
+    for (const entry of await readdirSafe(dir)) {
+      if (!entry.isFile()) continue;
+      try {
+        total += allocatedBytes((await stat3(path7.join(dir, entry.name))).size);
+      } catch {
+      }
+    }
+  }
+  return total;
+}
+async function reapOrphanFiles(stateDir2, now) {
+  const root = path7.join(stateDir2, "attachments");
+  let deleted = 0;
+  let freedBytes = 0;
+  for (const dirent of await readdirSafe(root)) {
+    if (!dirent.isDirectory() || !isValidAttachmentKey(dirent.name)) continue;
+    const dir = path7.join(root, dirent.name);
+    const entries = await readdirSafe(dir);
+    const present = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const filePath = path7.join(dir, entry.name);
+      const sidecarMatch = SIDECAR_ORPHAN_RE.exec(entry.name);
+      try {
+        if (TEMP_FILE_RE.test(entry.name)) {
+          const info = await stat3(filePath);
+          if (now - info.mtimeMs <= ATTACHMENT_TEMP_GRACE_MS) continue;
+          if (await removeFile(filePath)) {
+            deleted += 1;
+            freedBytes += info.size;
+          }
+        } else if (sidecarMatch && !present.has(sidecarMatch[1])) {
+          const info = await stat3(filePath);
+          if (await removeFile(filePath)) {
+            deleted += 1;
+            freedBytes += info.size;
+          }
+        }
+      } catch {
+      }
+    }
+  }
+  return { deleted, freedBytes };
+}
+async function readdirSafe(dir) {
+  try {
+    return await readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if (error && error.code === "ENOENT") return [];
+    throw error;
+  }
+}
+async function removeFile(file) {
+  await rm2(sidecarPath(file), { force: true }).catch(() => {
+  });
+  try {
+    await rm2(file, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function pruneEmptyDirs(root) {
+  for (const dirent of await readdirSafe(root)) {
+    if (!dirent.isDirectory()) continue;
+    const dir = path7.join(root, dirent.name);
+    try {
+      if ((await readdir(dir)).length === 0) await rm2(dir, { recursive: true, force: true });
+    } catch {
+    }
+  }
+}
+
+// src/session-store.js
 var MAX_PUSHED_NOTES = 50;
 var LAYOUT_WARNINGS_TARGET_TYPE = "layout-warnings";
 var MAX_ARTIFACT_FAILURES = 20;
@@ -9793,7 +10409,7 @@ var MAX_DELIVERED_ATTACHMENTS = 256;
 var SessionStore = class {
   constructor(file) {
     this.file = file;
-    this.journalFile = path7.join(path7.dirname(file), "feedback-journal.jsonl");
+    this.journalFile = path8.join(path8.dirname(file), "feedback-journal.jsonl");
     this.lock = new AsyncMutex();
     this.artifactLoads = /* @__PURE__ */ new Map();
     this.chromeLoadContexts = /* @__PURE__ */ new Map();
@@ -9958,7 +10574,13 @@ var SessionStore = class {
       }
     }
     session.layout_warnings = warnings;
-    const userMessages = restoring ? [] : acceptedPrompts.filter((prompt) => prompt.tag === "message" && prompt.prompt).map((prompt) => ({ role: "user", text: prompt.prompt, at: (/* @__PURE__ */ new Date()).toISOString() }));
+    const userMessages = restoring ? [] : acceptedPrompts.filter((prompt) => prompt.tag === "message" && (prompt.prompt || prompt.attachments?.length)).map((prompt) => ({
+      role: "user",
+      text: prompt.prompt || attachmentOnlyLabel(prompt.attachments),
+      at: (/* @__PURE__ */ new Date()).toISOString(),
+      // the files sent with it show under the message in the chat (driver, round 45)
+      ...Array.isArray(prompt.attachments) && prompt.attachments.length ? { attachments: prompt.attachments.map((a) => ({ id: a.id, name: a.name || "" })) } : {}
+    }));
     const existingPrompts = Array.isArray(session.prompts) ? session.prompts : [];
     session.prompts = restoring ? [...acceptedPrompts, ...existingPrompts] : [...existingPrompts, ...acceptedPrompts];
     session.chat = [...session.chat || [], ...userMessages];
@@ -10002,7 +10624,7 @@ var SessionStore = class {
   async readFeedbackJournal(key, { limit } = {}) {
     let raw;
     try {
-      raw = await readFile4(this.journalFile, "utf8");
+      raw = await readFile5(this.journalFile, "utf8");
     } catch (error) {
       if (
         /** @type {NodeJS.ErrnoException} */
@@ -10030,7 +10652,7 @@ var SessionStore = class {
       if (!session) {
         return null;
       }
-      const chromeLoadToken = crypto4.randomBytes(24).toString("base64url");
+      const chromeLoadToken = crypto5.randomBytes(24).toString("base64url");
       this.chromeLoadContexts.set(key, chromeLoadToken);
       const activeLoad = this.artifactLoads.get(key);
       return {
@@ -10079,7 +10701,7 @@ var SessionStore = class {
         return staleResult("out-of-order");
       }
       const artifactRevision = normalizeRevision(session.artifact_revision) + 1;
-      const artifactLoadToken = crypto4.randomBytes(24).toString("base64url");
+      const artifactLoadToken = crypto5.randomBytes(24).toString("base64url");
       this.artifactLoads.set(key, {
         artifactRevision,
         artifactLoadToken,
@@ -10389,7 +11011,7 @@ var SessionStore = class {
       const session = state.sessions[key];
       if (!session) return null;
       const note = {
-        id: "n" + crypto4.randomUUID().replaceAll("-", "").slice(0, 20),
+        id: "n" + crypto5.randomUUID().replaceAll("-", "").slice(0, 20),
         prompt,
         at: (/* @__PURE__ */ new Date()).toISOString()
       };
@@ -10477,7 +11099,7 @@ var SessionStore = class {
   }
   async readState() {
     try {
-      const raw = await readFile4(this.file, "utf8");
+      const raw = await readFile5(this.file, "utf8");
       const parsed = JSON.parse(raw);
       return { sessions: parsed.sessions || {} };
     } catch (error) {
@@ -10490,7 +11112,7 @@ var SessionStore = class {
   async readSnapshot() {
     let info;
     try {
-      info = await stat3(this.file);
+      info = await stat4(this.file);
     } catch (error) {
       if (error && error.code === "ENOENT") return deepFreeze({ sessions: {} });
       throw error;
@@ -10503,7 +11125,7 @@ var SessionStore = class {
   }
   async writeState(state) {
     this.#snapshot = null;
-    await writeFile2(this.file, `${JSON.stringify(state, null, 2)}
+    await writeFile3(this.file, `${JSON.stringify(state, null, 2)}
 `);
   }
 };
@@ -10515,14 +11137,14 @@ function deepFreeze(value) {
   return value;
 }
 async function canonicalFile(file) {
-  const absolute = path7.resolve(file);
+  const absolute = path8.resolve(file);
   return realpath3(absolute);
 }
 function normalizeDelivery(value) {
   return value === "push" || value === "poll" ? value : "";
 }
 function sessionKey(file) {
-  return crypto4.createHash("sha256").update(file).digest("hex").slice(0, 16);
+  return crypto5.createHash("sha256").update(file).digest("hex").slice(0, 16);
 }
 function normalizePrompt(prompt) {
   const normalized = {
@@ -10577,6 +11199,9 @@ function normalizeAttachmentRefs(value) {
   return { refs, malformed };
 }
 var MAX_REPORTED_ATTACHMENT_REJECTIONS = 4;
+function attachmentOnlyLabel(attachments) {
+  return attachments.every((attachment) => isImageAttachmentId(attachment.id)) ? "Image message" : "File message";
+}
 function boundAttachmentRefs(normalized, options) {
   const maxPerPrompt = Number.isFinite(options.maxPerPrompt) ? options.maxPerPrompt : Infinity;
   const malformed = normalized.flatMap((entry) => entry.malformed);
@@ -10693,564 +11318,6 @@ function normalizeTarget(target) {
   if (target.type === EXCALIDRAW_SCENE_TARGET_TYPE) return normalizeExcalidrawSceneTarget(target);
   if (target.type === LAYOUT_WARNINGS_TARGET_TYPE) return normalizeLayoutWarningsTarget(target);
   return JSON.parse(JSON.stringify(target));
-}
-
-// src/attachment-store.js
-import crypto5 from "node:crypto";
-import { chmod, mkdir as mkdir5, readdir, readFile as readFile5, rename as rename2, rm as rm2, stat as stat4, utimes, writeFile as writeFile3 } from "node:fs/promises";
-import path8 from "node:path";
-var KEY_RE2 = /^[0-9a-f]{16}$/;
-var ID_RE = /^[0-9a-f]{64}\.([a-z0-9]{1,8})$/;
-var MIME_BY_EXT = { png: "image/png", jpg: "image/jpeg", webp: "image/webp" };
-var FILE_MIME_BY_EXT = {
-  pdf: "application/pdf",
-  txt: "text/plain",
-  md: "text/markdown",
-  csv: "text/csv",
-  json: "application/json",
-  html: "text/html",
-  xml: "application/xml",
-  zip: "application/zip",
-  gif: "image/gif",
-  svg: "image/svg+xml"
-};
-function isImageAttachmentId(id) {
-  const ext = String(id || "").slice(String(id || "").lastIndexOf(".") + 1);
-  return Object.hasOwn(MIME_BY_EXT, ext);
-}
-function mimeOfId(id) {
-  const ext = String(id).slice(String(id).lastIndexOf(".") + 1);
-  return MIME_BY_EXT[ext] || FILE_MIME_BY_EXT[ext] || "application/octet-stream";
-}
-function fileExtension(name) {
-  const match = /\.([A-Za-z0-9]{1,8})$/.exec(String(name || ""));
-  const ext = match ? match[1].toLowerCase() : "bin";
-  if (Object.hasOwn(MIME_BY_EXT, ext) || ext === "jpeg" || ext === "meta" || ext === "tmp") return "bin";
-  return ext;
-}
-function printableBaseName(name) {
-  const base = String(name || "").split(/[\\/]/).pop() || "";
-  return [...base].filter((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127).join("").trim();
-}
-function cleanAttachmentName(name) {
-  return [...printableBaseName(name)].slice(0, 120).join("");
-}
-var DEFAULT_MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-var DEFAULT_MAX_ATTACHMENTS_PER_PROMPT = 4;
-var DEFAULT_MAX_PROMPT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
-var DEFAULT_ATTACHMENT_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
-var DEFAULT_MAX_ATTACHMENT_DISK_BYTES = 512 * 1024 * 1024;
-var ATTACHMENT_EVICTION_GRACE_MS = 60 * 60 * 1e3;
-var ATTACHMENT_FILE_MODE = 384;
-var ATTACHMENT_DIR_MODE = 448;
-var ATTACHMENT_ALLOC_BLOCK_BYTES = 4096;
-function allocatedBytes(logicalBytes) {
-  const n = Math.max(0, Number(logicalBytes) || 0);
-  return Math.max(1, Math.ceil(n / ATTACHMENT_ALLOC_BLOCK_BYTES)) * ATTACHMENT_ALLOC_BLOCK_BYTES;
-}
-var TEMP_FILE_RE = /\.\d+\.\d+\.tmp$/;
-var ATTACHMENT_TEMP_GRACE_MS = 5 * 60 * 1e3;
-var SIDECAR_ORPHAN_RE = /^([0-9a-f]{64}\.[a-z0-9]{1,8})\.meta$/;
-var temporaryFileId2 = 0;
-function isValidAttachmentKey(key) {
-  return KEY_RE2.test(String(key || ""));
-}
-function isValidAttachmentId(id) {
-  return ID_RE.test(String(id || ""));
-}
-function attachmentsDir(stateDir2, key) {
-  return path8.join(stateDir2, "attachments", String(key));
-}
-function attachmentFile(stateDir2, key, id) {
-  return path8.join(attachmentsDir(stateDir2, key), id);
-}
-function resolveAttachmentConfig(env = process.env) {
-  const maxDiskBytes = diskCapEnv(env.REVIEW_SURFACE_MAX_ATTACHMENT_DISK_MB);
-  return {
-    maxBytes: positiveIntEnv(env.REVIEW_SURFACE_MAX_ATTACHMENT_BYTES, DEFAULT_MAX_ATTACHMENT_BYTES),
-    maxPerPrompt: positiveIntEnv(env.REVIEW_SURFACE_MAX_ATTACHMENTS_PER_PROMPT, DEFAULT_MAX_ATTACHMENTS_PER_PROMPT),
-    maxPromptBytes: positiveIntEnv(env.REVIEW_SURFACE_MAX_PROMPT_ATTACHMENT_BYTES, DEFAULT_MAX_PROMPT_ATTACHMENT_BYTES),
-    ttlMs: durationEnv(env.REVIEW_SURFACE_ATTACHMENT_TTL_MS, DEFAULT_ATTACHMENT_TTL_MS),
-    maxDiskBytes,
-    // DERIVED from the disk budget, never a separate knob: the most stored objects
-    // the byte cap could ever admit is the budget divided by the minimum per-object
-    // charge (an image block + a sidecar block). Deriving it means the object bound
-    // can only agree with the byte cap, never contradict it - avoiding a second
-    // hand-picked constant that could drift out of sync.
-    maxObjects: maxDiskBytes == null ? null : Math.floor(maxDiskBytes / (2 * ATTACHMENT_ALLOC_BLOCK_BYTES)),
-    // Fixed safety window (not env-tunable), so the server's periodic sweep and the
-    // upload admission both refuse to cap-evict a just-written ready card.
-    evictionGraceMs: ATTACHMENT_EVICTION_GRACE_MS
-  };
-}
-function positiveIntEnv(raw, fallback) {
-  const trimmed = String(raw ?? "").trim();
-  if (trimmed === "") return fallback;
-  const value = Math.floor(Number(trimmed));
-  return Number.isFinite(value) && value >= 1 ? value : fallback;
-}
-function durationEnv(raw, fallback) {
-  const trimmed = String(raw ?? "").trim();
-  if (trimmed === "") return fallback;
-  if (trimmed === "0" || trimmed.toLowerCase() === "off") return null;
-  const value = Number(trimmed);
-  return Number.isFinite(value) && value > 0 ? value : fallback;
-}
-function diskCapEnv(raw, fallback = DEFAULT_MAX_ATTACHMENT_DISK_BYTES) {
-  const trimmed = String(raw ?? "").trim();
-  if (trimmed === "") return fallback;
-  if (trimmed === "0" || trimmed.toLowerCase() === "off") return null;
-  const value = Number(trimmed);
-  if (!Number.isFinite(value) || value <= 0) return fallback;
-  const bytes = Math.floor(value * 1024 * 1024);
-  return bytes >= 1 ? bytes : fallback;
-}
-var ACCEPTED_IMAGE_MIME = ["image/png", "image/jpeg", "image/webp"];
-function detectImageType(buffer) {
-  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
-  if (buffer[0] === 137 && buffer[1] === 80 && buffer[2] === 78 && buffer[3] === 71 && buffer[4] === 13 && buffer[5] === 10 && buffer[6] === 26 && buffer[7] === 10) {
-    return { mime: "image/png", ext: "png" };
-  }
-  if (buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255) {
-    return { mime: "image/jpeg", ext: "jpg" };
-  }
-  if (buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP") {
-    return { mime: "image/webp", ext: "webp" };
-  }
-  return null;
-}
-function imageDimensions(buffer, mime) {
-  if (!Buffer.isBuffer(buffer)) return null;
-  try {
-    if (mime === "image/png") return pngDimensions(buffer);
-    if (mime === "image/jpeg") return jpegDimensions(buffer);
-    if (mime === "image/webp") return webpDimensions(buffer);
-  } catch {
-    return null;
-  }
-  return null;
-}
-function pngDimensions(b) {
-  if (b.length < 24 || b.toString("ascii", 12, 16) !== "IHDR") return null;
-  return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
-}
-function jpegDimensions(b) {
-  const len = b.length;
-  let offset = 2;
-  while (offset + 1 < len) {
-    if (b[offset] !== 255) {
-      offset += 1;
-      continue;
-    }
-    let marker = b[offset + 1];
-    while (marker === 255 && offset + 2 < len) {
-      offset += 1;
-      marker = b[offset + 1];
-    }
-    offset += 2;
-    if (marker === 1 || marker === 216 || marker === 217 || marker >= 208 && marker <= 215) continue;
-    if (offset + 1 >= len) break;
-    const segmentLength = b.readUInt16BE(offset);
-    const isFrameHeader = marker >= 192 && marker <= 207 && marker !== 196 && marker !== 200 && marker !== 204;
-    if (isFrameHeader) {
-      if (offset + 7 >= len) break;
-      return { height: b.readUInt16BE(offset + 3), width: b.readUInt16BE(offset + 5) };
-    }
-    offset += segmentLength;
-  }
-  return null;
-}
-function webpDimensions(b) {
-  if (b.length < 25) return null;
-  const fourcc = b.toString("ascii", 12, 16);
-  if (fourcc === "VP8 " && b.length >= 30) {
-    return { width: b.readUInt16LE(26) & 16383, height: b.readUInt16LE(28) & 16383 };
-  }
-  if (fourcc === "VP8L") {
-    const b0 = b[21];
-    const b1 = b[22];
-    const b2 = b[23];
-    const b3 = b[24];
-    return {
-      width: 1 + ((b1 & 63) << 8 | b0),
-      height: 1 + ((b3 & 15) << 10 | b2 << 2 | (b1 & 192) >> 6)
-    };
-  }
-  if (fourcc === "VP8X" && b.length >= 30) {
-    return {
-      width: 1 + (b[24] | b[25] << 8 | b[26] << 16),
-      height: 1 + (b[27] | b[28] << 8 | b[29] << 16)
-    };
-  }
-  return null;
-}
-function buildMetadata(id, file, mime, bytes, dims, name = "") {
-  const image = isImageAttachmentId(id);
-  return {
-    id,
-    type: image ? "image" : "file",
-    path: file,
-    mime,
-    bytes,
-    width: dims?.width || 0,
-    height: dims?.height || 0,
-    ...name ? { name } : {}
-  };
-}
-async function readSidecarName(file) {
-  try {
-    const parsed = JSON.parse(await readFile5(sidecarPath(file), "utf8"));
-    return typeof parsed?.name === "string" ? cleanAttachmentName(parsed.name) : "";
-  } catch {
-    return "";
-  }
-}
-async function pathExists(file) {
-  try {
-    await stat4(file);
-    return true;
-  } catch (error) {
-    if (error && error.code === "ENOENT") return false;
-    throw error;
-  }
-}
-function sidecarPath(file) {
-  return `${file}.meta`;
-}
-async function writeSidecar(file, serializedMeta) {
-  try {
-    await writeFileAtomically2(sidecarPath(file), serializedMeta);
-  } catch {
-  }
-}
-async function readSidecarDims(file) {
-  try {
-    const parsed = JSON.parse(await readFile5(sidecarPath(file), "utf8"));
-    const width = Number(parsed?.width);
-    const height = Number(parsed?.height);
-    if (Number.isFinite(width) && Number.isFinite(height) && (width > 0 || height > 0)) {
-      return { width, height };
-    }
-  } catch {
-  }
-  return null;
-}
-async function writeFileAtomically2(file, content) {
-  const temporary = `${file}.${process.pid}.${++temporaryFileId2}.tmp`;
-  try {
-    await writeFile3(temporary, content, { mode: ATTACHMENT_FILE_MODE });
-    await rename2(temporary, file);
-  } catch (error) {
-    await rm2(temporary, { force: true }).catch(() => {
-    });
-    throw error;
-  }
-}
-async function ensureAttachmentDir(stateDir2, key) {
-  const root = path8.join(stateDir2, "attachments");
-  const dir = attachmentsDir(stateDir2, key);
-  await mkdir5(dir, { recursive: true, mode: ATTACHMENT_DIR_MODE });
-  for (const target of [root, dir]) {
-    await chmod(target, ATTACHMENT_DIR_MODE).catch(() => {
-    });
-  }
-  return dir;
-}
-function statusError(message, statusCode) {
-  const error = Object.assign(new Error(message), { statusCode });
-  return error;
-}
-async function admitAttachmentCharge(stateDir2, newCharge, { ttlMs, maxDiskBytes, maxObjects, referenced, evictionGraceMs }) {
-  if (maxDiskBytes == null || newCharge <= 0) return true;
-  await sweepAttachments(stateDir2, {
-    ttlMs,
-    maxDiskBytes: Math.max(0, maxDiskBytes - newCharge),
-    maxObjects,
-    referenced,
-    evictionGraceMs
-  });
-  const committed = await committedChargedBytes(stateDir2);
-  return committed + newCharge <= maxDiskBytes;
-}
-async function writeAttachment(stateDir2, key, buffer, {
-  maxBytes = DEFAULT_MAX_ATTACHMENT_BYTES,
-  touchFile = utimes,
-  maxDiskBytes = null,
-  maxObjects = null,
-  ttlMs = null,
-  referenced = /* @__PURE__ */ new Set(),
-  evictionGraceMs = 0,
-  name = ""
-} = {}) {
-  if (!isValidAttachmentKey(key)) throw statusError(`invalid attachment session key: ${key}`, 400);
-  if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw statusError("empty attachment upload", 400);
-  if (buffer.length > maxBytes) throw statusError(`attachment exceeds the ${maxBytes} byte limit`, 413);
-  const detected = detectImageType(buffer);
-  const displayName = cleanAttachmentName(name);
-  const ext = detected ? detected.ext : fileExtension(printableBaseName(name));
-  const type = detected || { mime: FILE_MIME_BY_EXT[ext] || "application/octet-stream", ext };
-  const id = `${crypto5.createHash("sha256").update(buffer).digest("hex")}.${type.ext}`;
-  const file = attachmentFile(stateDir2, key, id);
-  const dims = detected ? imageDimensions(buffer, type.mime) : null;
-  const sidecarContent = JSON.stringify({
-    v: 1,
-    mime: type.mime,
-    bytes: buffer.length,
-    width: dims?.width || 0,
-    height: dims?.height || 0,
-    ...displayName ? { name: displayName } : {}
-  });
-  const protectedRefs = new Set(referenced);
-  protectedRefs.add(`${key}/${id}`);
-  const admission = { ttlMs, maxDiskBytes, maxObjects, referenced: protectedRefs, evictionGraceMs };
-  const isNew = !await pathExists(file);
-  if (isNew) {
-    const newCharge = allocatedBytes(buffer.length) + allocatedBytes(sidecarContent.length);
-    if (!await admitAttachmentCharge(stateDir2, newCharge, admission)) {
-      throw statusError("attachment storage is full", 507);
-    }
-    await ensureAttachmentDir(stateDir2, key);
-    await writeFileAtomically2(file, buffer);
-    await writeSidecar(file, sidecarContent);
-  } else {
-    const now = /* @__PURE__ */ new Date();
-    try {
-      await touchFile(file, now, now);
-    } catch {
-      await writeFileAtomically2(file, buffer);
-    }
-    if (!await pathExists(sidecarPath(file))) {
-      if (await admitAttachmentCharge(stateDir2, allocatedBytes(sidecarContent.length), admission)) {
-        await writeSidecar(file, sidecarContent);
-      }
-    }
-  }
-  return buildMetadata(id, file, type.mime, buffer.length, dims, displayName);
-}
-async function resolveAttachment(stateDir2, key, id) {
-  if (!isValidAttachmentKey(key) || !isValidAttachmentId(id)) return null;
-  const file = attachmentFile(stateDir2, key, id);
-  let info;
-  try {
-    info = await stat4(file);
-  } catch (error) {
-    if (error && error.code === "ENOENT") return null;
-    throw error;
-  }
-  if (!info.isFile()) return null;
-  const mime = mimeOfId(id);
-  const image = isImageAttachmentId(id);
-  const dims = image ? await readSidecarDims(file) ?? await readDimensions(file, mime) : null;
-  return buildMetadata(id, file, mime, info.size, dims, await readSidecarName(file));
-}
-async function statAttachmentForServe(stateDir2, key, id) {
-  if (!isValidAttachmentKey(key) || !isValidAttachmentId(id)) return null;
-  const file = attachmentFile(stateDir2, key, id);
-  try {
-    const info = await stat4(file);
-    if (!info.isFile()) return null;
-  } catch (error) {
-    if (error && error.code === "ENOENT") return null;
-    throw error;
-  }
-  return {
-    file,
-    mime: mimeOfId(id),
-    image: isImageAttachmentId(id),
-    name: isImageAttachmentId(id) ? "" : await readSidecarName(file)
-  };
-}
-async function readDimensions(file, mime) {
-  try {
-    return imageDimensions(await readFile5(file), mime);
-  } catch {
-    return null;
-  }
-}
-async function removeAttachment(stateDir2, key, id) {
-  if (!isValidAttachmentKey(key) || !isValidAttachmentId(id)) return false;
-  const file = attachmentFile(stateDir2, key, id);
-  await rm2(sidecarPath(file), { force: true }).catch(() => {
-  });
-  try {
-    await rm2(file);
-    return true;
-  } catch (error) {
-    if (error && error.code === "ENOENT") return false;
-    throw error;
-  }
-}
-async function listAttachments(stateDir2) {
-  const root = path8.join(stateDir2, "attachments");
-  const sessionDirs = await readdirSafe(root);
-  const files = [];
-  for (const dirent of sessionDirs) {
-    if (!dirent.isDirectory() || !isValidAttachmentKey(dirent.name)) continue;
-    const dir = path8.join(root, dirent.name);
-    for (const entry of await readdirSafe(dir)) {
-      if (!entry.isFile() || !isValidAttachmentId(entry.name)) continue;
-      const filePath = path8.join(dir, entry.name);
-      try {
-        const info = await stat4(filePath);
-        let sidecarBytes = 0;
-        try {
-          sidecarBytes = (await stat4(sidecarPath(filePath))).size;
-        } catch {
-        }
-        files.push({
-          key: dirent.name,
-          id: entry.name,
-          path: filePath,
-          bytes: info.size,
-          chargedBytes: allocatedBytes(info.size) + (sidecarBytes > 0 ? allocatedBytes(sidecarBytes) : 0),
-          mtimeMs: info.mtimeMs
-        });
-      } catch {
-      }
-    }
-  }
-  return files;
-}
-async function sweepAttachments(stateDir2, options = {}) {
-  const {
-    ttlMs = DEFAULT_ATTACHMENT_TTL_MS,
-    maxDiskBytes = null,
-    maxObjects = null,
-    referenced = /* @__PURE__ */ new Set(),
-    now = Date.now(),
-    // A freshly written attachment may be a "ready card" the user dropped into the
-    // composer but has not queued on a prompt yet, so it is unreferenced. Cap eviction
-    // otherwise deletes it out from under the imminent Send (unrecoverable not-found).
-    // Files younger than this grace are never cap-evicted; 0 disables the grace so the
-    // pure mechanism (and its tests) evict oldest-unreferenced regardless of age.
-    evictionGraceMs = 0
-  } = options;
-  const files = await listAttachments(stateDir2);
-  let deleted = 0;
-  let freedBytes = 0;
-  const survivors = [];
-  for (const file of files) {
-    const isReferenced = referenced.has(`${file.key}/${file.id}`);
-    const expired = ttlMs != null && now - file.mtimeMs > ttlMs;
-    if (!isReferenced && expired) {
-      if (await removeFile(file.path)) {
-        deleted += 1;
-        freedBytes += file.bytes;
-      } else {
-        survivors.push({ ...file, referenced: false });
-      }
-    } else {
-      survivors.push({ ...file, referenced: isReferenced });
-    }
-  }
-  let chargedTotal = survivors.reduce((sum, file) => sum + file.chargedBytes, 0);
-  let objectCount = survivors.length;
-  const evictOldestUnreferenced = async (overBudget) => {
-    const evictable = survivors.filter((file) => {
-      if (file.evicted || file.referenced) return false;
-      if (evictionGraceMs > 0 && now - file.mtimeMs < evictionGraceMs) return false;
-      return true;
-    }).sort((a, b) => a.mtimeMs - b.mtimeMs);
-    for (const file of evictable) {
-      if (!overBudget()) break;
-      if (await removeFile(file.path)) {
-        file.evicted = true;
-        deleted += 1;
-        freedBytes += file.bytes;
-        chargedTotal -= file.chargedBytes;
-        objectCount -= 1;
-      }
-    }
-  };
-  if (maxDiskBytes != null) {
-    await evictOldestUnreferenced(() => chargedTotal > maxDiskBytes);
-  }
-  if (maxObjects != null) {
-    await evictOldestUnreferenced(() => objectCount > maxObjects);
-  }
-  const orphans = await reapOrphanFiles(stateDir2, now);
-  deleted += orphans.deleted;
-  freedBytes += orphans.freedBytes;
-  await pruneEmptyDirs(path8.join(stateDir2, "attachments"));
-  return { deleted, freedBytes };
-}
-async function committedChargedBytes(stateDir2) {
-  const root = path8.join(stateDir2, "attachments");
-  let total = 0;
-  for (const dirent of await readdirSafe(root)) {
-    if (!dirent.isDirectory() || !isValidAttachmentKey(dirent.name)) continue;
-    const dir = path8.join(root, dirent.name);
-    for (const entry of await readdirSafe(dir)) {
-      if (!entry.isFile()) continue;
-      try {
-        total += allocatedBytes((await stat4(path8.join(dir, entry.name))).size);
-      } catch {
-      }
-    }
-  }
-  return total;
-}
-async function reapOrphanFiles(stateDir2, now) {
-  const root = path8.join(stateDir2, "attachments");
-  let deleted = 0;
-  let freedBytes = 0;
-  for (const dirent of await readdirSafe(root)) {
-    if (!dirent.isDirectory() || !isValidAttachmentKey(dirent.name)) continue;
-    const dir = path8.join(root, dirent.name);
-    const entries = await readdirSafe(dir);
-    const present = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
-    for (const entry of entries) {
-      if (!entry.isFile()) continue;
-      const filePath = path8.join(dir, entry.name);
-      const sidecarMatch = SIDECAR_ORPHAN_RE.exec(entry.name);
-      try {
-        if (TEMP_FILE_RE.test(entry.name)) {
-          const info = await stat4(filePath);
-          if (now - info.mtimeMs <= ATTACHMENT_TEMP_GRACE_MS) continue;
-          if (await removeFile(filePath)) {
-            deleted += 1;
-            freedBytes += info.size;
-          }
-        } else if (sidecarMatch && !present.has(sidecarMatch[1])) {
-          const info = await stat4(filePath);
-          if (await removeFile(filePath)) {
-            deleted += 1;
-            freedBytes += info.size;
-          }
-        }
-      } catch {
-      }
-    }
-  }
-  return { deleted, freedBytes };
-}
-async function readdirSafe(dir) {
-  try {
-    return await readdir(dir, { withFileTypes: true });
-  } catch (error) {
-    if (error && error.code === "ENOENT") return [];
-    throw error;
-  }
-}
-async function removeFile(file) {
-  await rm2(sidecarPath(file), { force: true }).catch(() => {
-  });
-  try {
-    await rm2(file, { force: true });
-    return true;
-  } catch {
-    return false;
-  }
-}
-async function pruneEmptyDirs(root) {
-  for (const dirent of await readdirSafe(root)) {
-    if (!dirent.isDirectory()) continue;
-    const dir = path8.join(root, dirent.name);
-    try {
-      if ((await readdir(dir)).length === 0) await rm2(dir, { recursive: true, force: true });
-    } catch {
-    }
-  }
 }
 
 // src/server.js
@@ -12313,7 +12380,12 @@ data: ${JSON.stringify({ threads })}
         status: session.status,
         state: derivePageState(session, Date.now()),
         presence: computePresence(session.key, activePolls, deliveredFeedback),
-        chat: (session.chat || []).map((entry) => ({ role: entry.role, text: entry.text, at: entry.at || null })),
+        chat: (session.chat || []).map((entry) => ({
+          role: entry.role,
+          text: entry.text,
+          at: entry.at || null,
+          ...Array.isArray(entry.attachments) && entry.attachments.length ? { attachments: entry.attachments.map((a) => ({ id: String(a?.id || ""), name: String(a?.name || "") })) } : {}
+        })),
         turn_ended_at: session.turn_ended_at || null
       });
     } catch (error) {
@@ -13485,6 +13557,11 @@ var chromeIcons = {
     14
   ),
   minimize: chromeIcon('<line x1="5" y1="12" x2="19" y2="12"/>', 14),
+  // a thread window that stays open through a click outside (round 46)
+  pin: chromeIcon(
+    '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+    14
+  ),
   external: chromeIcon(
     '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
     14
@@ -13740,7 +13817,7 @@ ${faviconTag}
 <div class="bar"><div class="brand"><span class="brand-mark">Cadre</span></div><div class="spacer" aria-hidden="true"></div><div class="warnings-wrap" id="warningsWrap" hidden><button class="warnings-button" id="warningsButton" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="warningsDrawer">${chromeIcons.warning}<span class="warnings-count" id="warningsCount">0</span></button><div class="menu warnings-drawer" id="warningsDrawer" role="dialog" aria-labelledby="warningsTitle" aria-describedby="warningsSummary" hidden><div class="warnings-head"><h2 class="warnings-title" id="warningsTitle">Layout issues</h2><p class="warnings-summary" id="warningsSummary"></p></div><div class="warnings-toolbar"><label class="warnings-selectall"><input type="checkbox" id="warningsSelectAll"><span>Select all</span></label><span class="warnings-selected" id="warningsSelected" role="status" aria-live="polite"></span></div><div class="warnings-list" id="warningsList"></div><div class="warnings-foot"><p class="warnings-note">Queueing sends a repair request with your next feedback. An issue is marked resolved only after a newer artifact load and a complete check at the same viewport no longer finds it.</p><button class="button" id="warningsQueueButton" type="button" disabled>Queue selected fixes</button></div></div></div><button class="annotate-toggle report-toggle" id="hostReport" type="button" hidden aria-pressed="false" aria-label="Report">${chromeIcons.bug}</button><button class="more-button host-bell" id="hostBell" type="button" hidden aria-haspopup="menu" aria-expanded="false" aria-label="Notifications" title="Notifications">${chromeIcons.bell}<span class="host-bell-count" id="hostBellCount" hidden></span></button><button class="annotate-toggle" id="annotation" type="button" aria-pressed="true" aria-label="Annotate" title="${escapeHtml(modeToggleHint)}">${chromeIcons.annotate}</button><div class="more-wrap" id="moreWrap"><button class="more-button" id="moreButton" type="button" title="More" aria-haspopup="menu" aria-expanded="false">${chromeIcons.more}</button><div class="menu more-menu" id="moreMenu" hidden><div class="menu-head"><div class="menu-label">Page file location</div><button class="menu-file" id="copyPath" type="button" title="Copy where this page is saved \xB7 ${escapeHtml(session.file)}">${chromeIcons.file}<span class="menu-file-text"><span class="path-head">${escapeHtml(pathHead)}</span><span class="path-tail">${escapeHtml(pathTail)}</span></span><span class="copy-hint" id="copyHint"><span class="icon-copy">${chromeIcons.copy}</span><span class="icon-check">${chromeIcons.check}</span><span id="copyHintText">Copy</span></span></button></div><div class="menu-rule"></div><button class="menu-item" id="reloadArtifact" type="button">${chromeIcons.refresh}<span>Reload artifact</span></button><button class="menu-item" id="exportArtifact" type="button">${chromeIcons.download}<span>Download page</span></button>${shown("publish-link", `<button class="menu-item" id="shareArtifact" type="button">${chromeIcons.globe}<span>Publish link</span></button>`)}<div class="menu-rule"></div>${shown("send-page-and-end", `<button class="menu-item danger" id="sendPageAndEnd" type="button" title="Send the page review with This session&#39;s message and files, then end the session">${chromeIcons.exit}<span>Send page and end</span></button>`)}${shown("end-session", `<button class="menu-item danger" id="end" type="button">${chromeIcons.exit}<span>End session</span></button>`)}</div></div></div>
 <div class="layout"><div class="frame"><div class="report-banner" id="reportBanner" role="status" hidden>${chromeIcons.bugSmall}<span class="report-banner-text" id="reportBannerText"></span></div>${newerPageBar}${artifactFrame}<div class="chrome-notices" id="chromeNotices"><div class="presence-banner handoff-banner" id="handoffBanner" hidden><span>This review is open in another Review Surface tab.</span><button class="handoff-takeover" id="handoffTakeover" type="button">Take over here</button></div><div class="presence-banner handoff-banner" id="outdatedBanner" hidden><span id="outdatedText">The Review Surface server this page was connected to is no longer running. Reloading will work once it is running again.</span><span class="outdated-actions"><button class="handoff-takeover" id="outdatedReload" type="button">Check and reload</button><button class="handoff-takeover" id="outdatedDismiss" type="button">Dismiss</button></span></div></div></div><div class="panel-scrim" id="panelScrim"></div><aside class="panel" id="panel"><div class="panel-head" id="panelHead"><span class="panel-handle" aria-hidden="true"></span><div class="panel-head-row"><h2>Conversation</h2><span class="panel-summary" id="panelSummary" role="status" aria-live="polite"></span><button class="panel-toggle" id="panelToggle" type="button" aria-expanded="false" aria-controls="panel" aria-label="Show conversation">${chromeIcons.chevronUp}</button></div></div><div class="panel-scroll" id="panelScroll"><div class="chat" id="chatLog"></div><div class="annotation-pills" id="annotationPills"></div></div><div class="composer" id="chatComposer"><div class="presence-banner" id="presenceBanner" hidden>Your agent is not listening. If this persists, ask your agent to poll for updates from Review Surface.</div><textarea id="chatInput" placeholder="Write a message for the agent..."></textarea><div class="chat-attachments" id="chatAttachments"></div><div class="chat-attachment-toolbar"><button class="chat-attach" id="chatAttach" type="button">Attach files</button><input id="chatAttachInput" type="file" multiple hidden><span class="chat-attachment-notice" id="chatAttachmentNotice" role="status"></span></div><div class="send-hint" id="sendHint" hidden>Write a message or annotate an element first.</div><div class="actions" id="sendActions">${shown("send-page-and-end", `<button class="button button-danger" id="sendAndEnd" type="button">${chromeIcons.exit}<span>Send &amp; End</span></button>`)}<button class="button" id="send">Send to Agent</button></div></div></aside></div>
 <footer class="threads-footer" id="threadsWrap" hidden><button class="threads-button" id="threadsButton" type="button" title="All threads on this page" aria-haspopup="menu" aria-expanded="false" aria-controls="threadsMenu">${chromeIcons.threads}<span>Threads</span><span class="threads-count" id="threadsCount" hidden>0</span></button><button class="threads-scroll" id="threadsPrev" type="button" aria-label="Earlier tabs" hidden>\u2039</button><div class="threads-tabs" id="threadsTabs"></div><button class="threads-scroll" id="threadsNext" type="button" aria-label="Later tabs" hidden>\u203A</button><button class="threads-more" id="threadsMore" type="button" hidden>+0</button><div class="footer-home" id="footerHome"><div class="threads-page-tab" id="threadsPageTab"></div><div class="queue-dock" id="queueDock" hidden><button class="queue-open" id="queueOpen" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="queueMenu">Queued <span class="queue-count" id="queueCount">0</span></button><button class="queue-send" id="queueSend" type="button" title="Send everything queued to this page&#39;s agent now">Send</button><div class="menu queue-menu" id="queueMenu" role="menu" aria-label="Queued for this page" hidden><div class="menu-label">Queued for this page&#39;s agent</div><div class="queue-list" id="queueList"></div><div class="queue-menu-actions"><button class="button" id="queueMenuSend" type="button" title="Send everything queued to this page&#39;s agent now">Send</button></div></div></div></div><div class="menu threads-menu" id="threadsMenu" role="menu" aria-label="Threads" hidden><div class="threads-menu-head" id="threadsMenuHead"><span class="threads-menu-title">Threads</span><button class="chat-pop-info-toggle" id="threadsInfo" type="button" aria-expanded="false" aria-controls="threadsInfoText" aria-label="About this chat" title="About this chat">${chromeIcons.info}</button></div><p class="chat-pop-info chat-pop-info-top threads-info" id="threadsInfoText" hidden></p><div class="threads-menu-body"><div class="threads-list" id="threadsList"></div><div class="menu-label" id="threadsOtherLabel" hidden>On other pages</div><div class="threads-list" id="threadsOtherList"></div><div class="menu-label threads-archived-label" id="threadsArchivedLabel" hidden>Archived</div><div class="threads-list threads-archived" id="threadsArchivedList"></div></div><form class="threads-new" id="threadsNew" hidden><div class="menu-label">Start a thread on this page</div><textarea id="threadsNewText" rows="1" placeholder="Explore a side idea or clarify something..."></textarea><div class="chat-attachments threads-new-attachments" id="threadsNewAttachments"></div><div class="threads-new-attach-row"><button class="threads-new-attach" id="threadsNewAttach" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg><span>Attach files</span></button><input id="threadsNewAttachInput" type="file" multiple hidden><span class="chat-attachment-notice" id="threadsNewAttachmentNotice" role="status"></span></div><div class="chat-pop-tip"><span>Forks from this session \xB7 does not edit the page</span></div><div class="threads-new-agents" id="threadsNewAgents"></div></form><div class="menu-rule"></div><button class="menu-item" id="threadsNotify" type="button" hidden>${chromeIcons.bell}<span>Notify me of replies while I am in another tab</span></button></div></footer>
-<div class="chat-pop" id="chatPop" role="dialog" aria-modal="false" aria-labelledby="chatPopTitle" hidden><div class="chat-pop-head" id="chatPopHead"><button class="chat-pop-back" id="chatPopBack" type="button" hidden>\u2039 Threads</button><span class="chat-pop-title" id="chatPopTitle"></span><span class="thread-presence" id="chatPopPresence" role="status" aria-live="polite"></span><button class="thread-action" id="chatPopFull" type="button" aria-label="Full screen" aria-pressed="false">${chromeIcons.fullscreen}</button><button class="thread-action" id="chatPopExpand" type="button" aria-label="Open the thread with its page">${chromeIcons.external}</button><button class="thread-action" id="chatPopClose" type="button" aria-label="Minimize">${chromeIcons.minimize}</button></div><button class="chat-pop-info-toggle chat-pop-info-float" id="chatPopInfo" type="button" aria-expanded="false" aria-controls="chatPopInfoText" aria-label="About this chat" title="About this chat">${chromeIcons.info}</button><p class="chat-pop-info chat-pop-info-top" id="chatPopInfoText" hidden></p><div class="chat-pop-log" id="chatPopLog" role="log" aria-live="polite"></div><form class="chat-pop-compose" id="chatPopForm"><textarea id="chatPopInput" rows="1" placeholder="Message this thread..."></textarea><div class="chat-attachments chat-pop-attachments" id="chatPopAttachments"></div><div class="chat-attachment-toolbar chat-pop-attach-bar" id="chatPopAttachBar"><button class="chat-attach chat-pop-attach-text" id="chatPopAttach" type="button">Attach files</button><input id="chatPopAttachInput" type="file" multiple hidden><span class="chat-attachment-notice" id="chatPopAttachmentNotice" role="status"></span></div><div class="chat-pop-actions"><span class="chat-pop-hint" id="chatPopHint" role="status"></span><button class="button" type="submit" id="chatPopSend">Send</button></div></form></div>
+<div class="chat-pop" id="chatPop" role="dialog" aria-modal="false" aria-labelledby="chatPopTitle" hidden><div class="chat-pop-head" id="chatPopHead"><button class="chat-pop-back" id="chatPopBack" type="button" hidden>\u2039 Threads</button><span class="chat-pop-title" id="chatPopTitle"></span><span class="thread-presence" id="chatPopPresence" role="status" aria-live="polite"></span><button class="thread-action" id="chatPopFull" type="button" aria-label="Full screen" aria-pressed="false">${chromeIcons.fullscreen}</button><button class="thread-action" id="chatPopPin" type="button" aria-label="Pin: keep this window open when clicking outside it" aria-pressed="false" title="Pin: keep this window open when clicking outside it">${chromeIcons.pin}</button><button class="thread-action" id="chatPopClose" type="button" aria-label="Minimize">${chromeIcons.minimize}</button></div><button class="chat-pop-info-toggle chat-pop-info-float" id="chatPopInfo" type="button" aria-expanded="false" aria-controls="chatPopInfoText" aria-label="About this chat" title="About this chat">${chromeIcons.info}</button><p class="chat-pop-info chat-pop-info-top" id="chatPopInfoText" hidden></p><button class="chat-pop-info-link" id="chatPopExpand" type="button" hidden>Open the thread with its page</button><div class="chat-pop-log" id="chatPopLog" role="log" aria-live="polite"></div><div class="chat-pop-more-wrap"><button class="chat-pop-info-toggle chat-pop-more" id="chatPopMore" type="button" aria-label="More below: go to the end" title="More below" hidden><svg width="10" height="6" viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 1l4 4 4-4"/></svg></button></div><form class="chat-pop-compose" id="chatPopForm"><textarea id="chatPopInput" rows="1" placeholder="Message this thread..."></textarea><div class="chat-attachments chat-pop-attachments" id="chatPopAttachments"></div><div class="chat-attachment-toolbar chat-pop-attach-bar" id="chatPopAttachBar"><button class="chat-attach chat-pop-attach-text" id="chatPopAttach" type="button">Attach files</button><input id="chatPopAttachInput" type="file" multiple hidden><span class="chat-attachment-notice" id="chatPopAttachmentNotice" role="status"></span></div><div class="chat-pop-actions"><span class="chat-pop-hint" id="chatPopHint" role="status"></span><button class="button" type="submit" id="chatPopSend">Send</button></div></form></div>
 <div class="thread-modal" id="threadModal" role="dialog" aria-modal="false" aria-labelledby="threadModalTitle" hidden><div class="thread-scrim" id="threadScrim"></div><div class="thread-window"><div class="thread-head"><h2 class="thread-title" id="threadModalTitle"></h2><span class="thread-presence" id="threadModalPresence" role="status" aria-live="polite"></span><a class="thread-action" id="threadOpenTab" href="#" target="_blank" rel="noopener" title="Open in its own tab">${chromeIcons.external}</a><button class="thread-action" id="threadMinimize" type="button" title="Minimize - it keeps running, and its tab in the footer tells you when it answers" aria-label="Minimize thread">${chromeIcons.minimize}</button></div><div class="thread-frames" id="threadFrames"></div></div></div>
 <div class="share-overlay" id="shareDialog" role="dialog" aria-modal="true" aria-labelledby="shareTitleText" hidden><form class="share-card" id="shareForm"><div class="share-head"><div><div class="share-kicker">Publish to <a class="share-link" href="https://ht-ml.app" target="_blank" rel="noopener noreferrer">ht-ml.app</a></div><h2 id="shareTitleText">Publish artifact</h2></div><button class="share-close" id="shareClose" type="button" aria-label="Close publish dialog"><svg width="14" height="14" viewBox="0 0 10 10" fill="none" aria-hidden="true" focusable="false"><path d="M1 1L9 9M9 1L1 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div><p class="share-note">ht-ml.app is a separate, third-party hosting service, not part of Review Surface. Publishing sends this artifact to its servers.</p><p class="share-copy">This uploads this artifact to ht-ml.app with local assets inlined. Without a password, the page is PUBLIC and anyone with the link can open it. With a password, the page is PRIVATE and viewers must supply the password to view.</p><p class="share-note">Do not publish secrets. The Review Surface annotation SDK is not included.</p><div class="share-grid"><label>Password (optional)<input id="sharePassword" name="password" type="password" autocomplete="new-password" placeholder="Leave blank for a public page"></label></div><div class="share-status" id="shareStatus" role="status"></div><div class="share-result" id="shareResult" hidden><label>Share URL<div class="share-copy-row"><input id="shareUrl" readonly><button class="share-copy-btn" id="copyShareUrl" type="button">Copy URL</button></div></label><label>Update key (secret)<div class="share-copy-row"><input id="shareUpdateKey" readonly><button class="share-copy-btn" id="copyUpdateKey" type="button">Copy key</button></div></label><p class="share-note">Keep the update key private. ht-ml.app returns it once and it is the only way to update or delete this page later.</p></div><div class="share-actions"><button class="share-cancel" id="shareCancel" type="button">Cancel</button><button class="button" id="sharePublish" type="submit">Publish</button></div></form></div>
 <div class="ended-overlay layout-gate-overlay" id="layoutGateOverlay"${layoutGateHidden} data-state="checking"><img class="layout-gate-ring" src="/hololoop-ring.svg" alt=""><div class="ended-card"><div class="ended-title" id="layoutGateTitle">Checking layout.<br>One moment.</div><p class="ended-copy" id="layoutGateCopy">Review Surface is waiting for fonts and final geometry before revealing this artifact.</p><button class="button ended-action" id="layoutGateAction" type="button">Show anyway</button></div></div>
@@ -13814,6 +13891,7 @@ const classifyMaterialRectEscape=${classifyMaterialRectEscape.toString()};
 const isMaterialPageOverflow=${isMaterialPageOverflow.toString()};
 const findStableLayoutFindings=${findStableLayoutFindings.toString()};
 const isNearTotalOcclusion=${isNearTotalOcclusion.toString()};
+const anchorWordsStillIn=${anchorWordsStillIn.toString()};
 const attachmentSizeError=${attachmentSizeError.toString()};
 const classifyAttachmentBatch=${classifyAttachmentBatch.toString()};
 const transferredFiles=${transferredFiles.toString()};

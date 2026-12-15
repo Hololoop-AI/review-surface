@@ -2139,6 +2139,40 @@ test("Conversation labels an image-only queued prompt as an image message", asyn
   assert.match(chrome.element("annotationPills").innerHTML, /Image message/);
 });
 
+test("a picture sent with no words is not rebuilt when a shown tab reconnects with it in the chat", async () => {
+  const chrome = await createChromeHarness({
+    sessionData: {
+      ...defaultSessionData,
+      attachmentMaxBytes: 1024,
+      attachmentMaxCount: 4,
+      initialChat: [{ role: "agent", text: "hello" }],
+    },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ attachment: { id: "8".repeat(64) + ".png" } }) }),
+  });
+  const bubbles = () => chrome.element("chatLog").children.filter((el) => /bubble/.test(el.className || ""));
+  chrome.element("chatInput").dispatch("paste", clipboardEvent(pastedImage("only.png")));
+  await flushPromises();
+  await flushPromises();
+  chrome.element("send").click();
+  const shown = bubbles();
+  assert.match(String(shown.at(-1).innerHTML), /Image message/);
+
+  chrome.eventSource().listeners.get("chat-sync")({
+    data: JSON.stringify({
+      chat: [
+        { role: "agent", text: "hello", at: "t1" },
+        {
+          role: "user",
+          text: "Image message",
+          at: "t2",
+          attachments: [{ id: "8".repeat(64) + ".png", name: "only.png" }],
+        },
+      ],
+    }),
+  });
+  assert.deepEqual(bubbles(), shown, "the screen already shows the message, so nothing is rebuilt");
+});
+
 test("Conversation drop attaches every file, image or not, and a chip can be removed", async () => {
   const chrome = await createChromeHarness({
     sessionData: { ...defaultSessionData, attachmentMaxBytes: 1024, attachmentMaxCount: 4 },
@@ -6747,7 +6781,7 @@ test("a side thread opens in the Threads window's place, with a way back to the 
 
 // Driver, 8 Dec 2026: a thread started from the annotation box opens by default as a card at its
 // element, and can move into the Threads window and back ("graceful redundancy").
-test("a thread started on a passage opens as a card at it, from its tab or the list, and its marker is highlighted", async () => {
+test("a passage thread opens as a card at it from its marker, and in the panel's place from its tab or the list", async () => {
   const anchored = footerThread({
     key: "t1",
     title: "Thread: why",
@@ -6757,22 +6791,36 @@ test("a thread started on a passage opens as a card at it, from its tab or the l
   await flushPromises();
   const [tab] = chrome.element("threadsTabs").children;
   assert.equal(tab.children[0].textContent, "Thread: why", "no mark on its tab (driver, 10 Dec 2026)");
-  tab.onclick();
+  // from its marker, as an annotation's marker: a card at its passage, the passage lit while open
+  chrome.sendFrameMessage({ type: "review-surface:openThread", key: "t1" });
   const pop = chrome.element("chatPop");
   assert.equal(pop.classList.contains("anchored"), true);
   assert.equal(pop.classList.contains("placing"), true, "unseen until the page says where its place is");
   const asked = chrome.postedToFrame.filter((m) => m.type === "review-surface:locateAnchor").at(-1);
   assert.deepEqual([asked.selector, asked.text], ["p#x", "Clinic B includes aftercare"]);
   const lit = chrome.postedToFrame.filter((m) => m.type === "review-surface:outlineElement").at(-1);
-  assert.equal(lit.target.text, "Clinic B includes aftercare", "its passage is lit");
+  assert.equal(lit.passage, "Clinic B includes aftercare", "its passage is lit, as an annotation's");
+  const reveals = () => chrome.postedToFrame.filter((m) => m.type === "review-surface:revealElement");
+  assert.equal(reveals().length, 0, "not the queued annotation's box: that is for the list and the footer");
   const active = () => chrome.postedToFrame.filter((m) => m.type === "review-surface:activeThread").at(-1)?.key;
   assert.equal(active(), "t1", "its marker is highlighted while it is open");
   chrome.element("chatPopClose").onclick();
   assert.equal(active(), "", "and no longer once it closes");
-  // from the list, it opens at its place too (driver, 12 Dec 2026)
+  // from its footer tab (round 52) or the list (round 50): in the panel's place, and the page goes
+  // to its passage and boxes it for a moment, as a queued annotation pressed
+  tab.onclick();
+  assert.equal(pop.classList.contains("side"), true);
+  assert.equal(pop.classList.contains("anchored"), false);
+  assert.deepEqual(
+    [reveals().at(-1)?.selector, reveals().at(-1)?.text, reveals().at(-1)?.scroll],
+    ["p#x", "Clinic B includes aftercare", undefined],
+  );
+  chrome.element("chatPopClose").onclick();
   chrome.element("threadsButton").onclick();
   chrome.element("threadsList").children[0].children[0].onclick();
-  assert.equal(pop.classList.contains("anchored"), true);
+  assert.equal(pop.classList.contains("side"), true);
+  assert.equal(pop.classList.contains("anchored"), false);
+  assert.equal(reveals().length, 2);
 });
 
 test("an agent's question waits in the footer unread, opens as a chat, and the reply answers it", async () => {
@@ -9015,7 +9063,7 @@ test("an anchored card is placed by the annotation box's rules, and a card moved
   chrome.element("artifact").getBoundingClientRect = () => ({ left: 0, top: 50, width: 1200, height: 700 });
   const pop = chrome.element("chatPop");
   const place = (rect, point = null) => {
-    chrome.element("threadsTabs").children[0].onclick();
+    chrome.sendFrameMessage({ type: "review-surface:openThread", key: "t1" });
     const { id } = chrome.postedToFrame.filter((m) => m.type === "review-surface:locateAnchor").at(-1);
     chrome.sendFrameMessage({ type: "review-surface:anchorLocated", id, rect, point, view: { top: 0, bottom: 700 } });
     return { left: parseFloat(pop.style.left), top: parseFloat(pop.style.top) };
@@ -9067,7 +9115,7 @@ test("threads started on the page are marked there, and a marker's click opens t
   const posted = chrome.postedToFrame.filter((m) => m.type === "review-surface:threadMarkers").at(-1);
   assert.equal(
     JSON.stringify(posted.markers),
-    JSON.stringify([{ key: "aaaaaaaaaaaaaaa1", selector: "p#x", preview: "why" }]),
+    JSON.stringify([{ key: "aaaaaaaaaaaaaaa1", selector: "p#x", text: "why", preview: "why" }]),
     "only a live thread with a place on the page: not an ended one, nor one the reader archived",
   );
   chrome.sendFrameMessage({ type: "review-surface:openThread", key: "aaaaaaaaaaaaaaa1" });
@@ -9399,4 +9447,370 @@ test("another chat window opens at its own size, not full screen because the las
   assert.equal(chrome.element("chatPopFull").getAttribute("aria-pressed"), "false");
   chrome.element("chatPopFull").onclick();
   assert.equal(chrome.element("chatPop").classList.contains("full"), true, "and its button makes it full screen");
+});
+
+// Driver, rounds 42-44: chat windows resize from any edge or corner on a computer, and open at their
+// usual size again when reopened; a size an earlier build kept is cleared.
+test("a resized chat window opens at its usual size next time, and old remembered sizes are cleared", async () => {
+  const kept = new Map([["review-surface:window-size:page", JSON.stringify({ width: 620, height: 680 })]]);
+  const localStorage = {
+    getItem: (k) => kept.get(k) ?? null,
+    setItem: (k, v) => kept.set(k, String(v)),
+    removeItem: (k) => kept.delete(k),
+  };
+  const chrome = await createChromeHarness({
+    viewportWidth: 1280,
+    windowExtras: { innerWidth: 1280, innerHeight: 800, localStorage },
+  });
+  await flushPromises();
+  assert.equal(kept.has("review-surface:window-size:page"), false, "the size an earlier build kept is gone");
+  const win = chrome.element("chatPop");
+  assert.deepEqual(
+    win.children
+      .filter((child) => String(child.className).startsWith("chat-pop-grip"))
+      .map((grip) => grip.className.replace("chat-pop-grip ", "")),
+    ["n", "s", "e", "w", "nw", "ne", "sw", "se"],
+    "a grip on every edge and corner",
+  );
+  chrome.element("threadsPageTab").children[0].onclick();
+  await flushPromises();
+  win.getBoundingClientRect = () => ({ left: 900, top: 300, right: 1260, bottom: 760, width: 360, height: 460 });
+  const grip = win.children.find((child) => child.className === "chat-pop-grip nw");
+  grip.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 905, clientY: 305, preventDefault() {} });
+  grip.dispatch("pointermove", { buttons: 1, pointerId: 1, clientX: 805, clientY: 205 });
+  grip.dispatch("pointerup", { pointerId: 1 });
+  assert.equal(win.style.width, "460px", "resized");
+  chrome.element("chatPopClose").onclick();
+  chrome.element("threadsPageTab").children[0].onclick();
+  await flushPromises();
+  assert.equal(win.style.width || "", "", "reopened at its usual size");
+  assert.equal(win.style.height || "", "");
+  assert.deepEqual(
+    [...kept.keys()].filter((k) => k.startsWith("review-surface:window-size:")),
+    [],
+    "and no size was stored",
+  );
+});
+
+// Driver, round 43: "hovering over the top left corner ... started triggering uncontrolled
+// fractional resizes". A release the grip never heard left the resize armed.
+test("a resize whose release was never heard stops at the next move with no button held", async () => {
+  const chrome = await createChromeHarness({
+    viewportWidth: 1280,
+    windowExtras: { innerWidth: 1280, innerHeight: 800 },
+  });
+  await flushPromises();
+  chrome.element("threadsPageTab").children[0].onclick();
+  await flushPromises();
+  const win = chrome.element("chatPop");
+  win.getBoundingClientRect = () => ({ left: 900, top: 300, right: 1260, bottom: 760, width: 360, height: 460 });
+  const grip = win.children.find((child) => child.className === "chat-pop-grip nw");
+  grip.dispatch("pointerdown", { button: 0, pointerId: 1, clientX: 905, clientY: 305, preventDefault() {} });
+  grip.dispatch("pointermove", { buttons: 1, pointerId: 1, clientX: 805, clientY: 205 });
+  assert.equal(win.style.width, "460px", "dragging the corner resizes");
+  // the button was let go over the page's frame; the grip only hears the next hover
+  grip.dispatch("pointermove", { buttons: 0, pointerId: 1, clientX: 700, clientY: 100 });
+  assert.equal(win.style.width, "460px", "a hover with no button held does not resize");
+  grip.dispatch("pointermove", { buttons: 0, pointerId: 1, clientX: 600, clientY: 100 });
+  assert.equal(win.style.width, "460px", "nor does the one after it");
+});
+
+// Driver, round 43: thread windows no longer reopen where they were dragged ("That feature has
+// officially failed"); the position an older chrome kept is cleared.
+test("a side thread's window opens in its own place, and the position an older chrome kept is cleared", async () => {
+  const kept = new Map([["review-surface:window-position:side", JSON.stringify({ left: 40, top: 90 })]]);
+  const localStorage = {
+    getItem: (k) => kept.get(k) ?? null,
+    setItem: (k, v) => kept.set(k, String(v)),
+    removeItem: (k) => kept.delete(k),
+  };
+  const chrome = await createChromeHarness({
+    viewportWidth: 1280,
+    windowExtras: { innerWidth: 1280, innerHeight: 800, localStorage },
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? { ok: true, json: async () => ({ title: "Thread: why", status: "open", chat: [] }) }
+        : { ok: true, json: async () => ({ threads: [] }) },
+  });
+  await flushPromises();
+  assert.equal(kept.has("review-surface:window-position:side"), false, "the old position is gone");
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  assert.equal(chrome.element("chatPop").style.left || "", "", "it opens where the CSS puts it");
+  assert.equal(chrome.element("chatPop").style.top || "", "");
+});
+
+// Driver, round 45: the files sent with a message show under it in the chat window.
+test("a message's files show under it in the chat window: a picture as a thumbnail, a file by its name", async () => {
+  const chat = [
+    {
+      role: "user",
+      text: "Have a look",
+      attachments: [
+        { id: "a".repeat(64) + ".png", name: "shot.png" },
+        { id: "b".repeat(64) + ".pdf", name: "plan.pdf" },
+      ],
+    },
+  ];
+  const chrome = await createChromeHarness({
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? { ok: true, json: async () => ({ title: "Thread: why", status: "open", chat }) }
+        : { ok: true, json: async () => ({ threads: [] }) },
+  });
+  await flushPromises();
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  await flushPromises();
+  const mine = chrome.element("chatPopLog").children.find((line) => line.className === "chat-pop-line from-you");
+  const files = mine.children.find((child) => child.className === "chat-pop-files");
+  assert.ok(files, "the files sit under the message");
+  const [picture, document] = files.children;
+  assert.match(picture.href, /^\/api\/t1\/attachments\/a+\.png$/, "stored under the thread's own session");
+  const [thumbnail] = picture.children;
+  assert.equal(thumbnail?.tagName, "IMG", "the picture is drawn as a thumbnail");
+  assert.equal(thumbnail.src, picture.href, "of the stored picture itself");
+  assert.equal(thumbnail.alt, "shot.png");
+  assert.equal(document.title, "plan.pdf");
+  assert.deepEqual(
+    document.children.map((child) => [child.tagName, child.textContent]),
+    [["SPAN", "plan.pdf"]],
+    "a file that is not a picture shows its name and no thumbnail",
+  );
+});
+
+// Driver, round 45: on a phone, tapping Send while typing first closed the keyboard and took a second tap.
+test("on a phone, pressing a button in the chat window while typing keeps the text box's focus", async () => {
+  const chrome = await createChromeHarness({ framed: true, layout: PHONE_LAYOUT, viewportWidth: 390 });
+  await flushPromises();
+  chrome.element("threadsPageTab").children[0].onclick();
+  await flushPromises();
+  // in the page the box is inside the window; the harness's elements are flat
+  chrome.element("chatPopInput").parentElement = chrome.element("chatPop");
+  chrome.element("chatPopInput").dispatch("focus", {});
+  let prevented = false;
+  const send = chrome.element("chatPopSend");
+  chrome.element("chatPop").dispatch("pointerdown", {
+    target: { closest: (selector) => (selector === "button" ? send : null) },
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true, "the press does not take the focus, so the keyboard and the window stay put");
+});
+
+// Driver, round 46: a pin in a thread window's title bar keeps it open through a click outside; the
+// pin takes the place of "Open the thread with its page", which moved under the (i).
+test("a pinned thread window stays open when clicking outside it, until unpinned", async () => {
+  const chrome = await createChromeHarness({
+    viewportWidth: 1200,
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? { ok: true, json: async () => ({ title: "Thread: why", status: "open", chat: [] }) }
+        : { ok: true, json: async () => ({ threads: [] }) },
+  });
+  await flushPromises();
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  const pin = chrome.element("chatPopPin");
+  assert.equal(pin.hidden, false, "a thread window has a pin");
+  assert.equal(chrome.element("chatPopExpand").hidden, true, "open-with-its-page waits under the (i)");
+  chrome.element("chatPopInfo").onclick();
+  assert.equal(chrome.element("chatPopExpand").hidden, true, "and stays out of reach for now (round 47)");
+  pin.onclick();
+  assert.equal(pin.getAttribute("aria-pressed"), "true");
+  assert.equal(
+    chrome.postedToFrame.filter((m) => m.type === "review-surface:pinnedWindows").at(-1)?.open,
+    true,
+    "the page is told a pinned window is open, to report its clicks (round 51)",
+  );
+  chrome.dispatchDocumentMousedown(chrome.element("artifact"));
+  assert.equal(chrome.element("chatPop").hidden, false, "pinned: a click outside leaves it open");
+  assert.equal(pin.classList.contains("glint"), true, "and its pin glints to say why (round 51)");
+  pin.onclick();
+  chrome.dispatchDocumentMousedown(chrome.element("artifact"));
+  assert.equal(chrome.element("chatPop").hidden, true, "unpinned: it folds as before");
+  // pinned, then closed by its own button: it reopens unpinned (round 47)
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  pin.onclick();
+  // round 50: nothing closes a pinned window - its minimize button and its tab only flash it
+  chrome.element("chatPopClose").onclick();
+  assert.equal(chrome.element("chatPop").hidden, false, "minimize does not close a pinned window");
+  assert.equal(chrome.element("chatPop").classList.contains("flash"), true, "it flashes instead");
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  assert.equal(chrome.element("chatPop").hidden, false, "nor does its tab");
+  pin.onclick();
+  chrome.element("chatPopClose").onclick();
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  assert.equal(pin.getAttribute("aria-pressed"), "false", "a reopened window is unpinned");
+});
+
+// Driver, round 46: the Threads and Queued panels resize too, and open at their usual size again.
+test("the Threads and Queued panels have resize grips and open at their usual size after closing", async () => {
+  const chrome = await createChromeHarness({ viewportWidth: 1280 });
+  await flushPromises();
+  for (const id of ["threadsMenu", "queueMenu"]) {
+    const grips = chrome.element(id).children.filter((child) => String(child.className).startsWith("chat-pop-grip"));
+    assert.equal(grips.length, 8, id + " has a grip on every edge and corner");
+  }
+  const menu = chrome.element("threadsMenu");
+  chrome.element("threadsButton").onclick();
+  menu.style.width = "520px";
+  menu.style.height = "600px";
+  chrome.element("threadsButton").onclick();
+  assert.equal(menu.hidden, true);
+  assert.equal(menu.style.width, "", "closed: its size is forgotten");
+  assert.equal(menu.style.height, "");
+});
+
+// Driver, rounds 46 and 48: a thread opened from a resized Threads panel takes the panel's box; the
+// panel does not move, so "‹ Threads" opens it in its own place and size again.
+test("a thread opened from a resized Threads panel takes its size, and going back opens the panel in its own place", async () => {
+  const chrome = await createChromeHarness({
+    viewportWidth: 1280,
+    windowExtras: { innerWidth: 1280, innerHeight: 800 },
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1, anchor: undefined })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? { ok: true, json: async () => ({ title: "Thread: why", status: "open", chat: [] }) }
+        : { ok: true, json: async () => ({ threads: [] }) },
+  });
+  await flushPromises();
+  const menu = chrome.element("threadsMenu");
+  chrome.element("threadsButton").onclick();
+  menu.style.width = "540px";
+  menu.getBoundingClientRect = () => ({ left: 16, top: 124, width: 540, height: 640, right: 556, bottom: 764 });
+  const row = chrome.element("threadsList").children[0];
+  (row.children.find((child) => typeof child.onclick === "function") || row).onclick();
+  await flushPromises();
+  const win = chrome.element("chatPop");
+  assert.deepEqual(
+    [win.style.left, win.style.top, win.style.width, win.style.height],
+    ["16px", "124px", "540px", "640px"],
+  );
+  win.getBoundingClientRect = () => ({ left: 20, top: 100, width: 600, height: 660, right: 620, bottom: 760 });
+  chrome.element("chatPopBack").onclick();
+  // round 48: the panel does not move, so it comes back in its own place and size, whatever the
+  // thread window became
+  assert.deepEqual(
+    [menu.style.left, menu.style.width, menu.style.height],
+    ["", "", ""],
+    "back to the list as it opens",
+  );
+});
+
+// Driver, round 48: a reply opened at its start says there is more of it below.
+test("'More below' shows while the conversation goes on under the view, and goes to the end", async () => {
+  const chrome = await createChromeHarness();
+  await flushPromises();
+  chrome.element("threadsPageTab").children[0].onclick();
+  await flushPromises();
+  const log = chrome.element("chatPopLog");
+  const more = chrome.element("chatPopMore");
+  log.appendChild(chrome.element("a-long-reply"));
+  log.scrollHeight = 1200;
+  log.clientHeight = 300;
+  log.scrollTop = 200;
+  log.dispatch("scroll", {});
+  assert.equal(more.hidden, false, "900px still below");
+  more.onclick();
+  assert.equal(log.scrollTop, 1200, "a press goes to the end");
+  assert.equal(more.hidden, true);
+  log.scrollTop = 880;
+  log.dispatch("scroll", {});
+  assert.equal(more.hidden, true, "at the end there is nothing more");
+});
+
+// Round 48, seen on teal: a reply placed with your message on top often ends within 48px of the
+// bottom; the next redraw, with nothing new, snapped it to the end.
+test("a redraw that brings nothing new leaves the view where it is, even close to the end", async () => {
+  const chat = [
+    { role: "user", text: "Why?" },
+    { role: "agent", text: "Because." },
+  ];
+  const chrome = await createChromeHarness({
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? { ok: true, json: async () => ({ title: "Thread: why", status: "open", chat }) }
+        : { ok: true, json: async () => ({}) },
+  });
+  await flushPromises();
+  chrome
+    .element("threadsTabs")
+    .children.find((child) => child.dataset.threadKey === "t1")
+    .onclick();
+  await flushPromises();
+  await flushPromises();
+  const log = chrome.element("chatPopLog");
+  log.scrollHeight = 1000;
+  log.clientHeight = 300;
+  log.scrollTop = 670; // 30px from the end: where a placed reply can end
+  chrome.threadsStream().listeners.get("threads")({
+    data: JSON.stringify({
+      threads: [
+        footerThread({ key: "t1", title: "Thread: why", agent_replies: 1, updated_at: "2026-12-14T10:00:00Z" }),
+      ],
+    }),
+  });
+  await flushPromises();
+  await flushPromises();
+  assert.equal(log.scrollTop, 670, "not snapped to the end");
+});
+
+// A window opens on the newest message, also when it was open before and nothing new has come.
+test("a chat window closed and opened again, with nothing new, opens on the newest message", async () => {
+  const chat = [
+    { role: "user", text: "Why?" },
+    { role: "agent", text: "Because." },
+  ];
+  const chrome = await createChromeHarness({
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? { ok: true, json: async () => ({ title: "Thread: why", status: "open", chat }) }
+        : { ok: true, json: async () => ({}) },
+  });
+  await flushPromises();
+  const open = async () => {
+    chrome
+      .element("threadsTabs")
+      .children.find((child) => child.dataset.threadKey === "t1")
+      .onclick();
+    await flushPromises();
+    await flushPromises();
+  };
+  await open();
+  const log = chrome.element("chatPopLog");
+  log.scrollHeight = 1000;
+  log.clientHeight = 300;
+  chrome.element("chatPopClose").onclick();
+  await flushPromises();
+  log.scrollTop = 0; // an emptied log is at its top
+  await open();
+  assert.equal(chrome.element("chatPop").hidden, false, "the window is open again");
+  assert.equal(log.scrollTop, 1000, "at the end, not the top of the conversation");
 });
