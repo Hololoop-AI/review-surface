@@ -6003,7 +6003,10 @@ function openChat(threadKey, how = {}) {
   // One footer popup at a time: the chat and the queue's drop-up share the corner above the footer.
   setMenuOpen(queueOpen, queueMenu, false);
   // in its own place, measured now it shows: windows in the way step aside (round 52)
-  if (!wasOpenHere && chatPlacement !== "anchored") makeRoomFor(chatPop);
+  // This session takes its corner and moves what is in the way; a thread window does not move the
+  // others: it is the one that goes to a free place (round 56)
+  if (!wasOpenHere && chatPlacement === "page") makeRoomFor(chatPop);
+  else if (!wasOpenHere && chatPlacement === "side") moveToFreePlace();
   // from the list or the footer, as a queued annotation pressed: the page goes to the passage and
   // boxes it for a moment (round 52)
   // only for a thread on the page in the frame: another page's passage, or a host page's frame,
@@ -6509,6 +6512,88 @@ function stepBackFrom(el) {
 function glide(el) {
   el.classList?.add("gliding");
   setTimeout(() => el.classList?.remove("gliding"), 260);
+}
+/**
+ * A thread window opens in the panel's place; when that place is taken, it is the new window that
+ * moves, never the ones already open: it glides from there to the first free place and lights its
+ * edge for a moment, so the eye follows the window just opened (driver, round 56: "Maybe the latest
+ * opened one should be the one sliding out"). The free places are rows: the first row runs right
+ * from the panel's place, side by side, 12px apart; when it is full the next row starts one
+ * cascade step (28px) up and to the right of it and fills the same way, and so on (driver, round
+ * 56: "cascade once, then start filling the next row"). With no free place left it stays in the
+ * panel's place, in front.
+ */
+function moveToFreePlace() {
+  if (phoneLayout() || !chatPop.style || !chatPop.getBoundingClientRect || chatPop.classList.contains("full")) return;
+  const home = chatPop.getBoundingClientRect();
+  if (!(home.width > 0)) return;
+  const others = openChatWindows()
+    .filter((win) => win !== currentWindow && !win.el.classList.contains("full"))
+    .map((win) => ({ win, r: goingBox(win) }))
+    .filter(({ r }) => r.right > r.left);
+  const slot = freePlace(home, others, {
+    left: DRAG_EDGE,
+    top: dragTop(),
+    right: (window.innerWidth || 0) - DRAG_EDGE,
+    bottom: windowFloor(),
+  });
+  if (!slot || (slot.left === Math.round(home.left) && slot.top === Math.round(home.top))) return;
+  // it shows where it was asked for first, then glides, so the move reads as this window's own
+  chatPop.style.left = Math.round(home.left) + "px";
+  chatPop.style.top = Math.round(home.top) + "px";
+  chatPop.style.width = Math.round(home.width) + "px";
+  chatPop.style.height = Math.round(home.height) + "px";
+  chatPop.style.right = "auto";
+  chatPop.style.bottom = "auto";
+  const el = chatPop;
+  void el.offsetWidth;
+  glide(el);
+  freePlaceGoing.set(el, slot);
+  el.style.left = slot.left + "px";
+  el.style.top = slot.top + "px";
+  setTimeout(() => flashWindow(el), 200);
+}
+/** Where a window is, or is gliding to. @param {ChatWindow} win */
+function goingBox(win) {
+  const r = win.el.getBoundingClientRect();
+  const going = win.el.classList.contains("gliding") ? goingTo(win) || freePlaceGoing.get(win.el) : null;
+  const left = going ? going.left : r.left;
+  const top = going ? going.top : r.top;
+  return { left, top, right: left + r.width, bottom: top + r.height };
+}
+/** @type {WeakMap<HTMLElement, { left: number, top: number }>} where a window moving to a free place is going */
+const freePlaceGoing = new WeakMap();
+/**
+ * The first free place for a window the size of `home`, row by row (see moveToFreePlace), or null.
+ * A place is taken when a window sits on it, or covers a third of it from its own row or above;
+ * windows of the rows below are the cascade's own and may lie under it. This session always counts.
+ * @param {{ left: number, top: number, width: number, height: number }} home
+ * @param {{ win: ChatWindow, r: { left: number, top: number, right: number, bottom: number } }[]} others
+ * @param {{ left: number, top: number, right: number, bottom: number }} view
+ */
+function freePlace(home, others, view) {
+  const step = 28;
+  const gap = 12;
+  const { width, height } = home;
+  const taken = (/** @type {number} */ left, /** @type {number} */ top) =>
+    others.some(({ win, r }) => {
+      if (Math.abs(r.left - left) < 14 && Math.abs(r.top - top) < 14) return true;
+      const below = win !== pageWindow && r.top >= top + step - 4;
+      if (below) return false;
+      const w = Math.min(r.right, left + width) - Math.max(r.left, left);
+      const h = Math.min(r.bottom, top + height) - Math.max(r.top, top);
+      return w > 0 && h > 0 && w * h > (width * height) / 3;
+    });
+  for (let row = 0; row < 40; row++) {
+    const top = Math.round(home.top - row * step);
+    if (top < view.top) break;
+    for (let col = 0; ; col++) {
+      const left = Math.round(home.left + row * step + col * (width + gap));
+      if (left + width > view.right) break;
+      if (!taken(left, top)) return { left, top };
+    }
+  }
+  return null;
 }
 /** "‹ Threads" in a thread window. */
 function backToThreads() {

@@ -7,10 +7,11 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-// Several chat windows over a page, in a real browser (driver, rounds 44-54): threads open in the
-// Threads panel's place and the window already there glides aside and back; with no room it steps
-// out 28px from under the new one, never onto another stepped window; This session keeps its
-// corner; windows stack under the bar's menus however often they are pressed. The unit tests'
+// Several chat windows over a page, in a real browser (driver, rounds 44-56): the Threads panel
+// opens in its own place and a window there glides aside and back; a thread window opens in the
+// panel's place and, when that is taken, goes itself to the first free place in rows, the others
+// staying put, and is in front; This session keeps its corner; windows stack under the bar's menus
+// however often they are pressed. The unit tests'
 // harness has no layout, so none of this can be measured there. Needs Chrome or Chromium (set
 // CHROME_PATH); skipped without one. Driven over the DevTools protocol with Node's own WebSocket.
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -191,61 +192,52 @@ test("several thread windows open in their own place, push each other aside and 
     browser = await openBrowser(chrome, path.join(temp, "chrome"));
     await browser.goto(url);
 
-    // One, then Two from their tabs: Two takes the place, One glides aside, clear of it
+    // The Threads panel opens in its own place: a window there glides aside, and back when it closes
     await browser.run(tab("Thread One"));
     await sleep(800);
     const home = (await browser.run(WINDOWS))["Thread One"];
-    await browser.run(tab("Thread Two"));
-    await sleep(800);
+    // pinned, as opening the panel closes an unpinned window
+    await browser.run(`() => { document.querySelector(".chat-pop-copy:not([hidden]) [data-part=chatPopPin]").click(); return true; }`);
+    await browser.run(`() => { document.getElementById("threadsButton").click(); return true; }`);
+    await sleep(600);
     let at = await browser.run(WINDOWS);
-    assert.deepEqual([at["Thread Two"].left, at["Thread Two"].top], [home.left, home.top], "the new one in the place");
-    assert.ok(at["Thread One"].left >= home.left + 380, `One glided clear: ${JSON.stringify(at)}`);
-    assert.ok(at["Thread Two"].z > at["Thread One"].z, "the new one in front");
-    // Two closed: One glides back
-    await browser.run(closeFront);
+    assert.ok(at["Thread One"].left >= home.left + 380, `One glided clear of the panel: ${JSON.stringify(at)}`);
+    await browser.run(`() => { document.getElementById("threadsButton").click(); return true; }`);
     await sleep(600);
     at = await browser.run(WINDOWS);
     assert.deepEqual([at["Thread One"].left, at["Thread One"].top], [home.left, home.top], "back where it was");
 
-    // At 1000px wide there is room beside for one only: the next ones step out 28px up and to the
-    // right from under the new one, each its own step, newer in front (rounds 53-55)
-    await browser.run(closeFront);
-    await sleep(400);
+    // At 1000px wide a row holds two. A thread window never moves the others: the new one goes to
+    // the first free place - along the row, then one cascade step (28px up and right) and along the
+    // next row - and it is the one in front (round 56)
     await browser.resize(1000, 900);
     await browser.goto(url);
-    for (const name of ["One", "Two", "Three", "Four"]) {
+    const names = ["One", "Two", "Three", "Four"];
+    /** @type {Record<string, any>} */
+    let before = {};
+    for (const name of names) {
       await browser.run(tab(`Thread ${name}`));
-      await sleep(800);
+      await sleep(900);
+      at = await browser.run(WINDOWS);
+      for (const [title, w] of Object.entries(before))
+        assert.deepEqual([at[title].left, at[title].top], [w.left, w.top], `${title} did not move when ${name} opened`);
+      const newest = at[`Thread ${name}`];
+      assert.ok(Object.values(at).every((w) => w === newest || w.z < newest.z), `${name} in front: ${JSON.stringify(at)}`);
+      before = at;
     }
-    at = await browser.run(WINDOWS);
-    const spots = Object.values(at).map((w) => `${w.left},${w.top}`);
-    assert.equal(new Set(spots).size, 4, `no two windows on the same spot: ${JSON.stringify(at)}`);
-    assert.deepEqual([at["Thread Four"].left, at["Thread Four"].top], [home.left, home.top], "the newest in the place");
-    // a cascade with the newest in front: the window just covered on the first step, older ones
-    // further out and further back (driver, round 55: they had appeared behind the previous one)
-    assert.deepEqual(
-      [at["Thread Three"].left - home.left, at["Thread Three"].top - home.top],
-      [28, -28],
-      "the window just covered takes the first step out, up and right",
-    );
-    assert.deepEqual(
-      [at["Thread Two"].left - home.left, at["Thread Two"].top - home.top],
-      [56, -56],
-      "the older one moved a step further",
-    );
-    assert.ok(at["Thread Four"].z > at["Thread Three"].z && at["Thread Three"].z > at["Thread Two"].z, "newer in front");
-    // the newest closed: everything steps back in
+    const offset = (title) => [at[title].left - home.left, at[title].top - home.top];
+    assert.deepEqual(offset("Thread One"), [0, 0], "the first in the panel's place");
+    assert.deepEqual(offset("Thread Two"), [380 + 12, 0], "the second beside it, 12px apart");
+    assert.deepEqual(offset("Thread Three"), [28, -28], "the row full: one cascade step, up and right");
+    assert.deepEqual(offset("Thread Four"), [28 + 380 + 12, -28], "then along that row");
+    // closing one moves nothing else
     await browser.run(closeFront);
     await sleep(600);
-    at = await browser.run(WINDOWS);
-    assert.deepEqual([at["Thread Three"].left, at["Thread Three"].top], [home.left, home.top], "back in the place");
-    assert.deepEqual(
-      [at["Thread Two"].left - home.left, at["Thread Two"].top - home.top],
-      [28, -28],
-      "and the older one back to the first step",
-    );
+    const after = await browser.run(WINDOWS);
+    for (const title of ["Thread One", "Thread Two", "Thread Three"])
+      assert.deepEqual([after[title].left, after[title].top], [at[title].left, at[title].top], `${title} stayed`);
     await browser.run(tab("Thread Four"));
-    await sleep(800);
+    await sleep(900);
 
     // pressed many times, windows stay under the bar's menus (z-index 70)
     await browser.run(`() => {
