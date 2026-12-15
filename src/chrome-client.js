@@ -1063,7 +1063,7 @@ function renderRetiredDraft(text, stored = true) {
 function showKeptNotesInPageChat(scroll = true) {
   // called from the page's stream as well as from This session's own window: always drawn there
   if (currentWindow !== pageWindow) {
-    if (chatOf(pageWindow) === pageChatKey) inWindow(pageWindow, () => showKeptNotesInPageChat(false));
+    if (chatOf(pageWindow) === pageChatKey) inWindow(pageWindow, () => showKeptNotesInPageChat(scroll));
     return;
   }
   if (activeChat !== pageChatKey) return;
@@ -1075,6 +1075,7 @@ function showKeptNotesInPageChat(scroll = true) {
   // they had just been shown from its start - This session only, as threads keep no notes (driver,
   // rounds 46-47: "Still misbehaves on this session; thread chats seem to behave correctly").
   if (scroll) chatPopLog.scrollTop = chatPopLog.scrollHeight;
+  else showMoreBelow();
 }
 
 async function refreshChromeLoadHandoff(requestSequence) {
@@ -5955,7 +5956,7 @@ function openChat(threadKey, how = {}) {
   chatPopLog.replaceChildren();
   chatFollowNext = true;
   if (chatPopMore) chatPopMore.hidden = true;
-  showKeptNotesInPageChat();
+  showKeptNotesInPageChat(currentWindow === pageWindow);
   // Behind the (i) at the end of the line under the title: what this chat does. A
   // thread's is the page server's one text, so every thread says the same, old ones included
   // (driver, round 18: a thread started earlier still showed its own old line).
