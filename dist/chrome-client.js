@@ -1990,8 +1990,9 @@ function sendQueued(endAfter, composer = sidebarComposer) {
       if (attachments.length) prompt.attachments = attachments;
       queued.push(prompt);
       persistQueuedPrompts();
-      addChat("user", text || attachmentOnlyLabel(prompt));
-      if (text) renderedChat.push({ role: "user", text });
+      const said = text || attachmentOnlyLabel(prompt);
+      addChat("user", said);
+      renderedChat.push({ role: "user", text: said });
       composer.attachments.reset();
       composer.clear();
       render();
@@ -7481,8 +7482,9 @@ function afterChatSent(sent, threadKey, text, files, windowFiles, prompt) {
   chatFollowNext = true;
   if (threadKey === pageChatKey) {
     // The sidebar shows the same conversation; keep its transcript in step.
-    addChat("user", text || attachmentOnlyLabel(prompt));
-    if (text) renderedChat.push({ role: "user", text });
+    const said = text || attachmentOnlyLabel(prompt);
+    addChat("user", said);
+    renderedChat.push({ role: "user", text: said });
   }
   void refreshChat();
 }

@@ -2139,6 +2139,40 @@ test("Conversation labels an image-only queued prompt as an image message", asyn
   assert.match(chrome.element("annotationPills").innerHTML, /Image message/);
 });
 
+test("a picture sent with no words is not rebuilt when a shown tab reconnects with it in the chat", async () => {
+  const chrome = await createChromeHarness({
+    sessionData: {
+      ...defaultSessionData,
+      attachmentMaxBytes: 1024,
+      attachmentMaxCount: 4,
+      initialChat: [{ role: "agent", text: "hello" }],
+    },
+    fetchImpl: async () => ({ ok: true, json: async () => ({ attachment: { id: "8".repeat(64) + ".png" } }) }),
+  });
+  const bubbles = () => chrome.element("chatLog").children.filter((el) => /bubble/.test(el.className || ""));
+  chrome.element("chatInput").dispatch("paste", clipboardEvent(pastedImage("only.png")));
+  await flushPromises();
+  await flushPromises();
+  chrome.element("send").click();
+  const shown = bubbles();
+  assert.match(String(shown.at(-1).innerHTML), /Image message/);
+
+  chrome.eventSource().listeners.get("chat-sync")({
+    data: JSON.stringify({
+      chat: [
+        { role: "agent", text: "hello", at: "t1" },
+        {
+          role: "user",
+          text: "Image message",
+          at: "t2",
+          attachments: [{ id: "8".repeat(64) + ".png", name: "only.png" }],
+        },
+      ],
+    }),
+  });
+  assert.deepEqual(bubbles(), shown, "the screen already shows the message, so nothing is rebuilt");
+});
+
 test("Conversation drop attaches every file, image or not, and a chip can be removed", async () => {
   const chrome = await createChromeHarness({
     sessionData: { ...defaultSessionData, attachmentMaxBytes: 1024, attachmentMaxCount: 4 },
