@@ -4746,6 +4746,79 @@ function tableCellTarget(element, selectorFor = (_element) => "") {
   };
 }
 
+// src/window-geometry.js
+var window_geometry_exports = {};
+__export(window_geometry_exports, {
+  clearOfBoxes: () => clearOfBoxes,
+  freePlace: () => freePlace,
+  stepOutOffset: () => stepOutOffset
+});
+function clearOfBoxes(at, width, height, boxes, view) {
+  const gap = 12;
+  const hits = (p) => boxes.some(
+    (b) => p.left < b.right + gap && p.left + width > b.left - gap && p.top < b.bottom + gap && p.top + height > b.top - gap
+  );
+  if (!boxes.length || !hits(at)) return at;
+  const inView = (p) => p.left >= view.left && p.left + width <= view.right && p.top >= view.top && p.top + height <= view.bottom;
+  const keepTop = Math.max(view.top, Math.min(at.top, view.bottom - height));
+  const spots = boxes.flatMap((b) => [
+    { left: b.right + gap, top: at.top },
+    { left: b.left - gap - width, top: at.top },
+    { left: at.left, top: b.bottom + gap },
+    { left: at.left, top: b.top - gap - height },
+    { left: b.right + gap, top: keepTop },
+    { left: b.left - gap - width, top: keepTop }
+  ]);
+  let best = null;
+  for (const p of spots) {
+    if (!inView(p) || hits(p)) continue;
+    if (!best || Math.hypot(p.left - at.left, p.top - at.top) < Math.hypot(best.left - at.left, best.top - at.top))
+      best = p;
+  }
+  return best || at;
+}
+function freePlace(home, others, view) {
+  const step = 28;
+  const gap = 12;
+  const { width, height } = home;
+  const onPlaceBelow = (r, top) => {
+    if (r.top < top + step - 4) return false;
+    const row = Math.round((home.top - r.top) / step);
+    if (row < 0 || Math.abs(home.top - row * step - r.top) >= 4) return false;
+    const across = r.left - (home.left + row * step);
+    const col = Math.round(across / (width + gap));
+    return col >= 0 && Math.abs(across - col * (width + gap)) < 4;
+  };
+  const taken = (left, top) => others.some(({ r, fixed }) => {
+    if (Math.abs(r.left - left) < 14 && Math.abs(r.top - top) < 14) return true;
+    if (!fixed && onPlaceBelow(r, top)) return false;
+    const w = Math.min(r.right, left + width) - Math.max(r.left, left);
+    const h = Math.min(r.bottom, top + height) - Math.max(r.top, top);
+    return w > 0 && h > 0 && w * h > width * height / 3;
+  });
+  for (let row = 0; row < 40; row++) {
+    const top = Math.round(home.top - row * step);
+    if (top < view.top) break;
+    for (let col = 0; ; col++) {
+      const left = Math.round(home.left + row * step + col * (width + gap));
+      if (left + width > view.right) break;
+      if (!taken(left, top)) return { left, top };
+    }
+  }
+  return null;
+}
+function stepOutOffset(box, target, view, peek = 28) {
+  const hidden = box.left >= target.left && box.right <= target.right && box.top >= target.top && box.bottom <= target.bottom;
+  if (!hidden) return null;
+  const right = target.right + peek - box.right;
+  const left = target.left - peek - box.left;
+  const up = target.top - peek - box.top;
+  const down = target.bottom + peek - box.bottom;
+  const dx = box.right + right <= view.right ? right : box.left + left >= view.left ? left : 0;
+  const dy = box.top + up >= view.top ? up : box.bottom + down <= view.bottom ? down : 0;
+  return dx || dy ? { dx, dy } : null;
+}
+
 // src/artifact-sdk.js
 var MODE_TOGGLE_HOTKEY_KEY = "i";
 function isModeToggleHotkeyEvent(event) {
@@ -6949,29 +7022,6 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     repositionActiveCard?.();
     replaceOpenNotePreview();
     replaceOpenThreadPreview();
-  }
-  function clearOfBoxes(at, width, height, boxes, view) {
-    const gap = 12;
-    const hits = (p) => boxes.some(
-      (b) => p.left < b.right + gap && p.left + width > b.left - gap && p.top < b.bottom + gap && p.top + height > b.top - gap
-    );
-    if (!boxes.length || !hits(at)) return at;
-    const inView = (p) => p.left >= view.left && p.left + width <= view.right && p.top >= view.top && p.top + height <= view.bottom;
-    const spots = boxes.flatMap((b) => [
-      { left: b.right + gap, top: at.top },
-      { left: b.left - gap - width, top: at.top },
-      { left: at.left, top: b.bottom + gap },
-      { left: at.left, top: b.top - gap - height },
-      { left: b.right + gap, top: Math.max(view.top, Math.min(at.top, view.bottom - height)) },
-      { left: b.left - gap - width, top: Math.max(view.top, Math.min(at.top, view.bottom - height)) }
-    ]);
-    let best = null;
-    for (const p of spots) {
-      if (!inView(p) || hits(p)) continue;
-      if (!best || Math.hypot(p.left - at.left, p.top - at.top) < Math.hypot(best.left - at.left, best.top - at.top))
-        best = p;
-    }
-    return best || at;
   }
   function annotationTargetName(c) {
     if (c.tag === "text") return "text";
@@ -11341,7 +11391,8 @@ async function chromeAsset(url) {
   const info = await stat5(url);
   const hit = chromeAssets.get(url.href);
   if (hit && hit.mtimeMs === info.mtimeMs && hit.size === info.size) return hit;
-  const body = await readFile6(url);
+  const file = await readFile6(url);
+  const body = url.href === chromeClientUrl.href ? Buffer.concat([Buffer.from(chromeClientPrelude()), file]) : file;
   const asset = {
     mtimeMs: info.mtimeMs,
     size: info.size,
@@ -13845,6 +13896,9 @@ function createWhiteboardFrameHtml(channelToken = "") {
 </body>
 </html>`;
 }
+function chromeClientPrelude() {
+  return serializeModuleHelpers(window_geometry_exports).declarations + "\n";
+}
 function serializeModuleHelpers(module) {
   const entries = Object.entries(module);
   const unsupported = entries.filter(([, value]) => typeof value !== "function").map(([name]) => name);
@@ -13867,6 +13921,7 @@ function createSdkJs(key, artifactRevision = 0, artifactLoadToken = "", {
 } = {}) {
   const mermaidHelperSource = serializeModuleHelpers(mermaid_node_exports);
   const tableHelperSource = serializeModuleHelpers(table_cell_exports);
+  const windowGeometrySource = serializeModuleHelpers(window_geometry_exports);
   const imageExpandHelperSource = serializeModuleHelpers(image_expand_exports);
   const revisionNumber = Number(artifactRevision);
   const revision = Number.isFinite(revisionNumber) && revisionNumber >= 0 ? Math.trunc(revisionNumber) : 0;
@@ -13905,6 +13960,7 @@ const annotationActionPrompt=${annotationActionPrompt.toString()};
 ${mermaidHelperSource.declarations}
 const mermaidHelpers={ ${mermaidHelperSource.names.join(", ")} };
 ${tableHelperSource.declarations}
+${windowGeometrySource.declarations}
 ${imageExpandHelperSource.declarations}
 (${createArtifactSdk.toString()})(deriveQueueKey, isNativeInteractiveControl, mermaidHelpers, artifactRevision, artifactLoadToken, key, ${JSON.stringify(sdkOptions)});
 })();`;

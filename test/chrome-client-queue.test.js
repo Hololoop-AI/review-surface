@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 
-import { createChromeHtml } from "../src/server.js";
+import { chromeClientPrelude, createChromeHtml } from "../src/server.js";
 
 const sourceUrl = new URL("../src/chrome-client.js", import.meta.url);
 
@@ -69,7 +69,7 @@ async function createChromeHarness({
   // Opt-in browser identity: what `navigator` says, as a phone's browser would.
   browser = undefined,
 } = {}) {
-  const source = await readFile(sourceUrl, "utf8");
+  const source = chromeClientPrelude() + (await readFile(sourceUrl, "utf8"));
   // Seed sessionStorage before the client boots, to model a tab whose queue was
   // already persisted by an earlier page load.
   if (storedQueue) storage.set(`review-surface:queued:${sessionData.key}`, JSON.stringify(storedQueue));

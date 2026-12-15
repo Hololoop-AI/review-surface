@@ -1,4 +1,6 @@
-/* global EventSource, Notification, document, location, window */
+/* global EventSource, Notification, document, location, window, clearOfBoxes, freePlace, stepOutOffset */
+// clearOfBoxes, freePlace and stepOutOffset come from src/window-geometry.js, which the server
+// serves ahead of this script (chromeClientPrelude in server.js).
 
 const sessionDataElement = document.getElementById("review-surface-session");
 const sessionData = JSON.parse(sessionDataElement?.textContent || "{}");
@@ -6409,17 +6411,10 @@ function makeRoomFor(el) {
     // it, by enough to show 28px past it, keeping its size: right and up where there is room,
     // otherwise left and down (driver, round 53)
     if (spot === from) {
-      const hidden =
-        box.left >= target.left && box.right <= target.right && box.top >= target.top && box.bottom <= target.bottom;
-      if (!hidden) continue;
       const peek = 28;
-      const right = target.right + peek - box.right;
-      const left = target.left - peek - box.left;
-      const up = target.top - peek - box.top;
-      const down = target.bottom + peek - box.bottom;
-      const dx = box.right + right <= view.right ? right : box.left + left >= view.left ? left : 0;
-      const dy = box.top + up >= view.top ? up : box.bottom + down <= view.bottom ? down : 0;
-      if (!dx && !dy) continue;
+      const out = stepOutOffset(box, target, view, peek);
+      if (!out) continue;
+      const { dx, dy } = out;
       spot = { left: box.left + dx, top: box.top + dy };
       // A cascade with the newest in front: the window just covered takes the first step, and the
       // windows already stepped out there each move one step further, so every window lies behind
@@ -6556,7 +6551,7 @@ function moveToFreePlace() {
   if (!(home.width > 0)) return;
   const others = openChatWindows()
     .filter((win) => win !== currentWindow && win.el.getBoundingClientRect && !win.el.classList?.contains("full"))
-    .map((win) => ({ win, r: goingBox(win) }))
+    .map((win) => ({ r: goingBox(win), fixed: win === pageWindow }))
     .filter(({ r }) => r.right > r.left);
   const slot = freePlace(home, others, {
     left: DRAG_EDGE,
@@ -6579,50 +6574,6 @@ function goingBox(win) {
   const left = going ? going.left : r.left;
   const top = going ? going.top : r.top;
   return { left, top, right: left + r.width, bottom: top + r.height };
-}
-/**
- * The first free place for a window the size of `home`, row by row (see moveToFreePlace), or null.
- * A place is taken when a window sits on it, or covers a third of it. Only the cascade's own windows
- * on the rows below, each on one of the places, may lie under it; a window moved there by hand
- * counts like any other, and This session always counts.
- * @param {{ left: number, top: number, width: number, height: number }} home
- * @param {{ win: ChatWindow, r: { left: number, top: number, right: number, bottom: number } }[]} others
- * @param {{ left: number, top: number, right: number, bottom: number }} view
- */
-function freePlace(home, others, view) {
-  const step = 28;
-  const gap = 12;
-  const { width, height } = home;
-  const taken = (/** @type {number} */ left, /** @type {number} */ top) =>
-    others.some(({ win, r }) => {
-      if (Math.abs(r.left - left) < 14 && Math.abs(r.top - top) < 14) return true;
-      // on a place of a lower row of this cascade: the cascade's own, allowed to lie under it
-      const rowBelow = Math.round((home.top - r.top) / step);
-      const onPlace =
-        win !== pageWindow &&
-        r.top >= top + step - 4 &&
-        rowBelow >= 0 &&
-        Math.abs(home.top - rowBelow * step - r.top) < 4 &&
-        (() => {
-          const across = r.left - (home.left + rowBelow * step);
-          const col = Math.round(across / (width + gap));
-          return col >= 0 && Math.abs(across - col * (width + gap)) < 4;
-        })();
-      if (onPlace) return false;
-      const w = Math.min(r.right, left + width) - Math.max(r.left, left);
-      const h = Math.min(r.bottom, top + height) - Math.max(r.top, top);
-      return w > 0 && h > 0 && w * h > (width * height) / 3;
-    });
-  for (let row = 0; row < 40; row++) {
-    const top = Math.round(home.top - row * step);
-    if (top < view.top) break;
-    for (let col = 0; ; col++) {
-      const left = Math.round(home.left + row * step + col * (width + gap));
-      if (left + width > view.right) break;
-      if (!taken(left, top)) return { left, top };
-    }
-  }
-  return null;
 }
 /** "‹ Threads" in a thread window. */
 function backToThreads() {
@@ -6861,45 +6812,6 @@ function watchWindowBox(el) {
   chromeBoxesWatch?.observe(el, { attributes: true, attributeFilter: ["style", "hidden", "class"] });
 }
 
-// The nearest place for a panel of this size that covers none of the boxes (12px apart) and stays
-// inside the view; where it covers none already, where it is. A near copy of artifact-sdk.js
-// clearOfBoxes, which also tries keeping the panel's own top; the two run in different documents.
-/**
- * @param {{ left: number, top: number }} at
- * @param {number} width
- * @param {number} height
- * @param {{ left: number, top: number, right: number, bottom: number }[]} boxes
- * @param {{ left: number, top: number, right: number, bottom: number }} view
- */
-function clearOfBoxes(at, width, height, boxes, view) {
-  const gap = 12;
-  const hits = (/** @type {{ left: number, top: number }} */ p) =>
-    boxes.some(
-      (b) =>
-        p.left < b.right + gap &&
-        p.left + width > b.left - gap &&
-        p.top < b.bottom + gap &&
-        p.top + height > b.top - gap,
-    );
-  if (!boxes.length || !hits(at)) return at;
-  const inView = (/** @type {{ left: number, top: number }} */ p) =>
-    p.left >= view.left && p.left + width <= view.right && p.top >= view.top && p.top + height <= view.bottom;
-  const keepTop = Math.max(view.top, Math.min(at.top, view.bottom - height));
-  const spots = boxes.flatMap((b) => [
-    { left: b.right + gap, top: keepTop },
-    { left: b.left - gap - width, top: keepTop },
-    { left: at.left, top: b.bottom + gap },
-    { left: at.left, top: b.top - gap - height },
-  ]);
-  /** @type {{ left: number, top: number } | null} */
-  let best = null;
-  for (const p of spots) {
-    if (!inView(p) || hits(p)) continue;
-    if (!best || Math.hypot(p.left - at.left, p.top - at.top) < Math.hypot(best.left - at.left, best.top - at.top))
-      best = p;
-  }
-  return best || at;
-}
 
 // The page highlights the marker of the thread that is open, and holds its preview back meanwhile
 // (driver, 12 Dec 2026).

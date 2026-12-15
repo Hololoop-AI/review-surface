@@ -43,6 +43,7 @@ import {
 import * as mermaidNode from "./mermaid-node.js";
 import * as imageExpandHelpers from "./image-expand.js";
 import * as tableCellHelpers from "./table-cell.js";
+import * as windowGeometry from "./window-geometry.js";
 import { extractMermaidSources, mermaidSourceHash } from "./mermaid-source.js";
 import {
   isValidDiagramIndex,
@@ -135,7 +136,8 @@ async function chromeAsset(url) {
   const info = await stat(url);
   const hit = chromeAssets.get(url.href);
   if (hit && hit.mtimeMs === info.mtimeMs && hit.size === info.size) return hit;
-  const body = await readFile(url);
+  const file = await readFile(url);
+  const body = url.href === chromeClientUrl.href ? Buffer.concat([Buffer.from(chromeClientPrelude()), file]) : file;
   const asset = {
     mtimeMs: info.mtimeMs,
     size: info.size,
@@ -3372,6 +3374,14 @@ export function createWhiteboardFrameHtml(channelToken = "") {
 </html>`;
 }
 
+/**
+ * What the chrome's script is served with ahead of its own source: the window geometry it shares
+ * with the page script (src/window-geometry.js), as top-level consts.
+ */
+export function chromeClientPrelude() {
+  return serializeModuleHelpers(windowGeometry).declarations + "\n";
+}
+
 // Serialize every helper a shared module exports as a same-scope const so cross-helper calls
 // (e.g. mermaidNodeFrom → mermaidNodeElement) resolve in the browser. Deriving these from the
 // module's exports — rather than a hand-kept list — means adding a helper can never silently
@@ -3413,6 +3423,7 @@ export function createSdkJs(
 ) {
   const mermaidHelperSource = serializeModuleHelpers(mermaidNode);
   const tableHelperSource = serializeModuleHelpers(tableCellHelpers);
+  const windowGeometrySource = serializeModuleHelpers(windowGeometry);
   const imageExpandHelperSource = serializeModuleHelpers(imageExpandHelpers);
   const revisionNumber = Number(artifactRevision);
   const revision = Number.isFinite(revisionNumber) && revisionNumber >= 0 ? Math.trunc(revisionNumber) : 0;
@@ -3455,6 +3466,7 @@ const annotationActionPrompt=${annotationActionPrompt.toString()};
 ${mermaidHelperSource.declarations}
 const mermaidHelpers={ ${mermaidHelperSource.names.join(", ")} };
 ${tableHelperSource.declarations}
+${windowGeometrySource.declarations}
 ${imageExpandHelperSource.declarations}
 (${createArtifactSdk.toString()})(deriveQueueKey, isNativeInteractiveControl, mermaidHelpers, artifactRevision, artifactLoadToken, key, ${JSON.stringify(sdkOptions)});
 })();`;
