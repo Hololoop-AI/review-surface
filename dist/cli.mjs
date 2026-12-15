@@ -13896,8 +13896,9 @@ function createWhiteboardFrameHtml(channelToken = "") {
 </body>
 </html>`;
 }
+var windowGeometryHelpers = serializeModuleHelpers(window_geometry_exports);
 function chromeClientPrelude() {
-  return serializeModuleHelpers(window_geometry_exports).declarations + "\n";
+  return windowGeometryHelpers.declarations + "\n";
 }
 function serializeModuleHelpers(module) {
   const entries = Object.entries(module);
@@ -13921,7 +13922,6 @@ function createSdkJs(key, artifactRevision = 0, artifactLoadToken = "", {
 } = {}) {
   const mermaidHelperSource = serializeModuleHelpers(mermaid_node_exports);
   const tableHelperSource = serializeModuleHelpers(table_cell_exports);
-  const windowGeometrySource = serializeModuleHelpers(window_geometry_exports);
   const imageExpandHelperSource = serializeModuleHelpers(image_expand_exports);
   const revisionNumber = Number(artifactRevision);
   const revision = Number.isFinite(revisionNumber) && revisionNumber >= 0 ? Math.trunc(revisionNumber) : 0;
@@ -13960,7 +13960,7 @@ const annotationActionPrompt=${annotationActionPrompt.toString()};
 ${mermaidHelperSource.declarations}
 const mermaidHelpers={ ${mermaidHelperSource.names.join(", ")} };
 ${tableHelperSource.declarations}
-${windowGeometrySource.declarations}
+const clearOfBoxes=${clearOfBoxes.toString()};
 ${imageExpandHelperSource.declarations}
 (${createArtifactSdk.toString()})(deriveQueueKey, isNativeInteractiveControl, mermaidHelpers, artifactRevision, artifactLoadToken, key, ${JSON.stringify(sdkOptions)});
 })();`;

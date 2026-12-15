@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
-import { runInNewContext } from "node:vm";
+import { runInNewContext, Script } from "node:vm";
 
 process.env.REVIEW_SURFACE_HOST = "127.0.0.1";
 process.env.REVIEW_SURFACE_LINK_HOST = "127.0.0.1";
@@ -638,6 +638,14 @@ test("shared SDK helper modules export only functions so serializeModuleHelpers 
   for (const [name, value] of [...Object.entries(mermaid), ...Object.entries(table)]) {
     assert.equal(typeof value, "function", `${name} must be a function`);
   }
+});
+
+test("the page script gets the one window-geometry helper it uses, not the chrome's others", () => {
+  const js = createSdkJs("abc");
+
+  assert.match(js, /const clearOfBoxes=/);
+  assert.doesNotMatch(js, /const freePlace=/);
+  assert.doesNotMatch(js, /const stepOutOffset=/);
 });
 
 test("annotation hover and click resolve to the same Mermaid node element", () => {
@@ -3200,6 +3208,10 @@ test("/chrome-client.js serves the extracted chrome client script", async () => 
     assert.match(res.headers.get("content-type") || "", /application\/javascript/);
     assert.match(body, /const sessionData/);
     assert.match(body, /new EventSource\("\/events\/" \+ key\)/);
+    // the window geometry is served ahead of it, and the two compile as one script (a top-level
+    // name in the script that is also a prelude export would be a SyntaxError here)
+    assert.ok(body.startsWith("const clearOfBoxes="), "the prelude comes first");
+    assert.doesNotThrow(() => new Script(body, { filename: "chrome-client.js" }));
   } finally {
     await server.close();
     await rm(dir, { recursive: true, force: true });

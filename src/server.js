@@ -129,7 +129,9 @@ async function sendText(req, res, type, body, gz = null) {
 // The chrome's own script and stylesheet: read again only when the file changes, kept with their
 // gzip and a hash of their content. The chrome page names them by that hash
 // (`/chrome-client.js?v=<hash>`), so a browser keeps them for good and fetches again only after
-// they changed; a request without the current hash is answered no-cache, as before.
+// they changed; a request without the current hash is answered no-cache, as before. The chrome's
+// script is served with the window-geometry prelude ahead of it, which is fixed for the life of the
+// process (see chromeClientPrelude), so the script's own file is all the cache has to watch.
 const chromeAssets = new Map();
 
 async function chromeAsset(url) {
@@ -3374,12 +3376,17 @@ export function createWhiteboardFrameHtml(channelToken = "") {
 </html>`;
 }
 
+// The window geometry the chrome's script and the page script share (src/window-geometry.js),
+// serialized once, from the module as this process imported it: an edit to that file is served
+// after the server restarts, like any other server module.
+const windowGeometryHelpers = serializeModuleHelpers(windowGeometry);
+
 /**
  * What the chrome's script is served with ahead of its own source: the window geometry it shares
  * with the page script (src/window-geometry.js), as top-level consts.
  */
 export function chromeClientPrelude() {
-  return serializeModuleHelpers(windowGeometry).declarations + "\n";
+  return windowGeometryHelpers.declarations + "\n";
 }
 
 // Serialize every helper a shared module exports as a same-scope const so cross-helper calls
@@ -3423,7 +3430,6 @@ export function createSdkJs(
 ) {
   const mermaidHelperSource = serializeModuleHelpers(mermaidNode);
   const tableHelperSource = serializeModuleHelpers(tableCellHelpers);
-  const windowGeometrySource = serializeModuleHelpers(windowGeometry);
   const imageExpandHelperSource = serializeModuleHelpers(imageExpandHelpers);
   const revisionNumber = Number(artifactRevision);
   const revision = Number.isFinite(revisionNumber) && revisionNumber >= 0 ? Math.trunc(revisionNumber) : 0;
@@ -3466,7 +3472,7 @@ const annotationActionPrompt=${annotationActionPrompt.toString()};
 ${mermaidHelperSource.declarations}
 const mermaidHelpers={ ${mermaidHelperSource.names.join(", ")} };
 ${tableHelperSource.declarations}
-${windowGeometrySource.declarations}
+const clearOfBoxes=${windowGeometry.clearOfBoxes.toString()};
 ${imageExpandHelperSource.declarations}
 (${createArtifactSdk.toString()})(deriveQueueKey, isNativeInteractiveControl, mermaidHelpers, artifactRevision, artifactLoadToken, key, ${JSON.stringify(sdkOptions)});
 })();`;
