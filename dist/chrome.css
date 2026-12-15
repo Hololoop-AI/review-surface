@@ -1921,6 +1921,27 @@ body.layout-gate-active iframe#artifact {
     background: color-mix(in srgb, var(--accent) 7%, transparent);
   }
 }
+/* a thread window that went to a free place: its edge warms faintly, once (rounds 56-57: "a
+   looooot subtler" than the pinned window's flash) */
+.chat-pop.arrived {
+  animation: chat-pop-arrived 0.9s ease-out;
+}
+@keyframes chat-pop-arrived {
+  0%,
+  100% {
+    box-shadow: var(--shadow-floating);
+  }
+  25% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent),
+      var(--shadow-floating);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-pop.arrived {
+    animation: none;
+  }
+}
 /* A window that steps aside for one opening in its own place, and back, glides there (rounds 49,
    52); the one opening is brought in front of the others by chrome-client.js. */
 .chat-pop.gliding {

@@ -6515,8 +6515,9 @@ function glide(el) {
 }
 /**
  * A thread window opens in the panel's place; when that place is taken, it is the new window that
- * moves, never the ones already open: it glides from there to the first free place and lights its
- * edge for a moment, so the eye follows the window just opened (driver, round 56: "Maybe the latest
+ * moves, never the ones already open: it goes to the first free place (gliding there, while
+ * GLIDE_TO_FREE_PLACE is on) and its edge warms faintly for a moment, so the eye finds the window
+ * just opened (driver, round 56: "Maybe the latest
  * opened one should be the one sliding out"). The free places are rows: the first row runs right
  * from the panel's place, side by side, 12px apart; when it is full the next row starts one
  * cascade step (28px) up and to the right of it and fills the same way, and so on (driver, round
@@ -6538,20 +6539,32 @@ function moveToFreePlace() {
     bottom: windowFloor(),
   });
   if (!slot || (slot.left === Math.round(home.left) && slot.top === Math.round(home.top))) return;
-  // it shows where it was asked for first, then glides, so the move reads as this window's own
-  chatPop.style.left = Math.round(home.left) + "px";
-  chatPop.style.top = Math.round(home.top) + "px";
   chatPop.style.width = Math.round(home.width) + "px";
   chatPop.style.height = Math.round(home.height) + "px";
   chatPop.style.right = "auto";
   chatPop.style.bottom = "auto";
   const el = chatPop;
-  void el.offsetWidth;
-  glide(el);
-  freePlaceGoing.set(el, slot);
+  if (GLIDE_TO_FREE_PLACE) {
+    // it shows where it was asked for first, then glides, so the move reads as this window's own
+    el.style.left = Math.round(home.left) + "px";
+    el.style.top = Math.round(home.top) + "px";
+    void el.offsetWidth;
+    glide(el);
+    freePlaceGoing.set(el, slot);
+  }
   el.style.left = slot.left + "px";
   el.style.top = slot.top + "px";
-  setTimeout(() => flashWindow(el), 200);
+  replayClass(el, "arrived", 900);
+}
+// Round 57, an experiment the driver asked for: the new window appears straight in its free place,
+// with no glide from the panel's place. `true` brings the glide back.
+const GLIDE_TO_FREE_PLACE = false;
+/** Restarts a class animation on `el` and takes the class off after `ms`. @param {HTMLElement} el @param {string} name @param {number} ms */
+function replayClass(el, name, ms) {
+  el.classList?.remove(name);
+  void el.offsetWidth;
+  el.classList?.add(name);
+  setTimeout(() => el.classList?.remove(name), ms);
 }
 /** Where a window is, or is gliding to. @param {ChatWindow} win */
 function goingBox(win) {
