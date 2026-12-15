@@ -1911,14 +1911,14 @@ body.layout-gate-active iframe#artifact {
   }
   35% {
     transform: scale(1.07);
-    background: color-mix(in srgb, var(--accent) 13%, transparent);
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 9%, transparent);
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .chat-pop-head .thread-action.glint {
     animation: none;
-    background: color-mix(in srgb, var(--accent) 13%, transparent);
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
   }
 }
 /* A window that steps aside for one opening in its own place, and back, glides there (rounds 49,

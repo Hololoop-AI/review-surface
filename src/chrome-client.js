@@ -6365,7 +6365,7 @@ function makeRoomFor(el) {
     const r = win.el.getBoundingClientRect();
     if (!(r.width > 0)) continue;
     // still gliding from an earlier push: counted where it is going
-    const going = win.el.classList.contains("gliding") ? win.state.pushedBy?.steppedTo : null;
+    const going = win.el.classList.contains("gliding") ? goingTo(win) : null;
     const left = going ? going.left : r.left;
     const top = going ? going.top : r.top;
     at.set(win, { left, top, right: left + r.width, bottom: top + r.height });
@@ -6396,23 +6396,27 @@ function makeRoomFor(el) {
       const dy = box.top + up >= view.top ? up : box.bottom + down <= view.bottom ? down : 0;
       if (!dx && !dy) continue;
       spot = { left: box.left + dx, top: box.top + dy };
-      // a window already stepped out there: one more step the same way, and on, so no two stepped
-      // windows sit exactly on each other (driver, round 54: the next one "just overlays its
-      // predecessor")
+      // A cascade with the newest in front: the window just covered takes the first step, and the
+      // windows already stepped out there each move one step further, so every window lies behind
+      // the one opened after it and none sits exactly on another (driver, rounds 54-55).
       const stepX = Math.sign(dx) * peek;
       const stepY = Math.sign(dy) * peek;
-      const taken = (/** @type {{ left: number, top: number }} */ p) =>
-        [...at].some(([other, b]) => other !== win && Math.abs(b.left - p.left) < 6 && Math.abs(b.top - p.top) < 6);
-      while (taken(spot)) {
-        const next = { left: spot.left + stepX, top: spot.top + stepY };
-        if (
-          next.left < view.left ||
-          next.left + width > view.right ||
-          next.top < view.top ||
-          next.top + height > view.bottom
-        )
-          break;
-        spot = next;
+      const onStep = (/** @type {number} */ k) =>
+        [...at].find(
+          ([other, b]) =>
+            other !== win && Math.abs(b.left - (spot.left + (k - 1) * stepX)) < 6 && Math.abs(b.top - (spot.top + (k - 1) * stepY)) < 6,
+        );
+      /** @type {[ChatWindow, Box][]} */
+      const chain = [];
+      for (let k = 1, found = onStep(k); found; k += 1, found = onStep(k)) chain.push(found);
+      for (const [other, b] of chain.reverse()) {
+        const next = { left: b.left + stepX, top: b.top + stepY };
+        const w = b.right - b.left;
+        const h = b.bottom - b.top;
+        if (next.left < view.left || next.left + w > view.right || next.top < view.top || next.top + h > view.bottom)
+          continue;
+        nudge(other, el, next);
+        at.set(other, { left: next.left, top: next.top, right: next.left + w, bottom: next.top + h });
       }
     }
     // pushed again before going back: it keeps the place it first came from
@@ -6443,12 +6447,44 @@ window.addEventListener?.("resize", () => {
     for (const win of allChatWindows()) {
       for (const prop of ["left", "top", "right", "bottom", "width", "height", "maxHeight"]) win.el.style[prop] = "";
       win.state.pushedBy = null;
+      win.state.nudges = [];
     }
   }
   wasPhoneLayout = phone;
 });
+/**
+ * A window already stepped out moves one step further for `by`, and back when `by` closes.
+ * @param {ChatWindow} win @param {HTMLElement} by @param {{ left: number, top: number }} to
+ */
+function nudge(win, by, to) {
+  const back = { left: win.el.style.left, top: win.el.style.top };
+  win.state.nudges = [...(win.state.nudges || []), { by, back, to: { left: Math.round(to.left), top: Math.round(to.top) } }];
+  glide(win.el);
+  win.el.style.left = Math.round(to.left) + "px";
+  win.el.style.top = Math.round(to.top) + "px";
+}
+/** Where a window is going, while it glides there. @param {ChatWindow} win */
+function goingTo(win) {
+  const nudges = win.state.nudges || [];
+  return nudges.length ? nudges[nudges.length - 1].to : win.state.pushedBy?.steppedTo || null;
+}
 /** The windows that stepped aside for `el` glide back, now it has closed. @param {HTMLElement} el */
 function stepBackFrom(el) {
+  for (const win of allChatWindows()) {
+    const nudges = win.state.nudges || [];
+    const mine = nudges.find((n) => n.by === el);
+    if (mine) {
+      win.state.nudges = nudges.filter((n) => n !== mine);
+      const there =
+        Math.round(parseFloat(win.el.style.left)) === mine.to.left &&
+        Math.round(parseFloat(win.el.style.top)) === mine.to.top;
+      if (there && !win.el.hidden) {
+        glide(win.el);
+        win.el.style.left = mine.back.left;
+        win.el.style.top = mine.back.top;
+      }
+    }
+  }
   for (const win of allChatWindows()) {
     const pushed = win.state.pushedBy;
     if (!pushed || pushed.by !== el) continue;
@@ -6783,6 +6819,7 @@ function closeChat(force) {
   }
   chatPop.hidden = true;
   currentWindow.state.pushedBy = null;
+  currentWindow.state.nudges = [];
   if (chatPop.style && currentWindow !== pageWindow) chatPop.style.zIndex = "";
   for (const [id, asking] of anchorRequestWindows) if (asking === currentWindow) anchorRequestWindows.delete(id);
   stepBackFrom(chatPop);

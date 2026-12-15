@@ -208,7 +208,7 @@ test("several thread windows open in their own place, push each other aside and 
     assert.deepEqual([at["Thread One"].left, at["Thread One"].top], [home.left, home.top], "back where it was");
 
     // At 1000px wide there is room beside for one only: the next ones step out 28px up and to the
-    // right from under the new one, each its own step, newer in front (rounds 53-54)
+    // right from under the new one, each its own step, newer in front (rounds 53-55)
     await browser.run(closeFront);
     await sleep(400);
     await browser.resize(1000, 900);
@@ -221,17 +221,31 @@ test("several thread windows open in their own place, push each other aside and 
     const spots = Object.values(at).map((w) => `${w.left},${w.top}`);
     assert.equal(new Set(spots).size, 4, `no two windows on the same spot: ${JSON.stringify(at)}`);
     assert.deepEqual([at["Thread Four"].left, at["Thread Four"].top], [home.left, home.top], "the newest in the place");
+    // a cascade with the newest in front: the window just covered on the first step, older ones
+    // further out and further back (driver, round 55: they had appeared behind the previous one)
+    assert.deepEqual(
+      [at["Thread Three"].left - home.left, at["Thread Three"].top - home.top],
+      [28, -28],
+      "the window just covered takes the first step out, up and right",
+    );
+    assert.deepEqual(
+      [at["Thread Two"].left - home.left, at["Thread Two"].top - home.top],
+      [56, -56],
+      "the older one moved a step further",
+    );
+    assert.ok(at["Thread Four"].z > at["Thread Three"].z && at["Thread Three"].z > at["Thread Two"].z, "newer in front");
+    // the newest closed: everything steps back in
+    await browser.run(closeFront);
+    await sleep(600);
+    at = await browser.run(WINDOWS);
+    assert.deepEqual([at["Thread Three"].left, at["Thread Three"].top], [home.left, home.top], "back in the place");
     assert.deepEqual(
       [at["Thread Two"].left - home.left, at["Thread Two"].top - home.top],
       [28, -28],
-      "the first window with nowhere to go stepped out 28px up and right",
+      "and the older one back to the first step",
     );
-    assert.deepEqual(
-      [at["Thread Three"].left - home.left, at["Thread Three"].top - home.top],
-      [56, -56],
-      "the next one took the next step, not the same spot",
-    );
-    assert.ok(at["Thread Four"].z > at["Thread Three"].z && at["Thread Three"].z > at["Thread Two"].z, "newer in front");
+    await browser.run(tab("Thread Four"));
+    await sleep(800);
 
     // pressed many times, windows stay under the bar's menus (z-index 70)
     await browser.run(`() => {
