@@ -3778,7 +3778,7 @@ export function createArtifactSdk(
     }
     if (msg.type === "review-surface:restoreReviewState") restoreReviewState(msg.state);
     if (msg.type === "review-surface:revealElement")
-      revealElement(msg.selector, { text: String(msg.text || ""), scroll: msg.scroll !== false });
+      revealElement(msg.selector, { text: String(msg.text || "") });
     if (msg.type === "review-surface:outlineElement") {
       const el = msg.selector ? safeQuerySelector(msg.selector) : null;
       // a thread's passage: its words, or its element when it was started on the element
@@ -4553,14 +4553,13 @@ export function createArtifactSdk(
     if (noteMarkers.length) drawNoteMarkers();
   });
 
-  // Bring a warning's element into view and flash it.
-  // `text` narrows it to those words inside the element (a thread's passage); `scroll: false` lights
-  // it where it is, for a thread opening beside the page (round 51).
+  // Bring a warning's or a queued note's element into view and flash it. `text` narrows it to those
+  // words inside the element: a thread's passage, opened from the list or its tab (round 52).
   function revealElement(selector, how = {}) {
     const element = selector === "html" ? document.documentElement : safeQuerySelector(selector);
     if (!(element instanceof Element)) return;
     const target = passageRange(element, how.text || "") || element;
-    if (how.scroll !== false) element.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
+    element.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
     const root = ensureShadow();
     for (const el of [...root.querySelectorAll(".review-surface-reveal-marker")]) el.remove();
     const marker = document.createElement("div");

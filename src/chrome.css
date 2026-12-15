@@ -1876,8 +1876,6 @@ body.layout-gate-active iframe#artifact {
   font-size: var(--text-xs);
   color: var(--fg-dim);
 }
-/* A window that steps aside for the Threads panel, and back, glides there (round 49); the panel
-   itself is brought in front of the windows by chrome-client.js when it opens. */
 /* a pinned window asked to close, or pressed for by its tab: "here it is" */
 .chat-pop.flash {
   animation: chat-pop-flash 0.8s ease;
@@ -1923,6 +1921,8 @@ body.layout-gate-active iframe#artifact {
     background: color-mix(in srgb, var(--accent) 13%, transparent);
   }
 }
+/* A window that steps aside for one opening in its own place, and back, glides there (rounds 49,
+   52); the one opening is brought in front of the others by chrome-client.js. */
 .chat-pop.gliding {
   transition:
     left 0.24s ease,

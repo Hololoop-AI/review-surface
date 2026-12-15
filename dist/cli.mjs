@@ -7555,7 +7555,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     }
     if (msg.type === "review-surface:restoreReviewState") restoreReviewState(msg.state);
     if (msg.type === "review-surface:revealElement")
-      revealElement(msg.selector, { text: String(msg.text || ""), scroll: msg.scroll !== false });
+      revealElement(msg.selector, { text: String(msg.text || "") });
     if (msg.type === "review-surface:outlineElement") {
       const el = msg.selector ? safeQuerySelector(msg.selector) : null;
       if (typeof msg.passage === "string") outlineNoteTarget(el, null, passageRange(el, msg.passage));
@@ -8213,7 +8213,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     const element = selector2 === "html" ? document.documentElement : safeQuerySelector(selector2);
     if (!(element instanceof Element)) return;
     const target = passageRange(element, how.text || "") || element;
-    if (how.scroll !== false) element.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
+    element.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
     const root = ensureShadow();
     for (const el of [...root.querySelectorAll(".review-surface-reveal-marker")]) el.remove();
     const marker = document.createElement("div");
