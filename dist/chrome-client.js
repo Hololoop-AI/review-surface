@@ -6354,8 +6354,24 @@ function makeRoomFor(el) {
     const height = box.bottom - box.top;
     const others = [target, ...[...at].filter(([other]) => other !== win).map(([, b]) => b)];
     const from = { left: box.left, top: box.top };
-    const spot = clearOfBoxes(from, width, height, others, view);
-    if (spot === from) continue;
+    let spot = clearOfBoxes(from, width, height, others, view);
+    // No place clear of everything: a window the new one would hide entirely steps out from under
+    // it, by enough to show 28px past it, keeping its size: right and up where there is room,
+    // otherwise left and down (driver, round 53)
+    if (spot === from) {
+      const hidden =
+        box.left >= target.left && box.right <= target.right && box.top >= target.top && box.bottom <= target.bottom;
+      if (!hidden) continue;
+      const peek = 28;
+      const right = target.right + peek - box.right;
+      const left = target.left - peek - box.left;
+      const up = target.top - peek - box.top;
+      const down = target.bottom + peek - box.bottom;
+      const dx = box.right + right <= view.right ? right : box.left + left >= view.left ? left : 0;
+      const dy = box.top + up >= view.top ? up : box.bottom + down <= view.bottom ? down : 0;
+      if (!dx && !dy) continue;
+      spot = { left: box.left + dx, top: box.top + dy };
+    }
     win.state.pushedBy = {
       by: el,
       left: win.el.style.left,
