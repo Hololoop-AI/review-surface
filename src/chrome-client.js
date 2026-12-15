@@ -1063,7 +1063,7 @@ function renderRetiredDraft(text, stored = true) {
 function showKeptNotesInPageChat(scroll = true) {
   // called from the page's stream as well as from This session's own window: always drawn there
   if (currentWindow !== pageWindow) {
-    if (chatOf(pageWindow) === pageChatKey) inWindow(pageWindow, () => showKeptNotesInPageChat(scroll));
+    if (chatOf(pageWindow) === pageChatKey) inWindow(pageWindow, () => showKeptNotesInPageChat(false));
     return;
   }
   if (activeChat !== pageChatKey) return;
@@ -5953,6 +5953,7 @@ function openChat(threadKey, how = {}) {
   chatPopPresence.textContent = threadPresenceLabel(thread);
   chatPopHint.textContent = "";
   chatPopLog.replaceChildren();
+  chatFollowNext = true;
   if (chatPopMore) chatPopMore.hidden = true;
   showKeptNotesInPageChat();
   // Behind the (i) at the end of the line under the title: what this chat does. A

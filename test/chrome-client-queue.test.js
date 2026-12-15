@@ -9541,8 +9541,16 @@ test("a message's files show under it in the chat window: a picture as a thumbna
   assert.ok(files, "the files sit under the message");
   const [picture, document] = files.children;
   assert.match(picture.href, /^\/api\/t1\/attachments\/a+\.png$/, "stored under the thread's own session");
-  assert.equal(picture.children[0].tagName?.toLowerCase?.() || "img", "img");
+  const [thumbnail] = picture.children;
+  assert.equal(thumbnail?.tagName, "IMG", "the picture is drawn as a thumbnail");
+  assert.equal(thumbnail.src, picture.href, "of the stored picture itself");
+  assert.equal(thumbnail.alt, "shot.png");
   assert.equal(document.title, "plan.pdf");
+  assert.deepEqual(
+    document.children.map((child) => [child.tagName, child.textContent]),
+    [["SPAN", "plan.pdf"]],
+    "a file that is not a picture shows its name and no thumbnail",
+  );
 });
 
 // Driver, round 45: on a phone, tapping Send while typing first closed the keyboard and took a second tap.
@@ -9737,4 +9745,38 @@ test("a redraw that brings nothing new leaves the view where it is, even close t
   await flushPromises();
   await flushPromises();
   assert.equal(log.scrollTop, 670, "not snapped to the end");
+});
+
+// A window opens on the newest message, also when it was open before and nothing new has come.
+test("a chat window closed and opened again, with nothing new, opens on the newest message", async () => {
+  const chat = [
+    { role: "user", text: "Why?" },
+    { role: "agent", text: "Because." },
+  ];
+  const chrome = await createChromeHarness({
+    initialThreads: [footerThread({ key: "t1", title: "Thread: why", agent_replies: 1 })],
+    fetchImpl: async (url) =>
+      String(url) === "/api/t1/conversation"
+        ? { ok: true, json: async () => ({ title: "Thread: why", status: "open", chat }) }
+        : { ok: true, json: async () => ({}) },
+  });
+  await flushPromises();
+  const open = async () => {
+    chrome
+      .element("threadsTabs")
+      .children.find((child) => child.dataset.threadKey === "t1")
+      .onclick();
+    await flushPromises();
+    await flushPromises();
+  };
+  await open();
+  const log = chrome.element("chatPopLog");
+  log.scrollHeight = 1000;
+  log.clientHeight = 300;
+  chrome.element("chatPopClose").onclick();
+  await flushPromises();
+  log.scrollTop = 0; // an emptied log is at its top
+  await open();
+  assert.equal(chrome.element("chatPop").hidden, false, "the window is open again");
+  assert.equal(log.scrollTop, 1000, "at the end, not the top of the conversation");
 });
