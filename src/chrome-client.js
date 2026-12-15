@@ -5980,8 +5980,6 @@ function openChat(threadKey, how = {}) {
   chatPopAttach.hidden = !takesFiles;
   chatPopAttachments.hidden = !takesFiles;
   chatPopAttachBar.hidden = !takesFiles;
-  // a thread's unsent files are its own: each window shows only what was attached in it
-  chatPopFiles().render();
   chatPop.classList.toggle("page-chat", Boolean(thread.pageChat));
   chatPopInput.placeholder = thread.pageChat
     ? "Talk to the agent directly..."
@@ -5997,6 +5995,10 @@ function openChat(threadKey, how = {}) {
   if (chatPopInput.disabled) stopTyping(chatPopInput);
   if (thread.feed) feedKeep.set(thread.key, thread);
   chatPop.hidden = false;
+  // a thread's unsent files are its own: each window shows only what was attached in it. Drawn
+  // once the window shows, as its chips are drawn only then: an upload that finished while it was
+  // closed read "Uploading…" when it opened again.
+  chatPopFiles().render();
   placeInfoButton();
   // picked from the panel, it takes the panel's place: what stepped aside for the panel stays
   // aside for it, until it closes
