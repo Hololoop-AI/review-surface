@@ -1399,7 +1399,10 @@ export function createArtifactSdk(
     const flat = (/** @type {string} */ s) => String(s || "").trim().replace(/\s+/g, " ");
     const own = flat(/** @type {HTMLElement} */ (el).innerText || el.textContent || "");
     const said = flat(text);
-    if (own.startsWith(said) && said.length >= Math.min(own.length, 235)) return null;
+    // the Thread button sends an element's own text cut at 240 characters (context(), `text`); the
+    // runner flattens its spaces, so a few characters of slack. Keep the two numbers together.
+    const ELEMENT_TEXT_CUT = 240;
+    if (own.startsWith(said) && said.length >= Math.min(own.length, ELEMENT_TEXT_CUT - 5)) return null;
     return findTextRange(el, said);
   }
 

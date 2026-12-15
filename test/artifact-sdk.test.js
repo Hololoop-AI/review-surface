@@ -368,3 +368,15 @@ test("anchorWordsStillIn keeps a thread on unchanged text and drops it from rewr
   assert.equal(anchorWordsStillIn("anything", ""), true, "an older thread with no words keeps its marker");
   assert.equal(anchorWordsStillIn("", "words"), false);
 });
+
+// A thread started on a whole element sends the element's text cut at 240 characters; the page tells
+// such a thread from one started on chosen words by that cut (passageRange). The two must agree, or
+// a thread on a whole long paragraph would light only its first words (architecture review, round 55).
+test("the element-text cut and the whole-element test in passageRange use the same length", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../src/artifact-sdk.js", import.meta.url), "utf8");
+  const cut = Number(/text: \(el\.innerText[^\n]*\.slice\(0, (\d+)\)/.exec(source)?.[1]);
+  const threshold = Number(/const ELEMENT_TEXT_CUT = (\d+);/.exec(source)?.[1]);
+  assert.ok(cut > 0, "the element text is cut where the Thread button reads it");
+  assert.equal(cut, threshold, "the same length in both places");
+});

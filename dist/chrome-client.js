@@ -6006,7 +6006,9 @@ function openChat(threadKey, how = {}) {
   if (!wasOpenHere && chatPlacement !== "anchored") makeRoomFor(chatPop);
   // from the list or the footer, as a queued annotation pressed: the page goes to the passage and
   // boxes it for a moment (round 52)
-  if (!wasOpenHere && placed && listed) {
+  // only for a thread on the page in the frame: another page's passage, or a host page's frame,
+  // is not this page's to light (and the frame may be another site)
+  if (!wasOpenHere && placed && listed && threadHere(thread) && !sessionData.hostUrl) {
     postToFrame({ type: "review-surface:revealElement", selector: thread.anchor.selector, text: thread.anchor.text || "" });
   }
   syncFooterPanel();
@@ -6841,7 +6843,7 @@ function relightOpenCard() {
   if (!cards.length) return;
   const front = cards.reduce((a, b) => (Number(b.el.style?.zIndex || 0) > Number(a.el.style?.zIndex || 0) ? b : a));
   const thread = listedThreads().find((candidate) => candidate.key === chatOf(front));
-  if (!thread?.anchor?.selector) return;
+  if (!thread?.anchor?.selector || !threadHere(thread) || sessionData.hostUrl) return;
   tellActiveThread(thread.key);
   postToFrame({ type: "review-surface:outlineElement", selector: thread.anchor.selector, passage: thread.anchor.text || "" });
 }

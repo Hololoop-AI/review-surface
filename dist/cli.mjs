@@ -5687,7 +5687,8 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       el.innerText || el.textContent || ""
     );
     const said = flat(text);
-    if (own.startsWith(said) && said.length >= Math.min(own.length, 235)) return null;
+    const ELEMENT_TEXT_CUT = 240;
+    if (own.startsWith(said) && said.length >= Math.min(own.length, ELEMENT_TEXT_CUT - 5)) return null;
     return findTextRange(el, said);
   }
   function findTextRange(root, text) {
