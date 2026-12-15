@@ -11,8 +11,8 @@ import { fileURLToPath } from "node:url";
 // opens in its own place and a window there glides aside and back; a thread window opens in the
 // panel's place and, when that is taken, goes itself to the first free place in rows, the others
 // staying put, and is in front; This session keeps its corner; windows stack under the bar's menus
-// however often they are pressed. The unit tests'
-// harness has no layout, so none of this can be measured there. Needs Chrome or Chromium (set
+// however often they are pressed. The unit tests' harness has no layout, so none of this can be
+// measured there. Needs Chrome or Chromium (set
 // CHROME_PATH); skipped without one. Driven over the DevTools protocol with Node's own WebSocket.
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 

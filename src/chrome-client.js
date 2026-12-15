@@ -6352,9 +6352,10 @@ keepTypingFocusOnButtons(threadsMenu);
  * moved meanwhile (driver, round 49 for the Threads panel; round 52: "Threads in the way of the
  * this session window, should move out of the way like they do for the threads panel" and "The
  * permanent buttons in the footer should always open their windows in the default location").
- * Where there is no such place, a window the new one would hide entirely steps out from under it,
+ * Where there is no such place, a window the panel would hide entirely steps out from under it,
  * 28px past it, one step further for each window already stepped out there (rounds 53-54); one
- * only partly covered stays. This session is never moved: it keeps its corner.
+ * only partly covered stays. This session is never moved: it keeps its corner. (Only This session,
+ * Queued and the Threads panel call this since round 56; a thread window goes to a free place.)
  * @param {HTMLElement} el
  */
 function makeRoomFor(el) {
@@ -6515,20 +6516,22 @@ function glide(el) {
 }
 /**
  * A thread window opens in the panel's place; when that place is taken, it is the new window that
- * moves, never the ones already open: it appears straight in the first free place, with no glide
- * (driver, round 58) and no light (round 60: the rows make it plain where a new window goes) (driver, round 56: "Maybe the latest
- * opened one should be the one sliding out"). The free places are rows: the first row runs right
+ * goes elsewhere, never the ones already open (driver, round 56: "Maybe the latest opened one should
+ * be the one sliding out"). It appears straight in the first free place, with no glide (round 58)
+ * and no light (round 60: the rows make it plain where a new window goes). The free places are rows: the first row runs right
  * from the panel's place, side by side, 12px apart; when it is full the next row starts one
  * cascade step (28px) up and to the right of it and fills the same way, and so on (driver, round
  * 56: "cascade once, then start filling the next row"). With no free place left it stays in the
  * panel's place, in front.
  */
 function moveToFreePlace() {
-  if (phoneLayout() || !chatPop.style || !chatPop.getBoundingClientRect || chatPop.classList.contains("full")) return;
+  if (phoneLayout() || !chatPop.style || !chatPop.getBoundingClientRect || chatPop.classList?.contains("full")) return;
+  // placeChat has just put it back in its usual place, so this is the panel's place, not where a
+  // reused window last was
   const home = chatPop.getBoundingClientRect();
   if (!(home.width > 0)) return;
   const others = openChatWindows()
-    .filter((win) => win !== currentWindow && !win.el.classList.contains("full"))
+    .filter((win) => win !== currentWindow && win.el.getBoundingClientRect && !win.el.classList?.contains("full"))
     .map((win) => ({ win, r: goingBox(win) }))
     .filter(({ r }) => r.right > r.left);
   const slot = freePlace(home, others, {
@@ -6542,22 +6545,22 @@ function moveToFreePlace() {
   chatPop.style.height = Math.round(home.height) + "px";
   chatPop.style.right = "auto";
   chatPop.style.bottom = "auto";
-  const el = chatPop;
-  el.style.left = slot.left + "px";
-  el.style.top = slot.top + "px";
+  chatPop.style.left = slot.left + "px";
+  chatPop.style.top = slot.top + "px";
 }
 /** Where a window is, or is gliding to. @param {ChatWindow} win */
 function goingBox(win) {
   const r = win.el.getBoundingClientRect();
-  const going = win.el.classList.contains("gliding") ? goingTo(win) : null;
+  const going = win.el.classList?.contains("gliding") ? goingTo(win) : null;
   const left = going ? going.left : r.left;
   const top = going ? going.top : r.top;
   return { left, top, right: left + r.width, bottom: top + r.height };
 }
 /**
  * The first free place for a window the size of `home`, row by row (see moveToFreePlace), or null.
- * A place is taken when a window sits on it, or covers a third of it from its own row or above;
- * windows of the rows below are the cascade's own and may lie under it. This session always counts.
+ * A place is taken when a window sits on it, or covers a third of it. Only the cascade's own windows
+ * on the rows below, each on one of the places, may lie under it; a window moved there by hand
+ * counts like any other, and This session always counts.
  * @param {{ left: number, top: number, width: number, height: number }} home
  * @param {{ win: ChatWindow, r: { left: number, top: number, right: number, bottom: number } }[]} others
  * @param {{ left: number, top: number, right: number, bottom: number }} view
@@ -6569,8 +6572,19 @@ function freePlace(home, others, view) {
   const taken = (/** @type {number} */ left, /** @type {number} */ top) =>
     others.some(({ win, r }) => {
       if (Math.abs(r.left - left) < 14 && Math.abs(r.top - top) < 14) return true;
-      const below = win !== pageWindow && r.top >= top + step - 4;
-      if (below) return false;
+      // on a place of a lower row of this cascade: the cascade's own, allowed to lie under it
+      const rowBelow = Math.round((home.top - r.top) / step);
+      const onPlace =
+        win !== pageWindow &&
+        r.top >= top + step - 4 &&
+        rowBelow >= 0 &&
+        Math.abs(home.top - rowBelow * step - r.top) < 4 &&
+        (() => {
+          const across = r.left - (home.left + rowBelow * step);
+          const col = Math.round(across / (width + gap));
+          return col >= 0 && Math.abs(across - col * (width + gap)) < 4;
+        })();
+      if (onPlace) return false;
       const w = Math.min(r.right, left + width) - Math.max(r.left, left);
       const h = Math.min(r.bottom, top + height) - Math.max(r.top, top);
       return w > 0 && h > 0 && w * h > (width * height) / 3;

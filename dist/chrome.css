@@ -1924,8 +1924,8 @@ body.layout-gate-active iframe#artifact {
     background: color-mix(in srgb, var(--accent) 7%, transparent);
   }
 }
-/* A window that steps aside for one opening in its own place, and back, glides there (rounds 49,
-   52); the one opening is brought in front of the others by chrome-client.js. */
+/* A window that steps aside for This session, Queued or the Threads panel opening in its own
+   place, and back, glides there (rounds 49, 52, 56); the panel opening is brought in front. */
 .chat-pop.gliding {
   transition:
     left 0.24s ease,

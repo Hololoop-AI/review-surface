@@ -8231,6 +8231,7 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       }
       rects.forEach((rect, i) => {
         const marker = markers[i];
+        marker.style.display = "";
         marker.style.left = rect.left + "px";
         marker.style.top = rect.top + "px";
         marker.style.width = Math.max(rect.width, 4) + "px";
@@ -8238,14 +8239,16 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
       });
       for (const extra of markers.slice(rects.length)) extra.style.display = "none";
     };
+    let done = false;
     place();
     const follow = () => {
-      if (!markers[0]?.isConnected) return;
+      if (done || markers.length && !markers[0].isConnected) return;
       place();
       window.requestAnimationFrame(follow);
     };
     if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(follow);
     window.setTimeout(() => {
+      done = true;
       for (const marker of markers) marker.remove();
     }, 1600);
   }

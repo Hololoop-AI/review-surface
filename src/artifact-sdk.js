@@ -4587,6 +4587,7 @@ export function createArtifactSdk(
       }
       rects.forEach((rect, i) => {
         const marker = markers[i];
+        marker.style.display = "";
         marker.style.left = rect.left + "px";
         marker.style.top = rect.top + "px";
         marker.style.width = Math.max(rect.width, 4) + "px";
@@ -4594,9 +4595,11 @@ export function createArtifactSdk(
       });
       for (const extra of markers.slice(rects.length)) extra.style.display = "none";
     };
+    // it follows until it is done: its time is up, or another reveal took its place
+    let done = false;
     place();
     const follow = () => {
-      if (!markers[0]?.isConnected) return;
+      if (done || (markers.length && !markers[0].isConnected)) return;
       place();
       window.requestAnimationFrame(follow);
     };
@@ -4605,6 +4608,7 @@ export function createArtifactSdk(
     // that fades in, holds and fades out, over 1.5s, a little slower than a window's was so the eye
     // has time to reach it after the scroll
     window.setTimeout(() => {
+      done = true;
       for (const marker of markers) marker.remove();
     }, 1600);
   }
