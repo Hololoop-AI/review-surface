@@ -3301,6 +3301,30 @@ body.embedded-thread .threads-footer {
   .threads-more {
     display: none;
   }
+  /* The row neither wraps nor scrolls, so on the narrowest phones something has to give: This
+     session's tab shrinks to an ellipsis first, and Threads, Queued and Send keep their size, so
+     Send never runs off the right edge (card 691705: at 320px it ended at x 336). */
+  .threads-footer {
+    gap: 6px;
+  }
+  .footer-home {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .threads-page-tab {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .threads-page-tab .thread-tab {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    padding: 0 8px;
+  }
+  .threads-button,
+  .queue-dock {
+    flex-shrink: 0;
+  }
   body.has-threads-footer .layout {
     height: calc(100dvh - var(--bar-h));
     grid-template-rows: minmax(0, 1fr) calc(var(--dock-h) + var(--foot-h) + env(safe-area-inset-bottom, 0px));
