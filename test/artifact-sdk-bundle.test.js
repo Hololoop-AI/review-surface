@@ -341,6 +341,26 @@ test("the served SDK bundle queues a table-cell annotation without a missing-hel
   );
 });
 
+test("the served SDK bundle moves an open annotation card 12px clear of a chrome window reported over it", () => {
+  const sdk = bootSdk();
+  const paragraph = appendTo(sdk.body, cell("p", "A paragraph"));
+
+  sdk.click(paragraph);
+  const card = sdk.card();
+  const before = { left: parseFloat(card.style.left), top: parseFloat(card.style.top) };
+  assert.ok(Number.isFinite(before.left) && Number.isFinite(before.top), "the card is placed");
+  // A chrome window over the card's place, reaching the top of the frame and far below the card:
+  // the nearest clear place is beside it on the right, at the card's own top, one 12px gap away.
+  const box = { left: before.left - 10, top: before.top - 50, right: before.left + 150, bottom: before.top + 400 };
+
+  sdk.sendChromeMessage({ type: "review-surface:chromeBoxes", boxes: [box] });
+
+  assert.deepEqual(
+    { left: parseFloat(card.style.left), top: parseFloat(card.style.top) },
+    { left: box.right + 12, top: before.top },
+  );
+});
+
 test("the served SDK bundle keeps the clicked element's own identity inside a table cell", () => {
   const sdk = bootSdk();
   const { badge } = buildTable(sdk);

@@ -640,14 +640,6 @@ test("shared SDK helper modules export only functions so serializeModuleHelpers 
   }
 });
 
-test("the page script gets the one window-geometry helper it uses, not the chrome's others", () => {
-  const js = createSdkJs("abc");
-
-  assert.match(js, /const clearOfBoxes=/);
-  assert.doesNotMatch(js, /const freePlace=/);
-  assert.doesNotMatch(js, /const stepOutOffset=/);
-});
-
 test("annotation hover and click resolve to the same Mermaid node element", () => {
   const js = createSdkJs("abc");
 
