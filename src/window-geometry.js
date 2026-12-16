@@ -18,7 +18,11 @@ export function clearOfBoxes(at, width, height, boxes, view) {
   const gap = 12;
   const hits = (/** @type {Point} */ p) =>
     boxes.some(
-      (b) => p.left < b.right + gap && p.left + width > b.left - gap && p.top < b.bottom + gap && p.top + height > b.top - gap,
+      (b) =>
+        p.left < b.right + gap &&
+        p.left + width > b.left - gap &&
+        p.top < b.bottom + gap &&
+        p.top + height > b.top - gap,
     );
   if (!boxes.length || !hits(at)) return at;
   const inView = (/** @type {Point} */ p) =>
@@ -94,7 +98,8 @@ export function freePlace(home, others, view) {
  * @returns {{ dx: number, dy: number } | null}
  */
 export function stepOutOffset(box, target, view, peek = 28) {
-  const hidden = box.left >= target.left && box.right <= target.right && box.top >= target.top && box.bottom <= target.bottom;
+  const hidden =
+    box.left >= target.left && box.right <= target.right && box.top >= target.top && box.bottom <= target.bottom;
   if (!hidden) return null;
   const right = target.right + peek - box.right;
   const left = target.left - peek - box.left;
