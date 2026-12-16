@@ -1315,8 +1315,20 @@ function syncVisualViewport() {
   root.style.setProperty("--vv-height", Math.round(height) + "px");
   root.style.setProperty("--vv-top", Math.round(top) + "px");
   // What the bottom edge hides (a keyboard): the footer, its menus and the chat window ride above it.
+  // Only a text field being typed in brings a keyboard: with none, a short visual viewport is a
+  // zoom (pinch, or a browser's zoom setting), and the footer stays where it is (card 691705, 16 Dec
+  // 2026: zoomed in by 10%, the whole footer vanished on Android). A zoom shrinks the visual
+  // viewport by its scale, a keyboard by its height, so the page's own measure is taken at scale 1;
+  // the host's word (visibleChromeArea, applied only while typing) counts as it is.
   const layoutBottom = Number(window.innerHeight) || 0;
-  const inset = Math.max(0, layoutBottom - bottom);
+  const typing = Boolean(typingField) || frameFieldFocused || fieldFocusedIn.size > 0;
+  const viewport = window.visualViewport;
+  const scale = viewport && viewport.scale > 0 ? viewport.scale : 1;
+  const ownTop = viewport ? Math.max(0, viewport.offsetTop || 0) : 0;
+  // at scale 1 this is the visual viewport's bottom; iOS pans the page up over its keyboard
+  const ownShown = viewport && viewport.height > 0 ? ownTop + viewport.height * scale : layoutBottom;
+  const hostBottom = hostViewportBottom > 0 ? Math.min(hostViewportBottom, layoutBottom) : layoutBottom;
+  const inset = typing ? Math.max(0, layoutBottom - Math.min(ownShown, hostBottom)) : 0;
   root.style.setProperty("--vv-bottom-inset", Math.round(inset) + "px");
   // A phone's keyboard is up: the chat window fills what shows above it, title to text box,
   // instead of keeping its usual height and losing its top (driver, 8 Dec 2026: This page's chat
@@ -1331,8 +1343,10 @@ function syncVisualViewport() {
     restingWidth = width;
     restingHeight = 0;
   }
-  restingHeight = Math.max(restingHeight, height);
-  const keyboardUp = inset > 80 || (Boolean(typingField) && restingHeight - height > KEYBOARD_MIN_PX);
+  // measured at scale 1, so a zoom while typing is not a page shrunk for a keyboard
+  const shownHeight = height * scale;
+  restingHeight = Math.max(restingHeight, shownHeight);
+  const keyboardUp = inset > 80 || (Boolean(typingField) && restingHeight - shownHeight > KEYBOARD_MIN_PX);
   document.body?.classList?.toggle("keyboard-open", keyboardUp);
   document.body?.classList?.toggle("threads-typing", typingField?.id === "threadsNewText");
   // While typing on a phone, the chat window is sized from the bottom up: the bottom of what shows
