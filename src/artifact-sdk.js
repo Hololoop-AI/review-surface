@@ -3,6 +3,7 @@
 import * as mermaidHelpers from "./mermaid-node.js";
 import { expandButtonPosition, imageLinkUrl, isExpandableImage } from "./image-expand.js";
 import { tableCellTarget } from "./table-cell.js";
+import { clearOfBoxes } from "./window-geometry.js";
 
 export const LAVISH_INTERNAL_QUEUE_KEY = "_reviewSurfaceQueueKey";
 
@@ -2996,7 +2997,8 @@ export function createArtifactSdk(
 
   // Text panels never cover one another (driver, round 16). The chrome's own windows over this
   // frame - a thread's window, the annotation editor - in this frame's coordinates, as the chrome
-  // last reported them.
+  // last reported them. Kept clear of by clearOfBoxes, from src/window-geometry.js (createSdkJs
+  // serves it with this script).
   /** @type {{ left: number, top: number, right: number, bottom: number }[]} */
   let chromeBoxes = [];
   function setChromeBoxes(list) {
@@ -3007,38 +3009,6 @@ export function createArtifactSdk(
     repositionActiveCard?.();
     replaceOpenNotePreview();
     replaceOpenThreadPreview();
-  }
-  // The nearest place for a panel of this size that covers none of the boxes (12px apart) and
-  // stays inside the view; where it already covers none, where it is. With no such place, it
-  // stays where it was.
-  function clearOfBoxes(at, width, height, boxes, view) {
-    const gap = 12;
-    const hits = (/** @type {{ left: number, top: number }} */ p) =>
-      boxes.some(
-        (b) =>
-          p.left < b.right + gap &&
-          p.left + width > b.left - gap &&
-          p.top < b.bottom + gap &&
-          p.top + height > b.top - gap,
-      );
-    if (!boxes.length || !hits(at)) return at;
-    const inView = (/** @type {{ left: number, top: number }} */ p) =>
-      p.left >= view.left && p.left + width <= view.right && p.top >= view.top && p.top + height <= view.bottom;
-    const spots = boxes.flatMap((b) => [
-      { left: b.right + gap, top: at.top },
-      { left: b.left - gap - width, top: at.top },
-      { left: at.left, top: b.bottom + gap },
-      { left: at.left, top: b.top - gap - height },
-      { left: b.right + gap, top: Math.max(view.top, Math.min(at.top, view.bottom - height)) },
-      { left: b.left - gap - width, top: Math.max(view.top, Math.min(at.top, view.bottom - height)) },
-    ]);
-    let best = null;
-    for (const p of spots) {
-      if (!inView(p) || hits(p)) continue;
-      if (!best || Math.hypot(p.left - at.left, p.top - at.top) < Math.hypot(best.left - at.left, best.top - at.top))
-        best = p;
-    }
-    return best || at;
   }
 
   // What a card calls the thing it is about: "<p>", "text", "cell: Row → Column", "node: Label".

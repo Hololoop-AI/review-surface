@@ -43,6 +43,7 @@ import {
 import * as mermaidNode from "./mermaid-node.js";
 import * as imageExpandHelpers from "./image-expand.js";
 import * as tableCellHelpers from "./table-cell.js";
+import * as windowGeometry from "./window-geometry.js";
 import { extractMermaidSources, mermaidSourceHash } from "./mermaid-source.js";
 import {
   isValidDiagramIndex,
@@ -128,14 +129,17 @@ async function sendText(req, res, type, body, gz = null) {
 // The chrome's own script and stylesheet: read again only when the file changes, kept with their
 // gzip and a hash of their content. The chrome page names them by that hash
 // (`/chrome-client.js?v=<hash>`), so a browser keeps them for good and fetches again only after
-// they changed; a request without the current hash is answered no-cache, as before.
+// they changed; a request without the current hash is answered no-cache, as before. The chrome's
+// script is served with the window-geometry prelude ahead of it, which is fixed for the life of the
+// process (see chromeClientPrelude), so the script's own file is all the cache has to watch.
 const chromeAssets = new Map();
 
 async function chromeAsset(url) {
   const info = await stat(url);
   const hit = chromeAssets.get(url.href);
   if (hit && hit.mtimeMs === info.mtimeMs && hit.size === info.size) return hit;
-  const body = await readFile(url);
+  const file = await readFile(url);
+  const body = url.href === chromeClientUrl.href ? Buffer.concat([Buffer.from(chromeClientPrelude()), file]) : file;
   const asset = {
     mtimeMs: info.mtimeMs,
     size: info.size,
@@ -3372,6 +3376,19 @@ export function createWhiteboardFrameHtml(channelToken = "") {
 </html>`;
 }
 
+// The window geometry the chrome's script and the page script share (src/window-geometry.js),
+// serialized once, from the module as this process imported it: an edit to that file is served
+// after the server restarts, like any other server module.
+const windowGeometryHelpers = serializeModuleHelpers(windowGeometry);
+
+/**
+ * What the chrome's script is served with ahead of its own source: the window geometry it shares
+ * with the page script (src/window-geometry.js), as top-level consts.
+ */
+export function chromeClientPrelude() {
+  return windowGeometryHelpers.declarations + "\n";
+}
+
 // Serialize every helper a shared module exports as a same-scope const so cross-helper calls
 // (e.g. mermaidNodeFrom → mermaidNodeElement) resolve in the browser. Deriving these from the
 // module's exports — rather than a hand-kept list — means adding a helper can never silently
@@ -3455,6 +3472,7 @@ const annotationActionPrompt=${annotationActionPrompt.toString()};
 ${mermaidHelperSource.declarations}
 const mermaidHelpers={ ${mermaidHelperSource.names.join(", ")} };
 ${tableHelperSource.declarations}
+const clearOfBoxes=${windowGeometry.clearOfBoxes.toString()};
 ${imageExpandHelperSource.declarations}
 (${createArtifactSdk.toString()})(deriveQueueKey, isNativeInteractiveControl, mermaidHelpers, artifactRevision, artifactLoadToken, key, ${JSON.stringify(sdkOptions)});
 })();`;
