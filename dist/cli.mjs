@@ -8,9 +8,9 @@ var __export = (target, all) => {
 // src/cli.js
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync as existsSync3, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync3, realpathSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { access, readFile as readFile7, writeFile as writeFile5 } from "node:fs/promises";
+import { access, readFile as readFile8, writeFile as writeFile6 } from "node:fs/promises";
 import os3 from "node:os";
-import path10 from "node:path";
+import path11 from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 import { AxiError, installSessionStartHooks, RESERVED_COMMANDS, runAxiCli } from "axi-sdk-js";
 
@@ -4395,7 +4395,7 @@ function resolveCursorLocalPluginsDir(homeDir = os2.homedir()) {
 function writeTextFileAtomically(file, content, operations = {}) {
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
   const write = operations.writeFileSync || writeFileSync;
-  const rename3 = operations.renameSync || renameSync;
+  const rename4 = operations.renameSync || renameSync;
   const remove = operations.rmSync || rmSync;
   const chmod2 = operations.chmodSync || chmodSync;
   const stat6 = operations.statSync || statSync;
@@ -4407,7 +4407,7 @@ function writeTextFileAtomically(file, content, operations = {}) {
   try {
     write(temporary, content, mode === void 0 ? "utf8" : { encoding: "utf8", mode });
     if (mode !== void 0) chmod2(temporary, mode);
-    rename3(temporary, file);
+    rename4(temporary, file);
   } catch (error) {
     try {
       remove(temporary, { force: true });
@@ -4430,7 +4430,7 @@ function linkCursorLocalPlugin(localPluginsDir, pluginRoot, pluginName, operatio
   const target = path3.join(localPluginsDir, pluginName);
   const platform = operations.platform || process.platform;
   const createSymlink = (linkTarget, linkPath) => createDirectoryLink(operations.symlinkSync || symlinkSync, linkTarget, linkPath, platform);
-  const rename3 = operations.renameSync || renameSync;
+  const rename4 = operations.renameSync || renameSync;
   const remove = operations.rmSync || rmSync;
   let existing = null;
   try {
@@ -4449,15 +4449,15 @@ function linkCursorLocalPlugin(localPluginsDir, pluginRoot, pluginName, operatio
     try {
       createSymlink(pluginRoot, replacement);
       if (platform === "win32") {
-        rename3(target, previous);
+        rename4(target, previous);
         movedPrevious = true;
       }
-      rename3(replacement, target);
+      rename4(replacement, target);
       if (movedPrevious) remove(previous, { force: true });
     } catch (error) {
       try {
         remove(replacement, { force: true });
-        if (movedPrevious) rename3(previous, target);
+        if (movedPrevious) rename4(previous, target);
       } catch {
       }
       return { status: "unsupported", target, reason: linkFailureReason(error) };
@@ -4523,10 +4523,10 @@ function attrValue(attrs, name) {
 import crypto6 from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync as existsSync2 } from "node:fs";
-import { appendFile as appendFile4, mkdir as mkdir6, readFile as readFile6, realpath as realpath4, stat as stat5, writeFile as writeFile4 } from "node:fs/promises";
+import { appendFile as appendFile4, mkdir as mkdir7, readFile as readFile7, realpath as realpath4, stat as stat5, writeFile as writeFile5 } from "node:fs/promises";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
-import path9 from "node:path";
+import path10 from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
@@ -5627,15 +5627,15 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     return node.parentElement || document.body;
   }
   function nodePath(node, root) {
-    const path11 = [];
+    const path12 = [];
     let current = node;
     while (current && current !== root) {
       const parentNode = current.parentNode;
       if (!parentNode) break;
-      path11.unshift([...parentNode.childNodes].indexOf(current));
+      path12.unshift([...parentNode.childNodes].indexOf(current));
       current = parentNode;
     }
-    return path11;
+    return path12;
   }
   function rangeBoundary(node, offset) {
     const el = closestElement(node);
@@ -8539,11 +8539,11 @@ function createArtifactSdk(deriveQueueKey, isNativeInteractive = isNativeInterac
     if (!link || isReviewSurfaceUi(link)) return false;
     const target = link.getAttribute("target");
     if (target && target !== "_self") return false;
-    const path11 = reviewPagePath(typeof link.href === "string" ? link.href : link.getAttribute("href"));
-    if (!path11) return false;
+    const path12 = reviewPagePath(typeof link.href === "string" ? link.href : link.getAttribute("href"));
+    if (!path12) return false;
     event.preventDefault();
     event.stopPropagation();
-    postArtifactMessage("review-surface:openPage", { href: path11 });
+    postArtifactMessage("review-surface:openPage", { href: path12 });
     return true;
   }
   let cancelPendingScroll = null;
@@ -9106,6 +9106,73 @@ function pxText(value) {
 }
 function axisEdge(axis) {
   return axis === "vertical" ? "bottom" : "right";
+}
+
+// src/queued-notes.js
+var queued_notes_exports = {};
+__export(queued_notes_exports, {
+  cleanQueuedNote: () => cleanQueuedNote,
+  mergeQueuedNotes: () => mergeQueuedNotes,
+  queuedNoteId: () => queuedNoteId,
+  sameQueuedNote: () => sameQueuedNote
+});
+function queuedNoteId(note) {
+  return note && typeof note._reviewSurfaceNoteId === "string" ? note._reviewSurfaceNoteId : "";
+}
+function cleanQueuedNote(note) {
+  if (!note || typeof note !== "object" || Array.isArray(note)) return null;
+  if (!("attachments" in note)) return note;
+  const clean = { ...note };
+  const refs = [];
+  for (const ref of Array.isArray(clean.attachments) ? clean.attachments : []) {
+    if (!ref || typeof ref !== "object" || Array.isArray(ref)) continue;
+    if (typeof ref.id !== "string" || !ref.id) continue;
+    const name = typeof ref.name === "string" ? ref.name.slice(0, 200) : "";
+    refs.push(name ? { id: ref.id, name } : { id: ref.id });
+  }
+  if (refs.length) clean.attachments = refs;
+  else delete clean.attachments;
+  return clean;
+}
+function sameQueuedNote(a, b) {
+  const sorted = (value) => Array.isArray(value) ? value.map(sorted) : value && typeof value === "object" ? Object.fromEntries(
+    Object.keys(value).sort().map((field) => [field, sorted(value[field])])
+  ) : value;
+  return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
+}
+function mergeQueuedNotes(base, local, remote) {
+  const idOf = queuedNoteId;
+  const same = sameQueuedNote;
+  const baseById = new Map(base.filter(idOf).map((note) => [idOf(note), note]));
+  const localById = new Map(local.filter(idOf).map((note) => [idOf(note), note]));
+  const remoteIds = new Set(remote.map(idOf).filter(Boolean));
+  const editedHere = (note) => {
+    const was = baseById.get(idOf(note));
+    return !was || !same(was, note);
+  };
+  const merged = [];
+  for (const theirs of remote) {
+    const id = idOf(theirs);
+    const ours = id ? localById.get(id) : void 0;
+    if (id && !ours && baseById.has(id) && same(baseById.get(id), theirs)) continue;
+    merged.push(ours && editedHere(ours) ? ours : theirs);
+  }
+  local.forEach((ours, index) => {
+    const id = idOf(ours);
+    if (id && remoteIds.has(id)) return;
+    if (id && !editedHere(ours)) return;
+    let at = merged.length;
+    for (let before = index - 1; before >= 0; before -= 1) {
+      const previous = idOf(local[before]);
+      const found = previous ? merged.findIndex((note) => idOf(note) === previous) : -1;
+      if (found !== -1) {
+        at = found + 1;
+        break;
+      }
+    }
+    merged.splice(at, 0, ours);
+  });
+  return merged;
 }
 
 // src/mermaid-source.js
@@ -9888,8 +9955,8 @@ ${script}`;
 
 // src/session-store.js
 import crypto5 from "node:crypto";
-import { appendFile as appendFile3, readFile as readFile5, realpath as realpath3, stat as stat4, writeFile as writeFile3 } from "node:fs/promises";
-import path8 from "node:path";
+import { appendFile as appendFile3, readFile as readFile6, realpath as realpath3, stat as stat4, writeFile as writeFile4 } from "node:fs/promises";
+import path9 from "node:path";
 
 // src/attachment-store.js
 import crypto4 from "node:crypto";
@@ -10449,6 +10516,130 @@ async function pruneEmptyDirs(root) {
   }
 }
 
+// src/queue-store.js
+import { mkdir as mkdir6, readdir as readdir2, readFile as readFile5, rename as rename3, rm as rm3, writeFile as writeFile3 } from "node:fs/promises";
+import path8 from "node:path";
+var KEY_RE3 = /^[0-9a-f]{16}$/;
+var temporaryFileId3 = 0;
+var QueueStore = class {
+  /**
+   * @param {string} stateDir
+   * @param {<T>(fn: () => Promise<T>) => Promise<T>} runExclusive the session store's lock
+   */
+  constructor(stateDir2, runExclusive) {
+    this.dir = path8.join(stateDir2, "queues");
+    this.runExclusive = runExclusive;
+  }
+  /** @param {string} key */
+  #file(key) {
+    if (!KEY_RE3.test(String(key))) throw new Error(`invalid session key: ${key}`);
+    return path8.join(this.dir, `${key}.json`);
+  }
+  /**
+   * The page's queued notes and the revision that counts accepted writes; an empty list at
+   * revision 0 when nothing was ever stored.
+   * @param {string} key
+   * @returns {Promise<{ items: any[], revision: number }>}
+   */
+  async read(key) {
+    try {
+      const stored = JSON.parse(await readFile5(this.#file(key), "utf8"));
+      return {
+        items: Array.isArray(stored.items) ? stored.items : [],
+        revision: Number.isInteger(stored.revision) ? stored.revision : 0
+      };
+    } catch (error) {
+      if (
+        /** @type {any} */
+        error?.code === "ENOENT"
+      ) return { items: [], revision: 0 };
+      throw error;
+    }
+  }
+  /** @param {string} key @param {any[]} items @param {number} revision */
+  async #write(key, items, revision) {
+    await mkdir6(this.dir, { recursive: true, mode: 448 });
+    const file = this.#file(key);
+    const temporary = `${file}.${process.pid}.${++temporaryFileId3}.tmp`;
+    try {
+      await writeFile3(temporary, JSON.stringify({ items, revision, updated_at: (/* @__PURE__ */ new Date()).toISOString() }), {
+        mode: 384
+      });
+      await rename3(temporary, file);
+    } catch (error) {
+      await rm3(temporary, { force: true }).catch(() => {
+      });
+      throw error;
+    }
+  }
+  /**
+   * Replace the queued notes, if `baseRevision` is still the stored one. A stale write is refused
+   * with the stored list, which the writer merges its change into before trying again, so two
+   * devices never overwrite each other's notes.
+   * @param {string} key
+   * @param {any[]} items
+   * @param {number} baseRevision
+   * @returns {Promise<{ ok: true, revision: number } | { ok: false, items: any[], revision: number }>}
+   */
+  async put(key, items, baseRevision) {
+    return this.runExclusive(async () => {
+      const current = await this.read(key);
+      if (baseRevision !== current.revision) return { ok: false, ...current };
+      await this.#write(key, items, current.revision + 1);
+      return { ok: true, revision: current.revision + 1 };
+    });
+  }
+  /**
+   * Drop the notes just sent, so no other device shows them again. A stored note is dropped only
+   * when it still says what was sent: one edited on another device since keeps its edit, queued.
+   * Returns the revision the stored list now has (unchanged when nothing was dropped).
+   * @param {string} key
+   * @param {any[]} sentNotes the queued notes as the sending tab held them
+   * @returns {Promise<{ revision: number, changed: boolean }>}
+   */
+  async dropSent(key, sentNotes) {
+    return this.runExclusive(async () => {
+      const current = await this.read(key);
+      const sent = new Map(sentNotes.map((note) => [queuedNoteId(note), note]));
+      const items = current.items.filter((note) => {
+        const copy = sent.get(queuedNoteId(note));
+        return !(copy && queuedNoteId(note) && sameQueuedNote(copy, note));
+      });
+      if (items.length === current.items.length) return { revision: current.revision, changed: false };
+      await this.#write(key, items, current.revision + 1);
+      return { revision: current.revision + 1, changed: true };
+    });
+  }
+  /**
+   * `<key>/<attachment id>` for every attachment a queued note uses, so the sweep keeps it for as
+   * long as the note waits. A pure read, like `SessionStore.referencedAttachmentIds`, which calls
+   * it from inside the lock.
+   * @returns {Promise<Set<string>>}
+   */
+  async attachmentRefs() {
+    const refs = /* @__PURE__ */ new Set();
+    let names;
+    try {
+      names = await readdir2(this.dir);
+    } catch (error) {
+      if (
+        /** @type {any} */
+        error?.code === "ENOENT"
+      ) return refs;
+      throw error;
+    }
+    for (const name of names) {
+      const key = name.endsWith(".json") ? name.slice(0, -5) : "";
+      if (!KEY_RE3.test(key)) continue;
+      const { items } = await this.read(key).catch(() => ({ items: [] }));
+      for (const note of items) {
+        for (const ref of note?.attachments || []) if (ref?.id) refs.add(`${key}/${ref.id}`);
+      }
+    }
+    return refs;
+  }
+};
+
 // src/session-store.js
 var MAX_PUSHED_NOTES = 50;
 var LAYOUT_WARNINGS_TARGET_TYPE = "layout-warnings";
@@ -10459,10 +10650,11 @@ var MAX_DELIVERED_ATTACHMENTS = 256;
 var SessionStore = class {
   constructor(file) {
     this.file = file;
-    this.journalFile = path8.join(path8.dirname(file), "feedback-journal.jsonl");
+    this.journalFile = path9.join(path9.dirname(file), "feedback-journal.jsonl");
     this.lock = new AsyncMutex();
     this.artifactLoads = /* @__PURE__ */ new Map();
     this.chromeLoadContexts = /* @__PURE__ */ new Map();
+    this.queueStore = new QueueStore(path9.dirname(file), (fn) => this.runExclusive(fn));
   }
   // The parsed state.json the read-only accessors share, kept until the file changes. Parsing it
   // is what every read cost - about 4 ms at 700 KB, under the lock, so a fleet asking a hundred
@@ -10674,7 +10866,7 @@ var SessionStore = class {
   async readFeedbackJournal(key, { limit } = {}) {
     let raw;
     try {
-      raw = await readFile5(this.journalFile, "utf8");
+      raw = await readFile6(this.journalFile, "utf8");
     } catch (error) {
       if (
         /** @type {NodeJS.ErrnoException} */
@@ -11145,11 +11337,12 @@ var SessionStore = class {
         }
       }
     }
+    if (this.queueStore) for (const ref of await this.queueStore.attachmentRefs()) referenced.add(ref);
     return referenced;
   }
   async readState() {
     try {
-      const raw = await readFile5(this.file, "utf8");
+      const raw = await readFile6(this.file, "utf8");
       const parsed = JSON.parse(raw);
       return { sessions: parsed.sessions || {} };
     } catch (error) {
@@ -11175,7 +11368,7 @@ var SessionStore = class {
   }
   async writeState(state) {
     this.#snapshot = null;
-    await writeFile3(this.file, `${JSON.stringify(state, null, 2)}
+    await writeFile4(this.file, `${JSON.stringify(state, null, 2)}
 `);
   }
 };
@@ -11187,7 +11380,7 @@ function deepFreeze(value) {
   return value;
 }
 async function canonicalFile(file) {
-  const absolute = path8.resolve(file);
+  const absolute = path9.resolve(file);
   return realpath3(absolute);
 }
 function normalizeDelivery(value) {
@@ -11391,7 +11584,7 @@ async function chromeAsset(url) {
   const info = await stat5(url);
   const hit = chromeAssets.get(url.href);
   if (hit && hit.mtimeMs === info.mtimeMs && hit.size === info.size) return hit;
-  const file = await readFile6(url);
+  const file = await readFile7(url);
   const body = url.href === chromeClientUrl.href ? Buffer.concat([Buffer.from(chromeClientPrelude()), file]) : file;
   const asset = {
     mtimeMs: info.mtimeMs,
@@ -11410,11 +11603,11 @@ async function sendChromeAsset(req, res, url, type) {
   await sendText(req, res, type, asset.body, asset.gz);
 }
 function hostThemeFile() {
-  return path9.join(stateDir(), "theme.css");
+  return path10.join(stateDir(), "theme.css");
 }
 async function readHostTheme(file = hostThemeFile()) {
   try {
-    return await readFile6(file, "utf8");
+    return await readFile7(file, "utf8");
   } catch (error) {
     if (
       /** @type {NodeJS.ErrnoException} */
@@ -11450,12 +11643,12 @@ var SHUTDOWN_REASONS = /* @__PURE__ */ new Set(["upgrade", "local-build", "stop"
 var RELOAD_DEBOUNCE_MS = 100;
 var BATCH_RELOAD_DEBOUNCE_MS = 900;
 function outboxFile() {
-  return process.env.REVIEW_SURFACE_OUTBOX || path9.join(stateDir(), "outbox.jsonl");
+  return process.env.REVIEW_SURFACE_OUTBOX || path10.join(stateDir(), "outbox.jsonl");
 }
 async function appendOutboxSignal(key, ended) {
   try {
     const file = outboxFile();
-    await mkdir6(path9.dirname(file), { recursive: true });
+    await mkdir7(path10.dirname(file), { recursive: true });
     await appendFile4(file, `${JSON.stringify({ ts: Date.now(), key, ended: Boolean(ended) })}
 `);
   } catch {
@@ -11759,7 +11952,7 @@ async function serve({
     const pendingAfterRestore = Array.isArray(restoredPrompts) && restoredPrompts.length > 0 || Array.isArray(restoredFailures) && restoredFailures.length > 0;
     if (pendingAfterRestore) events.emit("feedback", key);
   }
-  const whiteboardStateRoot = path9.dirname(stateFile2);
+  const whiteboardStateRoot = path10.dirname(stateFile2);
   const frameAncestorOrigin = frameAncestor2 ? parseFrameAncestorOrigin(frameAncestor2) : "";
   if (frameAncestor2 && !frameAncestorOrigin) {
     throw new Error(
@@ -11803,11 +11996,11 @@ async function serve({
   );
   const hostPages = resolveHostPages(process.env, (line) => writeLog(`[review-surface] ${line}`));
   const messageFeed = resolveMessageFeed(process.env, (line) => writeLog(`[review-surface] ${line}`));
-  await mkdir6(path9.dirname(stateFile2), { recursive: true });
-  const stateRoot = await realpath4(path9.dirname(stateFile2));
-  const hostPagesDir = path9.join(stateRoot, "host-pages");
-  const hostPageOf = (session) => path9.dirname(session?.file || "") === hostPagesDir ? hostPages.find((page) => `${page.id}.html` === path9.basename(session.file)) || null : null;
-  const attachmentStateRoot = path9.dirname(stateFile2);
+  await mkdir7(path10.dirname(stateFile2), { recursive: true });
+  const stateRoot = await realpath4(path10.dirname(stateFile2));
+  const hostPagesDir = path10.join(stateRoot, "host-pages");
+  const hostPageOf = (session) => path10.dirname(session?.file || "") === hostPagesDir ? hostPages.find((page) => `${page.id}.html` === path10.basename(session.file)) || null : null;
+  const attachmentStateRoot = path10.dirname(stateFile2);
   const defaultJsonParser = express.json({ limit: "2mb" });
   const whiteboardJsonParser = express.json({ limit: "20mb" });
   app.use((req, res, next) => {
@@ -12016,12 +12209,30 @@ async function serve({
         await syncOutstandingRepairs(req.params.key);
         events.emit("layout-warnings", req.params.key, serializeLayoutWarnings(session.layout_warnings));
       }
+      let queueRevision;
+      let queueDropped = false;
+      const sentNotes = Array.isArray(req.body?.sent_notes) ? req.body.sent_notes.slice(0, MAX_QUEUED_NOTES).map(cleanQueuedNote).filter(Boolean) : [];
+      if (sentNotes.length) {
+        try {
+          const dropped = await store.queueStore.dropSent(req.params.key, sentNotes);
+          queueRevision = dropped.revision;
+          queueDropped = dropped.changed;
+          if (dropped.changed) events.emit("queue-changed", req.params.key, dropped.revision);
+        } catch (error) {
+          logEvent?.(`could not drop sent notes from the stored queue of ${req.params.key}: ${error}`);
+        }
+      }
       events.emit(shouldEndSession ? "ended" : "feedback", req.params.key, session.ended_by);
       void appendOutboxSignal(req.params.key, shouldEndSession);
       const promptCount = Array.isArray(req.body?.prompts) ? req.body.prompts.length : 0;
       if (promptCount > 0) logPageEvent("page.feedback_sent", session, { prompts: promptCount });
       if (shouldEndSession) logPageEvent("page.ended", session, { by: session.ended_by });
-      res.json({ status: "queued", pending_prompts: session.pending_prompts });
+      res.json({
+        status: "queued",
+        pending_prompts: session.pending_prompts,
+        queue_revision: queueRevision,
+        queue_dropped: queueDropped
+      });
       if (shouldEndSession) {
         unwatchSession(req.params.key);
         await shutdownIfNoLiveSessions();
@@ -12372,6 +12583,55 @@ data: ${JSON.stringify({ threads })}
       next(error);
     }
   });
+  app.get("/api/:key/queue", async (req, res, next) => {
+    try {
+      if (!isSameOriginRequest(req, allowedHostnames, allowAnyHostname)) {
+        res.status(403).json({ error: "cross-origin queue read rejected" });
+        return;
+      }
+      if (!await store.findByKey(req.params.key)) {
+        res.status(404).json({ error: "session not found" });
+        return;
+      }
+      res.json(await store.queueStore.read(req.params.key));
+    } catch (error) {
+      next(error);
+    }
+  });
+  app.put("/api/:key/queue", async (req, res, next) => {
+    try {
+      if (!isSameOriginRequest(req, allowedHostnames, allowAnyHostname)) {
+        res.status(403).json({ error: "cross-origin queue write rejected" });
+        return;
+      }
+      const raw = req.body?.items;
+      const items = Array.isArray(raw) && raw.length <= MAX_QUEUED_NOTES ? raw.map(cleanQueuedNote) : null;
+      const base = req.body?.base_revision;
+      if (!items || items.includes(null) || !Number.isInteger(base) || base < 0) {
+        res.status(400).json({
+          error: `a queue write needs items (at most ${MAX_QUEUED_NOTES} notes, each an object) and an integer base_revision`
+        });
+        return;
+      }
+      if (Buffer.byteLength(JSON.stringify(items)) > MAX_QUEUED_NOTE_BYTES) {
+        res.status(413).json({ error: "queued notes too large" });
+        return;
+      }
+      if (!await store.findByKey(req.params.key)) {
+        res.status(404).json({ error: "session not found" });
+        return;
+      }
+      const result = await store.queueStore.put(req.params.key, items, base);
+      if (result.ok === false) {
+        res.status(409).json({ status: "stale", items: result.items, revision: result.revision });
+        return;
+      }
+      events.emit("queue-changed", req.params.key, result.revision);
+      res.json({ status: "saved", revision: result.revision });
+    } catch (error) {
+      next(error);
+    }
+  });
   app.post("/api/conversations", async (req, res, next) => {
     try {
       const text = String(req.body?.text || "").trim();
@@ -12385,16 +12645,16 @@ data: ${JSON.stringify({ threads })}
       } else {
         const pageKey = resolvePageRef(await store.listSessions(), String(req.body?.page || ""));
         const title = String(req.body?.title || "").trim().slice(0, 120) || text.slice(0, 80);
-        const dir = path9.join(stateRoot, "conversations");
+        const dir = path10.join(stateRoot, "conversations");
         const name = `${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}-${crypto6.randomBytes(3).toString("hex")}.html`;
-        checkLink(buildGraph(await readLinkRecords(linksPath)), "thread-of", sessionKey(path9.join(dir, name)), pageKey);
-        await mkdir6(dir, { recursive: true });
-        await writeFile4(
-          path9.join(dir, name),
+        checkLink(buildGraph(await readLinkRecords(linksPath)), "thread-of", sessionKey(path10.join(dir, name)), pageKey);
+        await mkdir7(dir, { recursive: true });
+        await writeFile5(
+          path10.join(dir, name),
           `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body><main><h1>${escapeHtml(title)}</h1><p>A message thread. The conversation is the thread; this page is only its placeholder.</p></main></body></html>
 `
         );
-        const file = await canonicalFile(path9.join(dir, name));
+        const file = await canonicalFile(path10.join(dir, name));
         threadKey = sessionKey(file);
         const sessionUrl = `http://${hostForUrl(linkHostName)}:${publicPort}/session/${threadKey}`;
         const session2 = await store.upsertSession(file, sessionUrl);
@@ -12450,8 +12710,8 @@ data: ${JSON.stringify({ threads })}
         res.status(404).json({ error: "session not found" });
         return;
       }
-      const source = await readFile6(session.file, "utf8");
-      const root = path9.dirname(session.file);
+      const source = await readFile7(session.file, "utf8");
+      const root = path10.dirname(session.file);
       const { html, warnings } = await buildSelfContainedHtml(source, {
         baseDir: root,
         confineDir: root,
@@ -12481,8 +12741,8 @@ data: ${JSON.stringify({ threads })}
         return;
       }
       const body = req.body || {};
-      const source = await readFile6(session.file, "utf8");
-      const root = path9.dirname(session.file);
+      const source = await readFile7(session.file, "utf8");
+      const root = path10.dirname(session.file);
       const { html, warnings } = await buildSelfContainedHtml(source, {
         baseDir: root,
         confineDir: root,
@@ -12560,9 +12820,9 @@ data: ${JSON.stringify({ threads })}
         res.status(404).send("No such host page");
         return;
       }
-      await mkdir6(hostPagesDir, { recursive: true });
-      const placeholder = path9.join(hostPagesDir, `${page.id}.html`);
-      await writeFile4(
+      await mkdir7(hostPagesDir, { recursive: true });
+      const placeholder = path10.join(hostPagesDir, `${page.id}.html`);
+      await writeFile5(
         placeholder,
         `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(page.title)}</title></head><body><p>Host page placeholder for ${escapeHtml(page.url)}.</p></body></html>
 `,
@@ -12594,7 +12854,7 @@ data: ${JSON.stringify({ threads })}
       }
       const session = chromeLoad.session;
       await watchSession(session, watchers, events, logEvent, reloadDebounceMs);
-      const artifactHtml = await readFile6(session.file, "utf8").catch(() => "");
+      const artifactHtml = await readFile7(session.file, "utf8").catch(() => "");
       const { faviconTag, title } = extractArtifactHead(artifactHtml);
       const newerPage = await newerPageFor(session.key);
       const embedded = req.query?.embed === "thread";
@@ -12699,7 +12959,7 @@ data: ${JSON.stringify({ threads })}
         );
         return;
       }
-      const html = await readFile6(beforeRead.session.file, "utf8");
+      const html = await readFile7(beforeRead.session.file, "utf8");
       const verified = await store.verifyArtifactLoad(key, token, revision);
       if (!verified?.valid) {
         res.status(409).type("html").send(
@@ -12727,7 +12987,7 @@ data: ${JSON.stringify({ threads })}
         res.status(404).send("Session not found");
         return;
       }
-      const root = path9.dirname(session.file);
+      const root = path10.dirname(session.file);
       const file = await resolveArtifactAsset(root, assetPath);
       if (!file) {
         res.status(403).send("Forbidden");
@@ -12875,6 +13135,13 @@ data: ${JSON.stringify({ notes })}
 `);
       };
       events.on("queued-notes", sendQueuedNotes);
+      const sendQueueChanged = (key, revision) => {
+        if (key === req.params.key) res.write(`event: queue-changed
+data: ${JSON.stringify({ revision })}
+
+`);
+      };
+      events.on("queue-changed", sendQueueChanged);
       events.on("reload", sendReload);
       const sendThinking = (key) => {
         if (key === req.params.key) res.write(`event: agent-thinking
@@ -12895,6 +13162,7 @@ data: {}
         req.off("close", cleanup);
         sseClients.delete(res);
         events.off("queued-notes", sendQueuedNotes);
+        events.off("queue-changed", sendQueueChanged);
         events.off("reload", sendReload);
         events.off("agent-thinking", sendThinking);
         events.off("links", sendThreadLinked);
@@ -13033,7 +13301,7 @@ data: ${JSON.stringify({ state: displayPresence(computePresence(req.params.key, 
         res.status(404).json({ error: "session not found" });
         return;
       }
-      const html = await readFile6(session.file, "utf8").catch(() => "");
+      const html = await readFile7(session.file, "utf8").catch(() => "");
       const sources = extractMermaidSources(html).map(({ index, source }) => ({
         index,
         source,
@@ -13326,10 +13594,10 @@ data: ${shutdownData}
 }
 async function readDesignAsset(asset) {
   try {
-    return await readFile6(asset.packaged, "utf8");
+    return await readFile7(asset.packaged, "utf8");
   } catch (error) {
     if (error && error.code !== "ENOENT") throw error;
-    return readFile6(asset.source, "utf8");
+    return readFile7(asset.source, "utf8");
   }
 }
 function resolveDesignAssetPath(refPath) {
@@ -13428,6 +13696,8 @@ function isAllowedRequestHost({ host, forwardedHost }, allowedHostnames) {
 function hasPresentOriginOrReferer(req) {
   return Boolean(req.get("origin") || req.get("referer"));
 }
+var MAX_QUEUED_NOTES = 200;
+var MAX_QUEUED_NOTE_BYTES = 256 * 1024;
 function isSameOriginRequest(req, allowedHostnames, allowAnyHostname = false) {
   const host = parseHostAuthority(req.headers.host);
   if (!host) return false;
@@ -13463,9 +13733,9 @@ function optionalBodyString(value) {
   return trimmed || void 0;
 }
 async function resolveArtifactAsset(root, assetPath) {
-  const file = path9.resolve(root, assetPath);
-  const relative = path9.relative(root, file);
-  if (relative.startsWith("..") || path9.isAbsolute(relative)) {
+  const file = path10.resolve(root, assetPath);
+  const relative = path10.relative(root, file);
+  if (relative.startsWith("..") || path10.isAbsolute(relative)) {
     return null;
   }
   let real;
@@ -13481,10 +13751,10 @@ async function resolveArtifactAsset(root, assetPath) {
   try {
     realRoot = await realpath4(root);
   } catch {
-    realRoot = path9.resolve(root);
+    realRoot = path10.resolve(root);
   }
-  const relativeReal = path9.relative(realRoot, real);
-  if (relativeReal === ".." || relativeReal.startsWith(`..${path9.sep}`) || path9.isAbsolute(relativeReal)) {
+  const relativeReal = path10.relative(realRoot, real);
+  if (relativeReal === ".." || relativeReal.startsWith(`..${path10.sep}`) || path10.isAbsolute(relativeReal)) {
     return null;
   }
   return real;
@@ -13517,10 +13787,10 @@ async function resolveWatchTarget(session) {
     awaitWriteFinish: { stabilityThreshold: 100, pollInterval: 50 }
   };
   try {
-    const html = await readFile6(session.file, "utf8");
+    const html = await readFile7(session.file, "utf8");
     if (hasLiveReloadRootOptIn(html)) {
       return {
-        path: path9.dirname(session.file),
+        path: path10.dirname(session.file),
         scope: "directory",
         options: {
           ...baseOptions,
@@ -13897,8 +14167,9 @@ function createWhiteboardFrameHtml(channelToken = "") {
 </html>`;
 }
 var windowGeometryHelpers = serializeModuleHelpers(window_geometry_exports);
+var queuedNotesHelpers = serializeModuleHelpers(queued_notes_exports);
 function chromeClientPrelude() {
-  return windowGeometryHelpers.declarations + "\n";
+  return windowGeometryHelpers.declarations + "\n" + queuedNotesHelpers.declarations + "\n";
 }
 function serializeModuleHelpers(module) {
   const entries = Object.entries(module);
@@ -14062,9 +14333,9 @@ var HttpTelemetryClient = class {
     if (!trimmed) return;
     this.send(trimmed, eventURL(this.app, trimmed), fields);
   }
-  pageview(path11, fields = {}) {
+  pageview(path12, fields = {}) {
     if (this.closed) return;
-    this.send("", normalizePagePath(path11), fields);
+    this.send("", normalizePagePath(path12), fields);
   }
   async close(timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
     this.closed = true;
@@ -14139,8 +14410,8 @@ function eventURL(app, name) {
   if (!name) return `app://${app}`;
   return `app://${app}/${name.replace(/\./g, "/")}`;
 }
-function normalizePagePath(path11) {
-  const trimmed = String(path11 || "").trim();
+function normalizePagePath(path12) {
+  const trimmed = String(path12 || "").trim();
   if (!trimmed) return "/";
   return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
 }
@@ -14383,7 +14654,7 @@ async function openCommand(args) {
 }
 async function selfPaintWarningForFile(absolute) {
   try {
-    return analyzeSelfPaint(await readFile7(absolute, "utf8")).painted ? void 0 : SELF_PAINT_WARNING;
+    return analyzeSelfPaint(await readFile8(absolute, "utf8")).painted ? void 0 : SELF_PAINT_WARNING;
   } catch {
     return void 0;
   }
@@ -14670,7 +14941,7 @@ function createFeedbackNextStep(file, artifactFailures, sessionEnded, endedBy, p
   return `${prefix}${layoutNote}${whiteboardNote}${attachmentNote}Do not respond to the user just yet. Now you must run \`review-surface poll ${file} --agent-reply "<message for the user>"\` without --timeout-ms unless the user ended the session. The poll waits silently until the user sends more feedback or ends the session - never kill it. ${pollExecutionGuidance({ agent })}`;
 }
 function isMessageThreadFile(file) {
-  return sameResolvedPath(path10.dirname(path10.resolve(file)), path10.join(stateDir(), "conversations"));
+  return sameResolvedPath(path11.dirname(path11.resolve(file)), path11.join(stateDir(), "conversations"));
 }
 function artifactFailuresPrefix(file, artifactFailures) {
   const count = artifactFailures.length;
@@ -14701,15 +14972,15 @@ async function exportCommand(args) {
   }
   await assertHtmlFile(file);
   const absolute = await canonicalFile(file);
-  const root = path10.dirname(absolute);
-  const output = path10.resolve(flagValue(args, "--out") || path10.join(root, exportFileName(absolute)));
-  const source = await readFile7(absolute, "utf8");
+  const root = path11.dirname(absolute);
+  const output = path11.resolve(flagValue(args, "--out") || path11.join(root, exportFileName(absolute)));
+  const source = await readFile8(absolute, "utf8");
   const { html, warnings } = await buildSelfContainedHtml(source, {
     baseDir: root,
     confineDir: root,
     resolveAbsolute: resolveDesignAssetPath
   });
-  await writeFile5(output, html);
+  await writeFile6(output, html);
   return createExportOutput({
     source: absolute,
     output,
@@ -14763,8 +15034,8 @@ async function shareCommand(args) {
   const absolute = await canonicalFile(file);
   const password = optionalFlagString(flagValue(args, "--password"));
   const token = optionalFlagString(flagValue(args, "--token"));
-  const root = path10.dirname(absolute);
-  const source = await readFile7(absolute, "utf8");
+  const root = path11.dirname(absolute);
+  const source = await readFile8(absolute, "utf8");
   const { html, warnings } = await buildSelfContainedHtml(source, {
     baseDir: root,
     confineDir: root,
@@ -14887,7 +15158,7 @@ async function setupPluginCommand() {
   const manifest = readPluginManifest(pluginRoot);
   if (!manifest) {
     throw new AxiError("No plugin.json found in the review-surface package", "SERVER_ERROR", [
-      `Expected a manifest at ${path10.join(pluginRoot, "plugin.json")}`,
+      `Expected a manifest at ${path11.join(pluginRoot, "plugin.json")}`,
       "Reinstall review-surface, or run `npm run build:plugin` when working from a source checkout"
     ]);
   }
@@ -14911,7 +15182,7 @@ function collapseHome(target) {
 }
 function registerVsCodePlugin(pluginRoot, pluginName) {
   const settingsFile = resolveVsCodeSettingsFile(process.env, resolveHookHomeDir());
-  const settingsDir = path10.dirname(settingsFile);
+  const settingsDir = path11.dirname(settingsFile);
   const hasSettingsFile = existsSync3(settingsFile);
   if (!hasSettingsFile && !existsSync3(settingsDir)) {
     return { client: "vscode", status: "absent", detail: "no VS Code user configuration found" };
@@ -14940,7 +15211,7 @@ function registerVsCodePlugin(pluginRoot, pluginName) {
   return { client: "vscode", status: "registered", detail: collapseHome(settingsFile) };
 }
 function registerCursorPlugin(pluginRoot, pluginName) {
-  const cursorDir = path10.join(resolveHookHomeDir(), ".cursor");
+  const cursorDir = path11.join(resolveHookHomeDir(), ".cursor");
   if (!existsSync3(cursorDir)) {
     return { client: "cursor", status: "absent", detail: "no ~/.cursor directory found" };
   }
@@ -15013,9 +15284,9 @@ function parseCopilotPluginRecords(output) {
   }
 }
 function installedCopilotPluginSourcePath(pluginName) {
-  const configDir = process.env.COPILOT_HOME || path10.join(resolveHookHomeDir(), ".copilot");
+  const configDir = process.env.COPILOT_HOME || path11.join(resolveHookHomeDir(), ".copilot");
   try {
-    const config = JSON.parse(readFileSync3(path10.join(configDir, "config.json"), "utf8"));
+    const config = JSON.parse(readFileSync3(path11.join(configDir, "config.json"), "utf8"));
     const record = Array.isArray(config.installedPlugins) ? config.installedPlugins.find((candidate) => candidate?.name === pluginName) : null;
     return record ? copilotPluginSourcePath(record) : null;
   } catch {
@@ -15040,7 +15311,7 @@ function copilotPluginSourcePath(record) {
         continue;
       }
     }
-    if (path10.isAbsolute(candidate)) return candidate;
+    if (path11.isAbsolute(candidate)) return candidate;
   }
   return null;
 }
@@ -15048,14 +15319,14 @@ function sameResolvedPath(left, right) {
   try {
     return realpathSync(left) === realpathSync(right);
   } catch {
-    return path10.resolve(left) === path10.resolve(right);
+    return path11.resolve(left) === path11.resolve(right);
   }
 }
 function resolveHookHomeDir(env = process.env, fallback = os3.homedir()) {
   return env.HOME || fallback;
 }
 function resolveCopilotHookDir(env = process.env, homeDir = resolveHookHomeDir(env)) {
-  return path10.join(env.COPILOT_HOME || path10.join(homeDir, ".copilot"), "hooks");
+  return path11.join(env.COPILOT_HOME || path11.join(homeDir, ".copilot"), "hooks");
 }
 function createCopilotCliAmbientContextScript(command = "review-surface") {
   return [
@@ -15104,9 +15375,9 @@ function installCopilotCliSessionStartHook({
   timeoutSec = 10,
   onError = void 0
 } = {}) {
-  const target = path10.join(hookDir, "review-surface.json");
+  const target = path11.join(hookDir, "review-surface.json");
   try {
-    mkdirSync2(path10.dirname(target), { recursive: true });
+    mkdirSync2(path11.dirname(target), { recursive: true });
     const current = existsSync3(target) ? JSON.parse(readFileSync3(target, "utf8")) : {};
     const [updated, changed] = computeCopilotCliHookUpdate(
       current,
@@ -15223,7 +15494,7 @@ function serverReplacementReason(currentVersion, healthBody, forceRestart = fals
 }
 function shouldForceRestartForLocalBuild(executablePath, sourceServerExists = localSourceServerExists()) {
   const localBuildEntry = fileURLToPath4(new URL("../dist/cli.mjs", import.meta.url));
-  return sourceServerExists && path10.resolve(executablePath) === path10.resolve(localBuildEntry);
+  return sourceServerExists && path11.resolve(executablePath) === path11.resolve(localBuildEntry);
 }
 function localSourceServerExists() {
   return existsSync3(fileURLToPath4(new URL("../src/server.js", import.meta.url)));

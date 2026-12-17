@@ -180,6 +180,20 @@ the tooltip "This feature is under revision", and does nothing when chosen.
 and with `end-session` hidden or disabled a page's own end-session request is
 ignored too.
 
+## Queued notes
+
+Notes you queue on a page and have not sent yet are kept by the page server,
+in one file per page under `<state-dir>/queues/` (`~/.review-surface/queues/`
+by default). They survive closing the tab, clearing the browser's cache, a
+long break and a server restart, and every browser or device that opens the
+page shows the same queue: a change on one shows on the others' open pages
+within a second. Two devices changing the queue at once never overwrite each
+other: notes added on either side are kept, and a note you edit on one device
+stays even if another device sends or removes it meanwhile, so an edited note
+can reach the agent twice. A note leaves the store when it is sent or removed.
+A page keeps at most 200 queued notes (256 KB). Attached files stay on disk
+for as long as a queued note uses them.
+
 ## Images
 
 An image drawn larger than about 200px shows an expand button in its top-right

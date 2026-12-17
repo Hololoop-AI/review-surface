@@ -17,6 +17,7 @@ import {
 import { AsyncMutex } from "./async-mutex.js";
 import { isImageAttachmentId } from "./attachment-store.js";
 import { normalizeMermaidNodeTarget } from "./mermaid-node.js";
+import { QueueStore } from "./queue-store.js";
 import { EXCALIDRAW_SCENE_TARGET_TYPE, normalizeExcalidrawSceneTarget } from "./whiteboard-core.js";
 
 // Notes a side thread sent to a page that no tab has claimed yet; the oldest go past this.
@@ -64,6 +65,8 @@ export class SessionStore {
     this.lock = new AsyncMutex();
     this.artifactLoads = new Map();
     this.chromeLoadContexts = new Map();
+    // The reader's queued notes, kept beside state.json rather than in it (src/queue-store.js).
+    this.queueStore = new QueueStore(path.dirname(file), (fn) => this.runExclusive(fn));
   }
 
   // The parsed state.json the read-only accessors share, kept until the file changes. Parsing it
@@ -859,6 +862,9 @@ export class SessionStore {
         }
       }
     }
+    // A queued, unsent note's attachment is kept as long as the note is: a note left queued for
+    // weeks must not come back without its picture (src/queue-store.js).
+    if (this.queueStore) for (const ref of await this.queueStore.attachmentRefs()) referenced.add(ref);
     return referenced;
   }
 

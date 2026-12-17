@@ -1,6 +1,7 @@
-/* global EventSource, Notification, document, location, window, clearOfBoxes, freePlace, stepOutOffset */
-// clearOfBoxes, freePlace and stepOutOffset come from src/window-geometry.js, which the server
-// serves ahead of this script (chromeClientPrelude in server.js).
+/* global EventSource, Notification, document, location, window, clearOfBoxes, freePlace, stepOutOffset, queuedNoteId, cleanQueuedNote, mergeQueuedNotes, sameQueuedNote */
+// clearOfBoxes, freePlace and stepOutOffset come from src/window-geometry.js, and queuedNoteId,
+// cleanQueuedNote, mergeQueuedNotes and sameQueuedNote from src/queued-notes.js: the server serves
+// both ahead of this script (chromeClientPrelude in server.js).
 
 const sessionDataElement = document.getElementById("review-surface-session");
 const sessionData = JSON.parse(sessionDataElement?.textContent || "{}");
@@ -209,6 +210,16 @@ const artifactSrc = sessionData.hostUrl
   : frame.dataset.artifactSrc || frame.getAttribute?.("data-artifact-src") || frame.src || "";
 
 const queued = loadQueuedPrompts();
+const noteIdField = "_reviewSurfaceNoteId";
+const queueBaseStorageKey = queueStorageKey + ":base";
+const QUEUE_PUSH_DELAY_MS = 300;
+const QUEUE_RETRY_DELAY_MS = 5000;
+let queueBase = loadQueueBase();
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let queuePushTimer;
+let queueSyncing = false;
+/** @type {"" | "push" | "pull"} */
+let queueSyncAgain = "";
 let annotation = true;
 let ended = false;
 let agentPresence = "waiting";
@@ -352,27 +363,10 @@ function saveJsonState(storageKey, value) {
 // the artifact's own object through would carry that junk into sessionStorage and
 // the POST body, where the throw makes the queue unsendable - the same wedge as a
 // poisoned entry, just one step later.
-function sanitizeAttachmentRefs(value) {
-  if (!Array.isArray(value)) return [];
-  const refs = [];
-  for (const ref of value) {
-    if (!ref || typeof ref !== "object" || Array.isArray(ref)) continue;
-    if (typeof ref.id !== "string" || !ref.id) continue;
-    const projected = { id: ref.id };
-    if (typeof ref.name === "string" && ref.name) projected.name = ref.name;
-    refs.push(projected);
-  }
-  return refs;
-}
-
+// The projection lives in src/queued-notes.js (`cleanQueuedNote`), shared with the server, which
+// cleans every note it stores the same way.
 function sanitizeQueuedPrompt(prompt) {
-  if (!prompt || typeof prompt !== "object") return null;
-  if (!("attachments" in prompt)) return prompt;
-  const clean = { ...prompt };
-  const refs = sanitizeAttachmentRefs(clean.attachments);
-  if (refs.length) clean.attachments = refs;
-  else delete clean.attachments;
-  return clean;
+  return cleanQueuedNote(prompt);
 }
 
 function loadQueuedPrompts() {
@@ -386,7 +380,7 @@ function loadQueuedPrompts() {
   }
 }
 
-function persistQueuedPrompts() {
+function saveQueueLocally() {
   try {
     if (queued.length) {
       sessionStorage.setItem(queueStorageKey, JSON.stringify(queued));
@@ -396,6 +390,139 @@ function persistQueuedPrompts() {
   } catch {
     // The in-memory queue still works if browser storage is unavailable.
   }
+}
+
+function persistQueuedPrompts() {
+  for (const prompt of queued) ensureNoteId(prompt);
+  saveQueueLocally();
+  scheduleQueuePush();
+}
+
+// The queued notes also live on the server (GET/PUT /api/<key>/queue, src/queue-store.js), so they
+// outlive this tab - a closed or evicted tab, a cleared cache - and show on every device that opens
+// the page; sessionStorage is this tab's instant copy across a reload. `queueBase` is the list this
+// tab and the server last agreed on: a write names its revision, and when another tab or device
+// wrote first the server refuses it with its own list, which `mergeQueuedNotes`
+// (src/queued-notes.js) folds this tab's changes into before writing again.
+
+/** Give a note the id that tells it apart across tabs and devices, once. @param {any} prompt */
+function ensureNoteId(prompt) {
+  if (prompt && typeof prompt === "object" && !queuedNoteId(prompt)) {
+    prompt[noteIdField] = "q" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  }
+}
+
+/** @param {any} value @returns {value is { items: any[], revision: number }} */
+function isQueueList(value) {
+  return Boolean(value) && Array.isArray(value.items) && Number.isInteger(value.revision);
+}
+
+/** @returns {{ items: any[], revision: number, json: string } | null} */
+function loadQueueBase() {
+  const base = loadJsonState(queueBaseStorageKey, null);
+  return isQueueList(base) ? { ...base, json: JSON.stringify(base.items) } : null;
+}
+
+/** @param {any[]} items a list no one else holds @param {number} revision */
+function setQueueBase(items, revision) {
+  queueBase = { items, revision, json: JSON.stringify(items) };
+  saveJsonState(queueBaseStorageKey, { items, revision });
+}
+
+function scheduleQueuePush(delay = QUEUE_PUSH_DELAY_MS) {
+  clearTimeout(queuePushTimer);
+  queuePushTimer = setTimeout(() => void syncQueue(), delay);
+}
+
+/**
+ * Put this tab's changes on the server, after taking in any the server has that this tab has not
+ * seen. One sync runs at a time; a sync asked for during it runs when it ends. A sync that fails
+ * for a passing reason (offline, the server restarting) tries again later and when the stream
+ * reconnects; one the server refuses for good (403, 404, 413) stops. Meanwhile the notes are
+ * still in this tab.
+ * @param {{ pull?: boolean }} [options] pull: read the server's list first even if nothing changed here
+ */
+async function syncQueue({ pull = false } = {}) {
+  if (queueSyncing) {
+    queueSyncAgain = queueSyncAgain === "pull" || pull ? "pull" : "push";
+    return;
+  }
+  queueSyncing = true;
+  try {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      if (pull || !queueBase) {
+        const response = await fetch("/api/" + key + "/queue");
+        if (!response?.ok) {
+          if (!response || response.status >= 500) scheduleQueuePush(QUEUE_RETRY_DELAY_MS);
+          return;
+        }
+        const remote = await response.json().catch(() => null);
+        if (!isQueueList(remote)) return;
+        takeRemoteQueue(remote.items, remote.revision);
+        pull = false;
+      }
+      const base = /** @type {{ items: any[], revision: number, json: string }} */ (queueBase);
+      const json = JSON.stringify(queued);
+      if (json === base.json) return;
+      const response = await fetch("/api/" + key + "/queue", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ items: queued, base_revision: base.revision }),
+      });
+      if (response?.status === 409) {
+        const remote = await response.json().catch(() => null);
+        if (isQueueList(remote)) takeRemoteQueue(remote.items, remote.revision);
+        else pull = true;
+        continue;
+      }
+      if (!response?.ok) {
+        if (!response || response.status >= 500) scheduleQueuePush(QUEUE_RETRY_DELAY_MS);
+        return;
+      }
+      const saved = await response.json().catch(() => null);
+      if (Number.isInteger(saved?.revision)) setQueueBase(JSON.parse(json), saved.revision);
+      return;
+    }
+    // other devices kept writing first: try again shortly rather than give up
+    scheduleQueuePush(QUEUE_RETRY_DELAY_MS);
+  } catch {
+    scheduleQueuePush(QUEUE_RETRY_DELAY_MS);
+  } finally {
+    queueSyncing = false;
+    const again = queueSyncAgain;
+    queueSyncAgain = "";
+    if (again) void syncQueue({ pull: again === "pull" });
+  }
+}
+
+/**
+ * Fold the server's list into this tab's: this tab's notes keep their objects (an open note editor
+ * holds one), taking the server's text where only the server changed it.
+ * @param {any[]} remoteItems @param {number} revision
+ */
+function takeRemoteQueue(remoteItems, revision) {
+  for (const prompt of queued) ensureNoteId(prompt);
+  const remote = remoteItems.map(cleanQueuedNote).filter(Boolean);
+  const merged = mergeQueuedNotes(queueBase ? queueBase.items : [], queued, remote);
+  const ours = new Map(queued.map((prompt) => [queuedNoteId(prompt), prompt]));
+  let changed = merged.length !== queued.length;
+  const next = merged.map((note, index) => {
+    const mine = ours.get(queuedNoteId(note));
+    if (mine && mine !== note && JSON.stringify(mine) !== JSON.stringify(note)) {
+      for (const field of Object.keys(mine)) delete mine[field];
+      Object.assign(mine, note);
+      changed = true;
+    }
+    const kept = mine || note;
+    if (kept !== queued[index]) changed = true;
+    return kept;
+  });
+  setQueueBase(JSON.parse(JSON.stringify(remote)), revision);
+  if (!changed) return;
+  queued.splice(0, queued.length, ...next);
+  saveQueueLocally();
+  // a note open in the Queued list's editor keeps its box and what is typed in it
+  render(Boolean(queueList.querySelector?.(".queue-item-input")));
 }
 
 function promptTargetLabel(prompt) {
@@ -556,6 +683,7 @@ function closeNoteEditor(save) {
  * @param {number} top the preview's top, in the page frame
  */
 function openNoteEditor(prompt, left, top) {
+  const was = String(prompt.prompt || "");
   closeFooterPanels();
   outlineInPage(prompt);
   // its marker is highlighted while it is edited, as an open thread's is
@@ -570,7 +698,7 @@ function openNoteEditor(prompt, left, top) {
   const box = document.createElement("textarea");
   box.className = "note-editor-input";
   box.rows = 3;
-  box.value = String(prompt.prompt || "");
+  box.value = was;
   box.setAttribute("aria-label", "Edit this queued note");
   const hint = document.createElement("div");
   hint.className = "note-editor-hint";
@@ -623,10 +751,15 @@ function openNoteEditor(prompt, left, top) {
     // focus goes back to the page rather than nowhere
     frame.focus?.();
     const at = queued.indexOf(prompt);
-    if (save && !ended && at !== -1) {
-      const next = box.value.trim();
-      if (next || attachmentCount(prompt)) prompt.prompt = next;
-      else queued.splice(at, 1);
+    const next = box.value.trim();
+    // a box left as it was opened changes nothing: the note keeps the text it has now, which
+    // another device may have written meanwhile
+    if (save && !ended && next !== was.trim()) {
+      const kept = Boolean(next || attachmentCount(prompt));
+      if (kept) prompt.prompt = next;
+      // another device removed or sent it while it was open here: the edit brings it back
+      if (kept && at === -1) queued.push(prompt);
+      else if (!kept && at !== -1) queued.splice(at, 1);
       persistQueuedPrompts();
     }
     render();
@@ -1482,7 +1615,8 @@ function editQueuedPrompt(index, row, text, event) {
   const box = document.createElement("textarea");
   box.className = "queue-item-input";
   box.rows = 3;
-  box.value = String(prompt.prompt || "");
+  const was = String(prompt.prompt || "");
+  box.value = was;
   box.setAttribute("aria-label", "Edit this queued note");
   text.replaceWith(box);
   outlineInPage(prompt);
@@ -1492,10 +1626,15 @@ function editQueuedPrompt(index, row, text, event) {
     if (done) return;
     done = true;
     outlineInPage(null);
-    const at = queued.indexOf(prompt);
+    let at = queued.indexOf(prompt);
     const next = box.value.trim();
-    const kept = Boolean(next || attachmentCount(prompt));
-    if (save && at !== -1) {
+    // a box left as it was opened changes nothing: the note keeps the text it has now, which
+    // another device may have written meanwhile
+    const changed = save && next !== was.trim();
+    const kept = Boolean(!changed || next || attachmentCount(prompt));
+    // another device removed or sent it while it was open here: the edit brings it back
+    if (changed && kept && at === -1) at = queued.push(prompt) - 1;
+    if (changed && at !== -1) {
       if (kept) prompt.prompt = next;
       else queued.splice(at, 1);
       persistQueuedPrompts();
@@ -1504,7 +1643,7 @@ function editQueuedPrompt(index, row, text, event) {
     // they are, or the click lands on a rebuilt row; that button's own handler redraws. A note
     // that was emptied away is removed all the same, and the list redrawn.
     if (inPlace && kept && at !== -1) {
-      text.textContent = next || attachmentOnlyLabel(prompt);
+      text.textContent = String(prompt.prompt || "") || attachmentOnlyLabel(prompt);
       box.replaceWith(text);
       render(true);
       return;
@@ -1674,6 +1813,9 @@ function enqueuePrompt(rawPrompt) {
   if (queueKey) {
     const index = queued.findIndex((item) => promptQueueKey(item) === queueKey);
     if (index !== -1) {
+      // the same note, answered again: it keeps its id, so other devices see it change, not go
+      const id = queuedNoteId(queued[index]);
+      if (id) prompt[noteIdField] = id;
       queued[index] = prompt;
     } else {
       queued.push(prompt);
@@ -1690,6 +1832,7 @@ function stripInternalPromptFields(prompt) {
   if (!prompt || typeof prompt !== "object") return prompt;
   const clean = { ...prompt };
   delete clean[internalQueueKeyField];
+  delete clean[noteIdField];
   return clean;
 }
 
@@ -2147,8 +2290,16 @@ async function submitQueued() {
 
 async function submitQueuedOnce() {
   const prompts = queued.slice();
+  // what is sent, as it is now: a read of the server's list may rewrite these notes during the send
+  const sentCopies = prompts.map((prompt) => JSON.parse(JSON.stringify(prompt)));
   const shouldEndSession = endAfterSubmit;
-  const body = { prompts: prompts.map(stripInternalPromptFields), domSnapshot: pendingSnapshot };
+  const body = {
+    prompts: prompts.map(stripInternalPromptFields),
+    domSnapshot: pendingSnapshot,
+    // the notes as this tab held them, so the server drops them from the stored queue - each only
+    // if it was not edited on another device meanwhile (see syncQueue)
+    sent_notes: sentCopies,
+  };
   if (shouldEndSession) body.endSession = true;
   const response = await fetch("/api/" + key + "/prompts", {
     method: "POST",
@@ -2181,9 +2332,35 @@ async function submitQueuedOnce() {
     }
     throw new Error("failed to submit queued prompts");
   }
-  for (const prompt of prompts) {
+  // A sent note leaves the queue, also when the reader edited it during the send. One a read of the
+  // server's list rewrote meanwhile with another device's edit stays queued: it now says what the
+  // server holds, not what was sent, and the server keeps it too.
+  const agreedById = new Map((queueBase ? queueBase.items : []).map((note) => [queuedNoteId(note), note]));
+  prompts.forEach((prompt, sentAt) => {
     const index = queued.indexOf(prompt);
-    if (index !== -1) queued.splice(index, 1);
+    if (index === -1) return;
+    const agreed = agreedById.get(queuedNoteId(prompt));
+    const editedElsewhere =
+      Boolean(agreed) && !sameQueuedNote(prompt, sentCopies[sentAt]) && sameQueuedNote(prompt, agreed);
+    if (!editedElsewhere) queued.splice(index, 1);
+  });
+  // The server dropped from the stored queue each sent note it held exactly as sent. When its answer
+  // says that list is this tab's agreed one less those notes, agree with it, so this tab's own write
+  // after the send is not refused as stale. A sent note the server held with other text (an edit of
+  // this tab's not yet saved, or another device's) stays in the agreed list, and the next sync
+  // settles it.
+  const sent = await Promise.resolve()
+    .then(() => response.json())
+    .catch(() => null);
+  if (queueBase && sent?.queue_dropped === true && sent.queue_revision === queueBase.revision + 1) {
+    const sentById = new Map(sentCopies.map((copy) => [queuedNoteId(copy), copy]));
+    setQueueBase(
+      queueBase.items.filter((note) => {
+        const copy = sentById.get(queuedNoteId(note));
+        return !(copy && queuedNoteId(note) && sameQueuedNote(copy, note));
+      }),
+      sent.queue_revision,
+    );
   }
   persistQueuedPrompts();
   render();
@@ -4598,6 +4775,15 @@ function openLiveStream() {
     refreshPageChat();
   });
   stream.addEventListener("agent-thinking", () => refreshPageChat());
+  // Another tab or device changed this page's queued notes.
+  stream.addEventListener("queue-changed", (event) => {
+    try {
+      if (JSON.parse(event.data).revision === queueBase?.revision) return;
+    } catch {
+      // read the list anyway
+    }
+    void syncQueue({ pull: true });
+  });
   stream.addEventListener("queued-notes", (event) => {
     try {
       void claimPushedNotes(JSON.parse(event.data).notes || []);
@@ -4626,6 +4812,8 @@ function openLiveStream() {
   stream.addEventListener("open", () => {
     checkedOutage = false;
     refreshLayoutWarnings();
+    // whatever the other devices did to the queued notes while this tab was away or asleep
+    void syncQueue({ pull: true });
   });
   stream.addEventListener("error", () => {
     if (checkedOutage || liveStream !== stream || stream.readyState === EventSource.OPEN) return;
