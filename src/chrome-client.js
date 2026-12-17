@@ -1,7 +1,7 @@
-/* global EventSource, Notification, document, location, window, clearOfBoxes, freePlace, stepOutOffset, queuedNoteId, cleanQueuedNote, mergeQueuedNotes */
+/* global EventSource, Notification, document, location, window, clearOfBoxes, freePlace, stepOutOffset, queuedNoteId, cleanQueuedNote, mergeQueuedNotes, sameQueuedNote */
 // clearOfBoxes, freePlace and stepOutOffset come from src/window-geometry.js, and queuedNoteId,
-// cleanQueuedNote and mergeQueuedNotes from src/queued-notes.js: the server serves both ahead of
-// this script (chromeClientPrelude in server.js).
+// cleanQueuedNote, mergeQueuedNotes and sameQueuedNote from src/queued-notes.js: the server serves
+// both ahead of this script (chromeClientPrelude in server.js).
 
 const sessionDataElement = document.getElementById("review-surface-session");
 const sessionData = JSON.parse(sessionDataElement?.textContent || "{}");
@@ -751,12 +751,14 @@ function openNoteEditor(prompt, left, top) {
     // focus goes back to the page rather than nowhere
     frame.focus?.();
     const at = queued.indexOf(prompt);
-    if (save && !ended) {
-      const next = box.value.trim();
+    const next = box.value.trim();
+    // a box left as it was opened changes nothing: the note keeps the text it has now, which
+    // another device may have written meanwhile
+    if (save && !ended && next !== was.trim()) {
       const kept = Boolean(next || attachmentCount(prompt));
       if (kept) prompt.prompt = next;
       // another device removed or sent it while it was open here: the edit brings it back
-      if (kept && at === -1 && next !== was) queued.push(prompt);
+      if (kept && at === -1) queued.push(prompt);
       else if (!kept && at !== -1) queued.splice(at, 1);
       persistQueuedPrompts();
     }
@@ -1626,10 +1628,13 @@ function editQueuedPrompt(index, row, text, event) {
     outlineInPage(null);
     let at = queued.indexOf(prompt);
     const next = box.value.trim();
-    const kept = Boolean(next || attachmentCount(prompt));
+    // a box left as it was opened changes nothing: the note keeps the text it has now, which
+    // another device may have written meanwhile
+    const changed = save && next !== was.trim();
+    const kept = Boolean(!changed || next || attachmentCount(prompt));
     // another device removed or sent it while it was open here: the edit brings it back
-    if (save && kept && at === -1 && next !== was) at = queued.push(prompt) - 1;
-    if (save && at !== -1) {
+    if (changed && kept && at === -1) at = queued.push(prompt) - 1;
+    if (changed && at !== -1) {
       if (kept) prompt.prompt = next;
       else queued.splice(at, 1);
       persistQueuedPrompts();
@@ -1638,7 +1643,7 @@ function editQueuedPrompt(index, row, text, event) {
     // they are, or the click lands on a rebuilt row; that button's own handler redraws. A note
     // that was emptied away is removed all the same, and the list redrawn.
     if (inPlace && kept && at !== -1) {
-      text.textContent = next || attachmentOnlyLabel(prompt);
+      text.textContent = String(prompt.prompt || "") || attachmentOnlyLabel(prompt);
       box.replaceWith(text);
       render(true);
       return;

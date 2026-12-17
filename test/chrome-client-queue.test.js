@@ -10392,3 +10392,75 @@ test("a send the server dropped as sent is agreed at once: the next save is not 
     ["Written after the send"],
   );
 });
+
+// no-mistakes review, 16 Dec 2026: an editor closed with its text as it was opened wrote that text
+// back, so a note another device had edited meanwhile lost that edit on every device. The owner's
+// conflict rule: a note counts as edited here only when the reader changed it.
+async function chromeWithStoredNote(text) {
+  const server = queueServer({ items: [storedNote("q1", text)], revision: 1 });
+  const chrome = await createChromeHarness({ fetchImpl: server.fetchImpl });
+  const stream = chrome.eventSources()[0];
+  stream.listeners.get("open")();
+  for (let i = 0; i < 3; i += 1) await flushPromises();
+  const editedElsewhere = async (next) => {
+    server.set({ items: [storedNote("q1", next)], revision: server.stored().revision + 1 });
+    stream.listeners.get("queue-changed")({ data: JSON.stringify({ revision: server.stored().revision }) });
+    for (let i = 0; i < 4; i += 1) await flushPromises();
+  };
+  const settle = async () => {
+    chrome.runTimers(300);
+    for (let i = 0; i < 6; i += 1) await flushPromises();
+  };
+  return { server, chrome, editedElsewhere, settle };
+}
+
+test("the Queued list's editor closed without a change keeps the text another device wrote meanwhile", async () => {
+  const { server, chrome, editedElsewhere, settle } = await chromeWithStoredNote("A");
+  const row = chrome.element("queueList").children[0];
+  row.querySelectorAll(".queue-item-edit")[0].click({ stopPropagation() {} });
+  const box = row.querySelectorAll(".queue-item-input")[0];
+
+  await editedElsewhere("C, from the phone");
+  box.dispatch("blur", { relatedTarget: null });
+  await settle();
+
+  assert.deepEqual(server.stored(), { items: [storedNote("q1", "C, from the phone")], revision: 2 });
+  assert.deepEqual(
+    chrome.queued().map((note) => note.prompt),
+    ["C, from the phone"],
+  );
+});
+
+test("the page's note editor closed without a change keeps the text another device wrote meanwhile", async () => {
+  const { server, chrome, editedElsewhere, settle } = await chromeWithStoredNote("A");
+  chrome.sendFrameMessage({ type: "review-surface:editQueued", index: 0, was: "A", rect: { left: 40, top: 60 } });
+  const box = noteEditorOf(chrome).children[0];
+  assert.equal(box.value, "A");
+
+  await editedElsewhere("C, from the phone");
+  box.dispatch("keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
+  await settle();
+
+  assert.deepEqual(server.stored(), { items: [storedNote("q1", "C, from the phone")], revision: 2 });
+  assert.deepEqual(
+    chrome.queued().map((note) => note.prompt),
+    ["C, from the phone"],
+  );
+});
+
+test("an edit made here still wins over the text another device wrote while the editor was open", async () => {
+  const { server, chrome, editedElsewhere, settle } = await chromeWithStoredNote("A");
+  const row = chrome.element("queueList").children[0];
+  row.querySelectorAll(".queue-item-edit")[0].click({ stopPropagation() {} });
+  const box = row.querySelectorAll(".queue-item-input")[0];
+
+  await editedElsewhere("C, from the phone");
+  box.value = "B, typed here";
+  box.dispatch("blur", { relatedTarget: null });
+  await settle();
+
+  assert.deepEqual(
+    server.stored().items.map((note) => note.prompt),
+    ["B, typed here"],
+  );
+});
