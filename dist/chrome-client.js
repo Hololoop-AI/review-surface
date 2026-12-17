@@ -2290,13 +2290,15 @@ async function submitQueued() {
 
 async function submitQueuedOnce() {
   const prompts = queued.slice();
+  // what is sent, as it is now: a read of the server's list may rewrite these notes during the send
+  const sentCopies = prompts.map((prompt) => JSON.parse(JSON.stringify(prompt)));
   const shouldEndSession = endAfterSubmit;
   const body = {
     prompts: prompts.map(stripInternalPromptFields),
     domSnapshot: pendingSnapshot,
     // the notes as this tab held them, so the server drops them from the stored queue - each only
     // if it was not edited on another device meanwhile (see syncQueue)
-    sent_notes: prompts,
+    sent_notes: sentCopies,
   };
   if (shouldEndSession) body.endSession = true;
   const response = await fetch("/api/" + key + "/prompts", {
@@ -2330,10 +2332,18 @@ async function submitQueuedOnce() {
     }
     throw new Error("failed to submit queued prompts");
   }
-  for (const prompt of prompts) {
+  // A sent note leaves the queue, also when the reader edited it during the send. One a read of the
+  // server's list rewrote meanwhile with another device's edit stays queued: it now says what the
+  // server holds, not what was sent, and the server keeps it too.
+  const agreedById = new Map((queueBase ? queueBase.items : []).map((note) => [queuedNoteId(note), note]));
+  prompts.forEach((prompt, sentAt) => {
     const index = queued.indexOf(prompt);
-    if (index !== -1) queued.splice(index, 1);
-  }
+    if (index === -1) return;
+    const agreed = agreedById.get(queuedNoteId(prompt));
+    const editedElsewhere =
+      Boolean(agreed) && !sameQueuedNote(prompt, sentCopies[sentAt]) && sameQueuedNote(prompt, agreed);
+    if (!editedElsewhere) queued.splice(index, 1);
+  });
   // The server dropped from the stored queue each sent note it held exactly as sent. When its answer
   // says that list is this tab's agreed one less those notes, agree with it, so this tab's own write
   // after the send is not refused as stale. A sent note the server held with other text (an edit of
@@ -2343,7 +2353,7 @@ async function submitQueuedOnce() {
     .then(() => response.json())
     .catch(() => null);
   if (queueBase && sent?.queue_dropped === true && sent.queue_revision === queueBase.revision + 1) {
-    const sentById = new Map(prompts.map((prompt) => [queuedNoteId(prompt), prompt]));
+    const sentById = new Map(sentCopies.map((copy) => [queuedNoteId(copy), copy]));
     setQueueBase(
       queueBase.items.filter((note) => {
         const copy = sentById.get(queuedNoteId(note));

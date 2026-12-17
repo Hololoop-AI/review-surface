@@ -10464,3 +10464,45 @@ test("an edit made here still wins over the text another device wrote while the 
     ["B, typed here"],
   );
 });
+
+// no-mistakes review, 16 Dec 2026: a read of the server's list that landed while a send was in
+// flight rewrote the sent note with another device's edit, and the send's answer then removed that
+// note here and, with the next save, everywhere. The owner's conflict rule: a note edited on one
+// device survives another device sending it.
+test("a note another device edited, read while this tab's send is in flight, stays queued with that edit", async () => {
+  const server = queueServer({ items: [storedNote("q1", "A")], revision: 1 });
+  /** @type {(() => void) | null} */
+  let releaseSend = null;
+  const chrome = await createChromeHarness({
+    fetchImpl: async (url, init) => {
+      const response = await server.fetchImpl(url, init);
+      if (String(url).endsWith("/prompts")) await new Promise((resolve) => (releaseSend = () => resolve(undefined)));
+      return response;
+    },
+  });
+  const stream = chrome.eventSources()[0];
+  stream.listeners.get("open")();
+  for (let i = 0; i < 3; i += 1) await flushPromises();
+
+  // the phone's edit is stored, and this tab has not read it yet when Send is pressed
+  server.set({ items: [storedNote("q1", "C, from the phone")], revision: 2 });
+  chrome.element("queueSend").onclick();
+  chrome.sendFrameMessage({ type: "review-surface:snapshot", snapshot: "" });
+  for (let i = 0; i < 4; i += 1) await flushPromises();
+  assert.deepEqual(
+    server.posts.map((post) => post.prompts.map((prompt) => prompt.prompt)),
+    [["A"]],
+  );
+  stream.listeners.get("queue-changed")({ data: JSON.stringify({ revision: 2 }) });
+  for (let i = 0; i < 4; i += 1) await flushPromises();
+  /** @type {any} */ (releaseSend)?.();
+  for (let i = 0; i < 6; i += 1) await flushPromises();
+  chrome.runTimers(300);
+  for (let i = 0; i < 6; i += 1) await flushPromises();
+
+  assert.deepEqual(
+    chrome.queued().map((note) => note.prompt),
+    ["C, from the phone"],
+  );
+  assert.deepEqual(server.stored(), { items: [storedNote("q1", "C, from the phone")], revision: 2 });
+});
