@@ -1359,17 +1359,6 @@ test("chrome restores queued prompts from tab storage after reload", async () =>
   assert.match(js, /sessionStorage\.getItem\(queueStorageKey\)/);
 });
 
-test("chrome keeps queued prompts persisted until submit succeeds", async () => {
-  const js = await chromeClientSource();
-
-  assert.doesNotMatch(js, /const prompts = queued\.splice\(0, queued\.length\)/);
-  assert.match(js, /await fetch\("\/api\/" \+ key \+ "\/prompts", \{/);
-  assert.doesNotMatch(js, /queued\.splice\(0, prompts\.length\)/);
-  assert.match(js, /for \(const prompt of prompts\) \{/);
-  assert.match(js, /const index = queued\.indexOf\(prompt\)/);
-  assert.match(js, /if \(index !== -1\) queued\.splice\(index, 1\)/);
-});
-
 test("chrome ignores concurrent queued prompt submits", async () => {
   const js = await chromeClientSource();
 

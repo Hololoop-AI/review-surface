@@ -4835,6 +4835,42 @@ test("chrome client sends queued prompts while the agent is working", async () =
   assert.equal(chrome.queued().length, 0);
 });
 
+test("chrome keeps queued prompts persisted until submit succeeds", async () => {
+  // A send the server fails must leave the note in the tab's stored queue, where the next Send
+  // delivers it; only an accepted send removes it. Removing it before the answer would lose it.
+  const responses = [{ ok: false, status: 500, json: async () => ({}) }, { ok: true }];
+  const submitted = [];
+  const chrome = await createChromeHarness({
+    fetchImpl: async (url, init) => {
+      if (url !== "/api/abc/prompts") return { ok: true, json: async () => ({}) };
+      submitted.push(JSON.parse(init.body).prompts.map((prompt) => prompt.prompt));
+      return responses.shift();
+    },
+  });
+  const send = async () => {
+    chrome.element("send").onclick();
+    chrome.sendFrameMessage({ type: "review-surface:snapshot", snapshot: "uid=1 body" });
+    await flushPromises();
+    await flushPromises();
+  };
+
+  chrome.sendFrameMessage({
+    type: "review-surface:queuePrompt",
+    prompt: { prompt: "Keep me", selector: "button#keep", tag: "choice", text: "Keep" },
+  });
+  await send();
+  assert.deepEqual(submitted, [["Keep me"]]);
+  assert.deepEqual(
+    chrome.queued().map((prompt) => prompt.prompt),
+    ["Keep me"],
+    "a failed send leaves the note stored",
+  );
+
+  await send();
+  assert.deepEqual(submitted, [["Keep me"], ["Keep me"]]);
+  assert.equal(chrome.queued().length, 0, "an accepted send removes it");
+});
+
 test("send controls stay enabled while the agent works and lock only once the session ends", async () => {
   const chrome = await createChromeHarness({
     fetchImpl: async () => ({ ok: true, json: async () => ({}) }),
