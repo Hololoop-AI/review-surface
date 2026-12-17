@@ -113,7 +113,7 @@ test("sending notes drops them from the stored queue at once and tells the other
       headers: { "content-type": "application/json", origin: base() },
       body: JSON.stringify({
         prompts: [{ uid: "", prompt: "send me", selector: "h1", tag: "h1", text: "" }],
-        sent_note_ids: ["q1"],
+        sent_notes: [note("q1", "send me")],
       }),
     });
     assert.equal(sent.status, 200);
@@ -165,9 +165,31 @@ test("a send answers with the stored queue's new revision, so the sending tab ca
       headers: { "content-type": "application/json", origin: base() },
       body: JSON.stringify({
         prompts: [{ uid: "", prompt: "send me", selector: "h1", tag: "h1", text: "" }],
-        sent_note_ids: ["q1"],
+        sent_notes: [note("q1", "send me")],
       }),
     });
     assert.equal((await sent.json()).queue_revision, 2);
+  });
+});
+
+// no-mistakes review, 16 Dec 2026: a note edited on another device after this tab's copy must not be
+// dropped by this tab's send of the older text.
+test("a send drops a stored note only if it still says what was sent", async () => {
+  await withServer(async ({ base, key }) => {
+    await write(base(), key, [note("q1", "edited on the phone"), note("q2", "unchanged")], 0);
+    const sent = await fetch(`${base()}/api/${key}/prompts`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base() },
+      body: JSON.stringify({
+        prompts: [
+          { uid: "", prompt: "old laptop text", selector: "h1", tag: "h1", text: "" },
+          { uid: "", prompt: "unchanged", selector: "h1", tag: "h1", text: "" },
+        ],
+        sent_notes: [note("q1", "old laptop text"), note("q2", "unchanged")],
+      }),
+    });
+    assert.equal(sent.status, 200);
+    const stored = await (await read(base(), key)).json();
+    assert.deepEqual(stored.items, [note("q1", "edited on the phone")]);
   });
 });

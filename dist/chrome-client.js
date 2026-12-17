@@ -2289,8 +2289,9 @@ async function submitQueuedOnce() {
   const body = {
     prompts: prompts.map(stripInternalPromptFields),
     domSnapshot: pendingSnapshot,
-    // so the server drops them from the stored queue in the same send (see syncQueue)
-    sent_note_ids: prompts.map(queuedNoteId).filter(Boolean),
+    // the notes as this tab held them, so the server drops them from the stored queue - each only
+    // if it was not edited on another device meanwhile (see syncQueue)
+    sent_notes: prompts,
   };
   if (shouldEndSession) body.endSession = true;
   const response = await fetch("/api/" + key + "/prompts", {

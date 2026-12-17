@@ -1037,17 +1037,18 @@ export async function serve({
         events.emit("layout-warnings", req.params.key, serializeLayoutWarnings(session.layout_warnings));
       }
       // The notes just sent leave the stored queue at once, not when the tab's next queue write
-      // lands, so another device does not show them (and send them again). The queue is its own
+      // lands, so another device does not show them (and send them again); a note edited on
+      // another device since this tab's copy stays, with its edit. The queue is its own
       // file, so this is a second write after the batch was accepted: best-effort, because failing
       // the send now would make the reader send an accepted batch twice, and the tab's next write
       // removes the notes anyway.
       let queueRevision;
-      const sentNoteIds = Array.isArray(req.body?.sent_note_ids)
-        ? req.body.sent_note_ids.filter((id) => typeof id === "string" && id)
+      const sentNotes = Array.isArray(req.body?.sent_notes)
+        ? req.body.sent_notes.slice(0, MAX_QUEUED_NOTES).map(cleanQueuedNote).filter(Boolean)
         : [];
-      if (sentNoteIds.length) {
+      if (sentNotes.length) {
         try {
-          const dropped = await store.queueStore.dropSent(req.params.key, sentNoteIds);
+          const dropped = await store.queueStore.dropSent(req.params.key, sentNotes);
           queueRevision = dropped.revision;
           if (dropped.changed) events.emit("queue-changed", req.params.key, dropped.revision);
         } catch (error) {

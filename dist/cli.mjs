@@ -9113,7 +9113,8 @@ var queued_notes_exports = {};
 __export(queued_notes_exports, {
   cleanQueuedNote: () => cleanQueuedNote,
   mergeQueuedNotes: () => mergeQueuedNotes,
-  queuedNoteId: () => queuedNoteId
+  queuedNoteId: () => queuedNoteId,
+  sameQueuedNote: () => sameQueuedNote
 });
 function queuedNoteId(note) {
   return note && typeof note._reviewSurfaceNoteId === "string" ? note._reviewSurfaceNoteId : "";
@@ -9133,9 +9134,15 @@ function cleanQueuedNote(note) {
   else delete clean.attachments;
   return clean;
 }
+function sameQueuedNote(a, b) {
+  const sorted = (value) => Array.isArray(value) ? value.map(sorted) : value && typeof value === "object" ? Object.fromEntries(
+    Object.keys(value).sort().map((field) => [field, sorted(value[field])])
+  ) : value;
+  return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
+}
 function mergeQueuedNotes(base, local, remote) {
   const idOf = queuedNoteId;
-  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const same = sameQueuedNote;
   const baseById = new Map(base.filter(idOf).map((note) => [idOf(note), note]));
   const localById = new Map(local.filter(idOf).map((note) => [idOf(note), note]));
   const remoteIds = new Set(remote.map(idOf).filter(Boolean));
@@ -9147,7 +9154,7 @@ function mergeQueuedNotes(base, local, remote) {
   for (const theirs of remote) {
     const id = idOf(theirs);
     const ours = id ? localById.get(id) : void 0;
-    if (id && !ours && baseById.has(id)) continue;
+    if (id && !ours && baseById.has(id) && same(baseById.get(id), theirs)) continue;
     merged.push(ours && editedHere(ours) ? ours : theirs);
   }
   local.forEach((ours, index) => {
@@ -10583,17 +10590,21 @@ var QueueStore = class {
     });
   }
   /**
-   * Drop the notes named by `ids`, which were just sent, so no other device shows them again.
-   * Returns the revision the stored list now has (unchanged when none of them was stored).
+   * Drop the notes just sent, so no other device shows them again. A stored note is dropped only
+   * when it still says what was sent: one edited on another device since keeps its edit, queued.
+   * Returns the revision the stored list now has (unchanged when nothing was dropped).
    * @param {string} key
-   * @param {string[]} ids
+   * @param {any[]} sentNotes the queued notes as the sending tab held them
    * @returns {Promise<{ revision: number, changed: boolean }>}
    */
-  async dropSent(key, ids) {
+  async dropSent(key, sentNotes) {
     return this.runExclusive(async () => {
       const current = await this.read(key);
-      const sent = new Set(ids);
-      const items = current.items.filter((note) => !sent.has(queuedNoteId(note)));
+      const sent = new Map(sentNotes.map((note) => [queuedNoteId(note), note]));
+      const items = current.items.filter((note) => {
+        const copy = sent.get(queuedNoteId(note));
+        return !(copy && queuedNoteId(note) && sameQueuedNote(copy, note));
+      });
       if (items.length === current.items.length) return { revision: current.revision, changed: false };
       await this.#write(key, items, current.revision + 1);
       return { revision: current.revision + 1, changed: true };
@@ -12199,10 +12210,10 @@ async function serve({
         events.emit("layout-warnings", req.params.key, serializeLayoutWarnings(session.layout_warnings));
       }
       let queueRevision;
-      const sentNoteIds = Array.isArray(req.body?.sent_note_ids) ? req.body.sent_note_ids.filter((id) => typeof id === "string" && id) : [];
-      if (sentNoteIds.length) {
+      const sentNotes = Array.isArray(req.body?.sent_notes) ? req.body.sent_notes.slice(0, MAX_QUEUED_NOTES).map(cleanQueuedNote).filter(Boolean) : [];
+      if (sentNotes.length) {
         try {
-          const dropped = await store.queueStore.dropSent(req.params.key, sentNoteIds);
+          const dropped = await store.queueStore.dropSent(req.params.key, sentNotes);
           queueRevision = dropped.revision;
           if (dropped.changed) events.emit("queue-changed", req.params.key, dropped.revision);
         } catch (error) {

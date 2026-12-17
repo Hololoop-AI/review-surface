@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { cleanQueuedNote, mergeQueuedNotes, queuedNoteId } from "../src/queued-notes.js";
+import { cleanQueuedNote, mergeQueuedNotes, queuedNoteId, sameQueuedNote } from "../src/queued-notes.js";
 
 /** @param {string} id @param {string} [text] */
 const note = (id, text = id) => ({ _reviewSurfaceNoteId: id, prompt: text });
@@ -68,4 +68,19 @@ test("cleaning keeps a plain note as it is and cuts attachment refs to {id, name
     { prompt: "see", attachments: [{ id: "a.png", name: "n".repeat(200) }, { id: "b.png" }] },
   );
   assert.deepEqual(cleanQueuedNote({ prompt: "x", attachments: "nope" }), { prompt: "x" });
+});
+
+// no-mistakes review, 16 Dec 2026: an edit that already reached the server must survive another
+// device removing the note from an older copy.
+test("a note removed here but edited there is kept, with the edit", () => {
+  const base = [note("a", "old")];
+  const local = []; // removed here
+  const remote = [note("a", "edited there")];
+  assert.deepEqual(texts(mergeQueuedNotes(base, local, remote)), ["edited there"]);
+});
+
+test("notes are the same whatever order their fields were written in", () => {
+  assert.ok(sameQueuedNote({ prompt: "x", _reviewSurfaceNoteId: "a" }, { _reviewSurfaceNoteId: "a", prompt: "x" }));
+  assert.ok(!sameQueuedNote({ prompt: "x" }, { prompt: "y" }));
+  assert.ok(sameQueuedNote({ t: { b: 1, a: [2, { d: 1, c: 0 }] } }, { t: { a: [2, { c: 0, d: 1 }], b: 1 } }));
 });

@@ -37,12 +37,34 @@ export function cleanQueuedNote(note) {
 }
 
 /**
+ * Whether two queued notes say the same thing: compared by content, whatever order their fields
+ * were written in, since the same note can reach a device through different paths.
+ * @param {any} a
+ * @param {any} b
+ */
+export function sameQueuedNote(a, b) {
+  /** @param {any} value @returns {any} */
+  const sorted = (value) =>
+    Array.isArray(value)
+      ? value.map(sorted)
+      : value && typeof value === "object"
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((field) => [field, sorted(value[field])]),
+          )
+        : value;
+  return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
+}
+
+/**
  * Merge three versions of a page's queued notes, matched by each note's `_reviewSurfaceNoteId`:
  * `base`, the list this tab and the server last agreed on; `local`, this tab's list now; `remote`,
  * the server's list now. The rule is that no one's writing is lost:
  * - a note added on either side is kept (a note added here goes after the note it followed here);
  * - a note removed on one side and untouched on the other is removed;
- * - a note edited here wins over the server's copy, and is kept even if the other side removed it;
+ * - a note edited on one side is kept even if the other side removed it;
+ * - a note edited here wins over the server's copy;
  * - otherwise the server's copy wins.
  * The order is the server's, with this tab's additions placed among it.
  * @param {any[]} base
@@ -52,8 +74,7 @@ export function cleanQueuedNote(note) {
  */
 export function mergeQueuedNotes(base, local, remote) {
   const idOf = queuedNoteId;
-  /** @param {any} a @param {any} b */
-  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const same = sameQueuedNote;
   const baseById = new Map(base.filter(idOf).map((note) => [idOf(note), note]));
   const localById = new Map(local.filter(idOf).map((note) => [idOf(note), note]));
   const remoteIds = new Set(remote.map(idOf).filter(Boolean));
@@ -66,7 +87,7 @@ export function mergeQueuedNotes(base, local, remote) {
   for (const theirs of remote) {
     const id = idOf(theirs);
     const ours = id ? localById.get(id) : undefined;
-    if (id && !ours && baseById.has(id)) continue; // removed here
+    if (id && !ours && baseById.has(id) && same(baseById.get(id), theirs)) continue; // removed here, untouched there
     merged.push(ours && editedHere(ours) ? ours : theirs);
   }
   local.forEach((ours, index) => {

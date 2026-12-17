@@ -1,7 +1,7 @@
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { queuedNoteId } from "./queued-notes.js";
+import { queuedNoteId, sameQueuedNote } from "./queued-notes.js";
 
 // The reader's queued, unsent notes, one JSON file per page under `<state-dir>/queues/`, so they
 // outlive the browser tab that wrote them and show on every device that opens the page. Kept out
@@ -87,17 +87,21 @@ export class QueueStore {
   }
 
   /**
-   * Drop the notes named by `ids`, which were just sent, so no other device shows them again.
-   * Returns the revision the stored list now has (unchanged when none of them was stored).
+   * Drop the notes just sent, so no other device shows them again. A stored note is dropped only
+   * when it still says what was sent: one edited on another device since keeps its edit, queued.
+   * Returns the revision the stored list now has (unchanged when nothing was dropped).
    * @param {string} key
-   * @param {string[]} ids
+   * @param {any[]} sentNotes the queued notes as the sending tab held them
    * @returns {Promise<{ revision: number, changed: boolean }>}
    */
-  async dropSent(key, ids) {
+  async dropSent(key, sentNotes) {
     return this.runExclusive(async () => {
       const current = await this.read(key);
-      const sent = new Set(ids);
-      const items = current.items.filter((note) => !sent.has(queuedNoteId(note)));
+      const sent = new Map(sentNotes.map((note) => [queuedNoteId(note), note]));
+      const items = current.items.filter((note) => {
+        const copy = sent.get(queuedNoteId(note));
+        return !(copy && queuedNoteId(note) && sameQueuedNote(copy, note));
+      });
       if (items.length === current.items.length) return { revision: current.revision, changed: false };
       await this.#write(key, items, current.revision + 1);
       return { revision: current.revision + 1, changed: true };

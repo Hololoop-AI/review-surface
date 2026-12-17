@@ -4796,10 +4796,10 @@ test("chrome client strips the internal queue key before posting prompts", async
 
   assert.equal(posts.length, 1);
   assert.equal(posts[0].url, "/api/abc/prompts");
-  // one id per sent note, so the server drops them from the stored queue
-  assert.match(String(posts[0].body.sent_note_ids), /^q\w+$/);
+  // the notes as this tab held them, each with its id, so the server drops them from the stored queue
+  assert.ok(posts[0].body.sent_notes.every((note) => /^q\w+$/.test(note._reviewSurfaceNoteId)));
   assert.deepEqual(posts[0].body, {
-    sent_note_ids: posts[0].body.sent_note_ids,
+    sent_notes: posts[0].body.sent_notes,
     prompts: [{ prompt: "Use plan B", selector: "input#plan-b", tag: "choice", text: "Plan B" }],
     domSnapshot: "uid=1 body",
   });
@@ -4884,10 +4884,10 @@ test("chrome send and end carries the end intent with queued prompts", async () 
     posts.map((post) => post.url),
     ["/api/abc/prompts"],
   );
-  // one id per sent note, so the server drops them from the stored queue
-  assert.match(String(posts[0].body.sent_note_ids), /^q\w+$/);
+  // the notes as this tab held them, each with its id, so the server drops them from the stored queue
+  assert.ok(posts[0].body.sent_notes.every((note) => /^q\w+$/.test(note._reviewSurfaceNoteId)));
   assert.deepEqual(posts[0].body, {
-    sent_note_ids: posts[0].body.sent_note_ids,
+    sent_notes: posts[0].body.sent_notes,
     prompts: [{ prompt: "Ship this", selector: "button#ship", tag: "choice", text: "Ship" }],
     domSnapshot: "uid=1 body",
     endSession: true,
@@ -4952,10 +4952,10 @@ test("chrome send and end during an in-flight submit still ends after the submit
     posts.map((post) => post.url),
     ["/api/abc/prompts", "/api/abc/end"],
   );
-  // one id per sent note, so the server drops them from the stored queue
-  assert.match(String(posts[0].body.sent_note_ids), /^q\w+$/);
+  // the notes as this tab held them, each with its id, so the server drops them from the stored queue
+  assert.ok(posts[0].body.sent_notes.every((note) => /^q\w+$/.test(note._reviewSurfaceNoteId)));
   assert.deepEqual(posts[0].body, {
-    sent_note_ids: posts[0].body.sent_note_ids,
+    sent_notes: posts[0].body.sent_notes,
     prompts: [{ prompt: "Ship this", selector: "button#ship", tag: "choice", text: "Ship" }],
     domSnapshot: "uid=1 body",
   });
