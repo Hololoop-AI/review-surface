@@ -10257,3 +10257,138 @@ test("a change announced while a read is in flight is read afterwards", async ()
     ["Old", "New"],
   );
 });
+
+// no-mistakes review, 16 Dec 2026: a note edited and sent before its save reached the server was
+// taken as dropped there; the server still held the older text, and the next read put it back in
+// Queued after it had been sent. The fake server below follows the stored queue's contract: a send
+// drops a stored note only when it equals the sent copy, and a write is refused unless it names
+// the stored revision.
+function queueServer(initial) {
+  const fields = (note) => JSON.stringify(Object.entries(note).sort(([a], [b]) => a.localeCompare(b)));
+  let stored = initial;
+  const posts = [];
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith("/prompts")) {
+      const body = JSON.parse(init.body);
+      posts.push(body);
+      const items = stored.items.filter((note) => !body.sent_notes.some((sent) => fields(sent) === fields(note)));
+      const dropped = items.length !== stored.items.length;
+      if (dropped) stored = { items, revision: stored.revision + 1 };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ status: "queued", queue_revision: stored.revision, queue_dropped: dropped }),
+      };
+    }
+    if (String(url) !== "/api/abc/queue") return { ok: true, json: async () => ({}) };
+    if (init?.method !== "PUT") return { ok: true, status: 200, json: async () => stored };
+    const body = JSON.parse(init.body);
+    if (body.base_revision !== stored.revision) {
+      return { ok: false, status: 409, json: async () => ({ status: "stale", ...stored }) };
+    }
+    stored = { items: body.items, revision: stored.revision + 1 };
+    return { ok: true, status: 200, json: async () => ({ status: "saved", revision: stored.revision }) };
+  };
+  return { fetchImpl, posts, stored: () => stored, set: (next) => (stored = next) };
+}
+
+const answeredNote = (id, text) => ({ ...storedNote(id, text), _reviewSurfaceQueueKey: "question-1" });
+
+async function sendFromFooter(chrome) {
+  chrome.element("queueSend").onclick();
+  chrome.sendFrameMessage({ type: "review-surface:snapshot", snapshot: "" });
+  for (let i = 0; i < 6; i += 1) await flushPromises();
+}
+
+test("a note edited and sent before its save reached the server does not come back with its old text", async () => {
+  const server = queueServer({ items: [answeredNote("q1", "A")], revision: 1 });
+  const chrome = await createChromeHarness({ fetchImpl: server.fetchImpl });
+  const stream = chrome.eventSources()[0];
+  stream.listeners.get("open")();
+  for (let i = 0; i < 3; i += 1) await flushPromises();
+  assert.deepEqual(
+    chrome.queued().map((note) => note.prompt),
+    ["A"],
+  );
+
+  // answered again: the same note with new text, whose save waits on its timer
+  chrome.sendFrameMessage({
+    type: "review-surface:queuePrompt",
+    prompt: { prompt: "B", selector: "h1", tag: "h1", text: "", _reviewSurfaceQueueKey: "question-1" },
+  });
+  await sendFromFooter(chrome);
+  assert.deepEqual(
+    server.posts.map((post) => post.prompts.map((prompt) => prompt.prompt)),
+    [["B"]],
+  );
+  assert.deepEqual(
+    server.stored().items,
+    [answeredNote("q1", "A")],
+    "the server held the older text, so it dropped nothing",
+  );
+
+  chrome.runTimers(300);
+  for (let i = 0; i < 6; i += 1) await flushPromises();
+  assert.deepEqual(server.stored().items, [], "the sent note leaves the stored queue with this tab's next save");
+
+  stream.listeners.get("queue-changed")({ data: JSON.stringify({ revision: -1 }) });
+  for (let i = 0; i < 6; i += 1) await flushPromises();
+  assert.deepEqual(chrome.queued(), [], "and a later read does not bring it back");
+});
+
+test("a send answered with another device's revision does not let this tab's next save delete that device's note", async () => {
+  const server = queueServer({ items: [storedNote("q1", "Mine")], revision: 1 });
+  const chrome = await createChromeHarness({ fetchImpl: server.fetchImpl });
+  chrome.eventSources()[0].listeners.get("open")();
+  for (let i = 0; i < 3; i += 1) await flushPromises();
+
+  // the phone edits q1 and adds a note; this tab has not heard of either yet
+  server.set({
+    items: [storedNote("q1", "Mine, edited on the phone"), storedNote("q2", "From the phone")],
+    revision: 2,
+  });
+  await sendFromFooter(chrome);
+  chrome.sendFrameMessage({
+    type: "review-surface:queuePrompt",
+    prompt: { prompt: "Written after the send", selector: "p", tag: "p", text: "" },
+  });
+  chrome.runTimers(300);
+  for (let i = 0; i < 8; i += 1) await flushPromises();
+
+  assert.deepEqual(
+    server
+      .stored()
+      .items.map((note) => note.prompt)
+      .sort(),
+    ["From the phone", "Mine, edited on the phone", "Written after the send"],
+  );
+});
+
+test("a send the server dropped as sent is agreed at once: the next save is not refused as stale", async () => {
+  const server = queueServer({ items: [storedNote("q1", "Send me"), storedNote("q2", "Keep me")], revision: 1 });
+  const puts = [];
+  const chrome = await createChromeHarness({
+    fetchImpl: async (url, init) => {
+      const response = await server.fetchImpl(url, init);
+      if (String(url) === "/api/abc/queue" && init?.method === "PUT") puts.push(response.status);
+      return response;
+    },
+  });
+  chrome.eventSources()[0].listeners.get("open")();
+  for (let i = 0; i < 3; i += 1) await flushPromises();
+
+  await sendFromFooter(chrome);
+  assert.deepEqual(server.stored(), { items: [], revision: 2 });
+  chrome.sendFrameMessage({
+    type: "review-surface:queuePrompt",
+    prompt: { prompt: "Written after the send", selector: "p", tag: "p", text: "" },
+  });
+  chrome.runTimers(300);
+  for (let i = 0; i < 6; i += 1) await flushPromises();
+
+  assert.deepEqual(puts, [200]);
+  assert.deepEqual(
+    server.stored().items.map((note) => note.prompt),
+    ["Written after the send"],
+  );
+});

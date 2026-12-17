@@ -168,7 +168,28 @@ test("a send answers with the stored queue's new revision, so the sending tab ca
         sent_notes: [note("q1", "send me")],
       }),
     });
-    assert.equal((await sent.json()).queue_revision, 2);
+    const answer = await sent.json();
+    assert.equal(answer.queue_revision, 2);
+    assert.equal(answer.queue_dropped, true);
+  });
+});
+
+// no-mistakes review, 16 Dec 2026: the sending tab took every send as having dropped its notes, so
+// a note stored with other text came back after it was sent.
+test("a send that drops nothing from the stored queue says so and leaves its revision", async () => {
+  await withServer(async ({ base, key }) => {
+    await write(base(), key, [note("q1", "stored text")], 0);
+    const sent = await fetch(`${base()}/api/${key}/prompts`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: base() },
+      body: JSON.stringify({
+        prompts: [{ uid: "", prompt: "edited, not yet saved", selector: "h1", tag: "h1", text: "" }],
+        sent_notes: [note("q1", "edited, not yet saved")],
+      }),
+    });
+    const answer = await sent.json();
+    assert.equal(answer.queue_revision, 1);
+    assert.equal(answer.queue_dropped, false);
   });
 });
 

@@ -2329,15 +2329,21 @@ async function submitQueuedOnce() {
     const index = queued.indexOf(prompt);
     if (index !== -1) queued.splice(index, 1);
   }
-  // The server already dropped the sent notes from the stored queue: agree with that list, so this
-  // tab's own write after the send is not refused as stale.
+  // The server dropped from the stored queue each sent note it held exactly as sent. When its answer
+  // says that list is this tab's agreed one less those notes, agree with it, so this tab's own write
+  // after the send is not refused as stale. A sent note the server held with other text (an edit of
+  // this tab's not yet saved, or another device's) stays in the agreed list, and the next sync
+  // settles it.
   const sent = await Promise.resolve()
     .then(() => response.json())
     .catch(() => null);
-  if (queueBase && Number.isInteger(sent?.queue_revision) && sent.queue_revision >= queueBase.revision) {
-    const sentIds = new Set(prompts.map(queuedNoteId));
+  if (queueBase && sent?.queue_dropped === true && sent.queue_revision === queueBase.revision + 1) {
+    const sentById = new Map(prompts.map((prompt) => [queuedNoteId(prompt), prompt]));
     setQueueBase(
-      queueBase.items.filter((note) => !sentIds.has(queuedNoteId(note))),
+      queueBase.items.filter((note) => {
+        const copy = sentById.get(queuedNoteId(note));
+        return !(copy && queuedNoteId(note) && sameQueuedNote(copy, note));
+      }),
       sent.queue_revision,
     );
   }

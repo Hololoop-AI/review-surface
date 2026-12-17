@@ -12210,11 +12210,13 @@ async function serve({
         events.emit("layout-warnings", req.params.key, serializeLayoutWarnings(session.layout_warnings));
       }
       let queueRevision;
+      let queueDropped = false;
       const sentNotes = Array.isArray(req.body?.sent_notes) ? req.body.sent_notes.slice(0, MAX_QUEUED_NOTES).map(cleanQueuedNote).filter(Boolean) : [];
       if (sentNotes.length) {
         try {
           const dropped = await store.queueStore.dropSent(req.params.key, sentNotes);
           queueRevision = dropped.revision;
+          queueDropped = dropped.changed;
           if (dropped.changed) events.emit("queue-changed", req.params.key, dropped.revision);
         } catch (error) {
           logEvent?.(`could not drop sent notes from the stored queue of ${req.params.key}: ${error}`);
@@ -12225,7 +12227,12 @@ async function serve({
       const promptCount = Array.isArray(req.body?.prompts) ? req.body.prompts.length : 0;
       if (promptCount > 0) logPageEvent("page.feedback_sent", session, { prompts: promptCount });
       if (shouldEndSession) logPageEvent("page.ended", session, { by: session.ended_by });
-      res.json({ status: "queued", pending_prompts: session.pending_prompts, queue_revision: queueRevision });
+      res.json({
+        status: "queued",
+        pending_prompts: session.pending_prompts,
+        queue_revision: queueRevision,
+        queue_dropped: queueDropped
+      });
       if (shouldEndSession) {
         unwatchSession(req.params.key);
         await shutdownIfNoLiveSessions();

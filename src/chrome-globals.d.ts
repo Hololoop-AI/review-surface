@@ -7,3 +7,4 @@ declare const stepOutOffset: typeof import("./window-geometry.js").stepOutOffset
 declare const queuedNoteId: typeof import("./queued-notes.js").queuedNoteId;
 declare const cleanQueuedNote: typeof import("./queued-notes.js").cleanQueuedNote;
 declare const mergeQueuedNotes: typeof import("./queued-notes.js").mergeQueuedNotes;
+declare const sameQueuedNote: typeof import("./queued-notes.js").sameQueuedNote;
