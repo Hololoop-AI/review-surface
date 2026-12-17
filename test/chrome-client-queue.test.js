@@ -25,6 +25,14 @@ const defaultSessionData = {
   attachmentAcceptedMime: ["image/png", "image/jpeg", "image/webp"],
 };
 
+// A queued note as the reader wrote it, without the id the chrome gives every note to sync it.
+/** @param {any} note */
+function withoutNoteId(note) {
+  const { _reviewSurfaceNoteId, ...rest } = note;
+  assert.match(String(_reviewSurfaceNoteId), /^q\w+$/);
+  return rest;
+}
+
 // The framing host's origin in the harness: its messages arrive from here.
 const HOST_ORIGIN = "https://host.example";
 
@@ -4788,7 +4796,10 @@ test("chrome client strips the internal queue key before posting prompts", async
 
   assert.equal(posts.length, 1);
   assert.equal(posts[0].url, "/api/abc/prompts");
+  // one id per sent note, so the server drops them from the stored queue
+  assert.match(String(posts[0].body.sent_note_ids), /^q\w+$/);
   assert.deepEqual(posts[0].body, {
+    sent_note_ids: posts[0].body.sent_note_ids,
     prompts: [{ prompt: "Use plan B", selector: "input#plan-b", tag: "choice", text: "Plan B" }],
     domSnapshot: "uid=1 body",
   });
@@ -4873,7 +4884,10 @@ test("chrome send and end carries the end intent with queued prompts", async () 
     posts.map((post) => post.url),
     ["/api/abc/prompts"],
   );
+  // one id per sent note, so the server drops them from the stored queue
+  assert.match(String(posts[0].body.sent_note_ids), /^q\w+$/);
   assert.deepEqual(posts[0].body, {
+    sent_note_ids: posts[0].body.sent_note_ids,
     prompts: [{ prompt: "Ship this", selector: "button#ship", tag: "choice", text: "Ship" }],
     domSnapshot: "uid=1 body",
     endSession: true,
@@ -4938,7 +4952,10 @@ test("chrome send and end during an in-flight submit still ends after the submit
     posts.map((post) => post.url),
     ["/api/abc/prompts", "/api/abc/end"],
   );
+  // one id per sent note, so the server drops them from the stored queue
+  assert.match(String(posts[0].body.sent_note_ids), /^q\w+$/);
   assert.deepEqual(posts[0].body, {
+    sent_note_ids: posts[0].body.sent_note_ids,
     prompts: [{ prompt: "Ship this", selector: "button#ship", tag: "choice", text: "Ship" }],
     domSnapshot: "uid=1 body",
   });
@@ -5872,7 +5889,9 @@ test("a poisoned attachments array cannot wedge the queue or the tab (E5)", asyn
     prompt: { prompt: "poison", selector: "h1", tag: "annotation", text: "", attachments: [null] },
   });
 
-  assert.deepEqual(chrome.queued(), [{ prompt: "poison", selector: "h1", tag: "annotation", text: "" }]);
+  assert.deepEqual(chrome.queued().map(withoutNoteId), [
+    { prompt: "poison", selector: "h1", tag: "annotation", text: "" },
+  ]);
   assert.doesNotMatch(chrome.element("annotationPills").innerHTML, /pill-attachment/);
 });
 
@@ -5905,7 +5924,9 @@ test("a non-array attachments field cannot wedge the queue (E5)", async () => {
     prompt: { prompt: "bad", selector: "h1", tag: "annotation", text: "", attachments: "not-an-array" },
   });
 
-  assert.deepEqual(chrome.queued(), [{ prompt: "bad", selector: "h1", tag: "annotation", text: "" }]);
+  assert.deepEqual(chrome.queued().map(withoutNoteId), [
+    { prompt: "bad", selector: "h1", tag: "annotation", text: "" },
+  ]);
 });
 
 test("a poisoned prompt already in the restored queue cannot wedge a reload (E5)", async () => {
@@ -10099,4 +10120,140 @@ test("a window's live thinking opened by the reader stays open there, and only t
   await flushPromises();
   assert.equal(fold("t1").getAttribute("open"), "", "the thinking the reader opened stays open across the redraw");
   assert.equal(fold("t2").getAttribute("open"), null, "the other window's stays closed");
+});
+
+// Driver, 14 Dec 2026: queued notes lived only in the tab. The page server now keeps them, so a
+// tab with none of its own (another device, a cleared cache, an evicted tab) shows the stored ones,
+// and a note queued here is written there against the revision this tab last saw.
+const storedNote = (id, text) => ({
+  _reviewSurfaceNoteId: id,
+  uid: "",
+  prompt: text,
+  selector: "h1",
+  tag: "h1",
+  text: "",
+});
+
+test("a tab with no notes of its own shows the notes the server keeps for the page", async () => {
+  const chrome = await createChromeHarness({
+    fetchImpl: async (url) =>
+      String(url) === "/api/abc/queue"
+        ? {
+            ok: true,
+            status: 200,
+            json: async () => ({ items: [storedNote("q1", "Written on the phone")], revision: 3 }),
+          }
+        : { ok: true, json: async () => ({}) },
+  });
+  assert.equal(chrome.queued().length, 0);
+
+  chrome.eventSources()[0].listeners.get("open")();
+  await flushPromises();
+  await flushPromises();
+
+  assert.deepEqual(
+    chrome.queued().map((note) => note.prompt),
+    ["Written on the phone"],
+  );
+  assert.match(chrome.element("annotationPills").innerHTML, /Written on the phone/);
+});
+
+test("a note queued here is saved to the server; a stale save takes in the other device's notes and saves again", async () => {
+  const puts = [];
+  let stored = { items: [storedNote("q1", "First")], revision: 1 };
+  const chrome = await createChromeHarness({
+    fetchImpl: async (url, init) => {
+      if (String(url) !== "/api/abc/queue") return { ok: true, json: async () => ({}) };
+      if (init?.method !== "PUT") return { ok: true, status: 200, json: async () => stored };
+      const body = JSON.parse(init.body);
+      puts.push(body);
+      if (puts.length === 1) {
+        // another device queued a note in the meantime
+        stored = { items: [storedNote("q1", "First"), storedNote("q2", "From the laptop")], revision: 2 };
+        return { ok: false, status: 409, json: async () => ({ status: "stale", ...stored }) };
+      }
+      stored = { items: body.items, revision: stored.revision + 1 };
+      return { ok: true, status: 200, json: async () => ({ status: "saved", revision: stored.revision }) };
+    },
+  });
+  chrome.eventSources()[0].listeners.get("open")();
+  await flushPromises();
+  await flushPromises();
+
+  chrome.sendFrameMessage({
+    type: "review-surface:queuePrompt",
+    prompt: { prompt: "From this tab", selector: "p", tag: "p", text: "" },
+  });
+  chrome.runTimers(300);
+  for (let i = 0; i < 6; i += 1) await flushPromises();
+
+  assert.equal(puts.length, 2);
+  assert.equal(puts[0].base_revision, 1);
+  assert.equal(puts[1].base_revision, 2);
+  assert.deepEqual(
+    puts[1].items.map((note) => note.prompt),
+    ["First", "From this tab", "From the laptop"],
+    "this tab's note stays after the note it followed here",
+  );
+  assert.deepEqual(
+    chrome.queued().map((note) => note.prompt),
+    ["First", "From this tab", "From the laptop"],
+  );
+});
+
+// Refactor review, 16 Dec 2026: a note another device edited, that this tab had not touched, was
+// changed in memory but never redrawn or saved for a reload.
+test("a note edited on another device is redrawn and saved in this tab", async () => {
+  let stored = { items: [storedNote("q1", "Before")], revision: 1 };
+  const chrome = await createChromeHarness({
+    fetchImpl: async (url) =>
+      String(url) === "/api/abc/queue"
+        ? { ok: true, status: 200, json: async () => stored }
+        : { ok: true, json: async () => ({}) },
+  });
+  const stream = chrome.eventSources()[0];
+  stream.listeners.get("open")();
+  for (let i = 0; i < 3; i += 1) await flushPromises();
+  assert.match(chrome.element("annotationPills").innerHTML, /Before/);
+
+  stored = { items: [storedNote("q1", "After, from the laptop")], revision: 2 };
+  stream.listeners.get("queue-changed")({ data: JSON.stringify({ revision: 2 }) });
+  for (let i = 0; i < 3; i += 1) await flushPromises();
+
+  assert.deepEqual(
+    chrome.queued().map((note) => note.prompt),
+    ["After, from the laptop"],
+  );
+  assert.match(chrome.element("annotationPills").innerHTML, /After, from the laptop/);
+});
+
+// Code review, 16 Dec 2026: a change announced while this tab was already reading the queue was
+// dropped, leaving the tab on the older list.
+test("a change announced while a read is in flight is read afterwards", async () => {
+  let stored = { items: [storedNote("q1", "Old")], revision: 1 };
+  /** @type {(() => void) | null} */
+  let releaseFirstRead = null;
+  let reads = 0;
+  const chrome = await createChromeHarness({
+    fetchImpl: async (url, init) => {
+      if (String(url) !== "/api/abc/queue" || init?.method === "PUT") return { ok: true, json: async () => ({}) };
+      reads += 1;
+      const answer = stored;
+      if (reads === 1) await new Promise((resolve) => (releaseFirstRead = () => resolve(undefined)));
+      return { ok: true, status: 200, json: async () => answer };
+    },
+  });
+  const stream = chrome.eventSources()[0];
+  stream.listeners.get("open")();
+  await flushPromises();
+  stored = { items: [storedNote("q1", "Old"), storedNote("q2", "New")], revision: 2 };
+  stream.listeners.get("queue-changed")({ data: JSON.stringify({ revision: 2 }) });
+  /** @type {any} */ (releaseFirstRead)?.();
+  for (let i = 0; i < 6; i += 1) await flushPromises();
+
+  assert.equal(reads, 2);
+  assert.deepEqual(
+    chrome.queued().map((note) => note.prompt),
+    ["Old", "New"],
+  );
 });

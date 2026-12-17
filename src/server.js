@@ -43,6 +43,8 @@ import {
 import * as mermaidNode from "./mermaid-node.js";
 import * as imageExpandHelpers from "./image-expand.js";
 import * as tableCellHelpers from "./table-cell.js";
+import * as queuedNotes from "./queued-notes.js";
+import { cleanQueuedNote } from "./queued-notes.js";
 import * as windowGeometry from "./window-geometry.js";
 import { extractMermaidSources, mermaidSourceHash } from "./mermaid-source.js";
 import {
@@ -1034,6 +1036,24 @@ export async function serve({
         await syncOutstandingRepairs(req.params.key);
         events.emit("layout-warnings", req.params.key, serializeLayoutWarnings(session.layout_warnings));
       }
+      // The notes just sent leave the stored queue at once, not when the tab's next queue write
+      // lands, so another device does not show them (and send them again). The queue is its own
+      // file, so this is a second write after the batch was accepted: best-effort, because failing
+      // the send now would make the reader send an accepted batch twice, and the tab's next write
+      // removes the notes anyway.
+      let queueRevision;
+      const sentNoteIds = Array.isArray(req.body?.sent_note_ids)
+        ? req.body.sent_note_ids.filter((id) => typeof id === "string" && id)
+        : [];
+      if (sentNoteIds.length) {
+        try {
+          const dropped = await store.queueStore.dropSent(req.params.key, sentNoteIds);
+          queueRevision = dropped.revision;
+          if (dropped.changed) events.emit("queue-changed", req.params.key, dropped.revision);
+        } catch (error) {
+          logEvent?.(`could not drop sent notes from the stored queue of ${req.params.key}: ${error}`);
+        }
+      }
       events.emit(shouldEndSession ? "ended" : "feedback", req.params.key, session.ended_by);
       // Durable wake signal for daemon consumers that cannot hold a long-poll
       // open (a pipeline daemon ticks; it does not wait). One JSONL line per
@@ -1044,7 +1064,7 @@ export async function serve({
       const promptCount = Array.isArray(req.body?.prompts) ? req.body.prompts.length : 0;
       if (promptCount > 0) logPageEvent("page.feedback_sent", session, { prompts: promptCount });
       if (shouldEndSession) logPageEvent("page.ended", session, { by: session.ended_by });
-      res.json({ status: "queued", pending_prompts: session.pending_prompts });
+      res.json({ status: "queued", pending_prompts: session.pending_prompts, queue_revision: queueRevision });
       if (shouldEndSession) {
         unwatchSession(req.params.key);
         await shutdownIfNoLiveSessions();
@@ -1453,6 +1473,62 @@ export async function serve({
       }
       const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter((id) => typeof id === "string") : [];
       res.json({ notes: await store.claimPushedNotes(req.params.key, ids) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // The reader's queued, unsent notes (src/queue-store.js): the tab writes the whole list with the
+  // revision it last saw, and a stale write gets 409 with the stored list to merge into (syncQueue in
+  // src/chrome-client.js). Same-origin only: the notes are the reader's own words. A browser sends
+  // no Origin on a same-origin GET, so the read passes on its Referer: a Referrer-Policy of
+  // no-referrer on the chrome page would stop every tab reading the queue.
+  app.get("/api/:key/queue", async (req, res, next) => {
+    try {
+      if (!isSameOriginRequest(req, allowedHostnames, allowAnyHostname)) {
+        res.status(403).json({ error: "cross-origin queue read rejected" });
+        return;
+      }
+      if (!(await store.findByKey(req.params.key))) {
+        res.status(404).json({ error: "session not found" });
+        return;
+      }
+      res.json(await store.queueStore.read(req.params.key));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.put("/api/:key/queue", async (req, res, next) => {
+    try {
+      if (!isSameOriginRequest(req, allowedHostnames, allowAnyHostname)) {
+        res.status(403).json({ error: "cross-origin queue write rejected" });
+        return;
+      }
+      const raw = req.body?.items;
+      const items = Array.isArray(raw) && raw.length <= MAX_QUEUED_NOTES ? raw.map(cleanQueuedNote) : null;
+      const base = req.body?.base_revision;
+      if (!items || items.includes(null) || !Number.isInteger(base) || base < 0) {
+        res.status(400).json({
+          error: `a queue write needs items (at most ${MAX_QUEUED_NOTES} notes, each an object) and an integer base_revision`,
+        });
+        return;
+      }
+      if (Buffer.byteLength(JSON.stringify(items)) > MAX_QUEUED_NOTE_BYTES) {
+        res.status(413).json({ error: "queued notes too large" });
+        return;
+      }
+      if (!(await store.findByKey(req.params.key))) {
+        res.status(404).json({ error: "session not found" });
+        return;
+      }
+      const result = await store.queueStore.put(req.params.key, items, base);
+      if (result.ok === false) {
+        res.status(409).json({ status: "stale", items: result.items, revision: result.revision });
+        return;
+      }
+      events.emit("queue-changed", req.params.key, result.revision);
+      res.json({ status: "saved", revision: result.revision });
     } catch (error) {
       next(error);
     }
@@ -2039,6 +2115,11 @@ export async function serve({
         if (key === req.params.key) res.write(`event: queued-notes\ndata: ${JSON.stringify({ notes })}\n\n`);
       };
       events.on("queued-notes", sendQueuedNotes);
+      // Another tab or device changed this page's queued notes: this tab fetches and merges them.
+      const sendQueueChanged = (key, revision) => {
+        if (key === req.params.key) res.write(`event: queue-changed\ndata: ${JSON.stringify({ revision })}\n\n`);
+      };
+      events.on("queue-changed", sendQueueChanged);
       events.on("reload", sendReload);
       // The agent is thinking on this page: the chat window shows it. Bodiless; it refetches.
       const sendThinking = (key) => {
@@ -2057,6 +2138,7 @@ export async function serve({
         req.off("close", cleanup);
         sseClients.delete(res);
         events.off("queued-notes", sendQueuedNotes);
+        events.off("queue-changed", sendQueueChanged);
         events.off("reload", sendReload);
         events.off("agent-thinking", sendThinking);
         events.off("links", sendThreadLinked);
@@ -2758,6 +2840,11 @@ function hasPresentOriginOrReferer(req) {
   return Boolean(req.get("origin") || req.get("referer"));
 }
 
+// Bounds on the queued notes one page keeps (src/queue-store.js): 200 notes of ordinary length with
+// their attachment refs fit well inside them.
+const MAX_QUEUED_NOTES = 200;
+const MAX_QUEUED_NOTE_BYTES = 256 * 1024;
+
 // Guard state-changing, outward-facing routes (publishing to a third-party host) against CSRF: a
 // browser attaches an Origin/Referer that must match this server's own origin. The global
 // mutating-route middleware reuses this helper so forwarded Host/Proto stay in lockstep; that
@@ -3380,13 +3467,15 @@ export function createWhiteboardFrameHtml(channelToken = "") {
 // serialized once, from the module as this process imported it: an edit to that file is served
 // after the server restarts, like any other server module.
 const windowGeometryHelpers = serializeModuleHelpers(windowGeometry);
+// How a tab merges its queued notes into the server's (src/queued-notes.js), served the same way.
+const queuedNotesHelpers = serializeModuleHelpers(queuedNotes);
 
 /**
  * What the chrome's script is served with ahead of its own source: the window geometry it shares
  * with the page script (src/window-geometry.js), as top-level consts.
  */
 export function chromeClientPrelude() {
-  return windowGeometryHelpers.declarations + "\n";
+  return windowGeometryHelpers.declarations + "\n" + queuedNotesHelpers.declarations + "\n";
 }
 
 // Serialize every helper a shared module exports as a same-scope const so cross-helper calls
